@@ -3,6 +3,7 @@
 - A page pattern that retried from every position of a long run of letters and digits (Zoho's PAGE_MARKER on
   wmu.com's 224,591-character run) froze the discovery worker on every hourly run.
 - Greenhouse rate-limited us by volume, and we kept sending 25 requests at a time through every refusal.
+- (2026-11-30) Workable throttled the server for days while each 429 was retried at once.
 """
 
 import time
@@ -64,3 +65,31 @@ async def test_greenhouse_429_pauses_every_request_then_comes_back_gently(fresh_
         assert greenhouse._gentle["left"] == 1
         await greenhouse.GreenhouseAdapter().fetch(client, "acme", known_ids={"1"})
     assert greenhouse._gentle["left"] == 0 and greenhouse._PAUSE.seconds == 0.0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_workable_429_is_not_retried_and_pauses_every_request(monkeypatch):
+    """2026-11-30: a 429 was retried three times at once, outside the spacing, so Workable kept the server's
+    address throttled for days. Now one refusal sends one request, pauses the lane, then comes back gently."""
+    from app.sources.workable import WorkableAdapter
+
+    monkeypatch.setattr(WorkableAdapter, "_spacer", http_util.Spacer(0.0))
+    monkeypatch.setattr(WorkableAdapter, "_gentle", {"left": 0})
+    monkeypatch.setattr(WorkableAdapter, "GENTLE_SUCCESSES", 2)
+    route = respx.get("https://apply.workable.com/api/v1/widget/accounts/acme")
+    route.mock(return_value=httpx.Response(429, headers={"Retry-After": "0"}))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await WorkableAdapter().fetch(client, "acme")
+        assert route.call_count == 1  # not retried
+        spacer = WorkableAdapter._spacer
+        assert spacer._paused_until > time.monotonic() + 300  # the whole lane waits, Retry-After: 0 or not
+        assert spacer.seconds == WorkableAdapter.GENTLE_SPACING
+        spacer._paused_until = 0.0  # skip the wait in the test
+        spacer.seconds = 0.0
+        route.mock(return_value=httpx.Response(200, json={"jobs": []}))
+        await WorkableAdapter().fetch(client, "acme")
+        assert WorkableAdapter._gentle["left"] == 1
+        await WorkableAdapter().fetch(client, "acme")
+    assert WorkableAdapter._gentle["left"] == 0 and spacer.seconds == WorkableAdapter.REQUEST_SPACING

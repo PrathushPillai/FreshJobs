@@ -4,7 +4,8 @@ slug: the account name in apply.workable.com/{slug}, e.g. "huggingface".
 
 `?details=true` returns every published job with its full description (requirements and benefits
 included) in one request, so no per-job calls are needed. Workable rate-limits hard (HTTP 429 after
-roughly 100 quick requests from one IP), hence the long poll interval.
+roughly 100 quick requests from one IP, and a lasting throttle of the address under steady volume), hence the
+long poll interval, the spacing and the pause after a 429.
 """
 
 
@@ -23,21 +24,43 @@ def _place(loc: dict) -> str:
 class WorkableAdapter(Adapter):
     ats = "workable"
     # New jobs come in within minutes through Workable's own job search (workable_search.py); polling
-    # each board, for closings and full listings, every 3 hours keeps under Workable's rate limit.
-    min_interval_minutes = 180
+    # each board, for closings and full listings, every 4 hours keeps under Workable's rate limit.
+    min_interval_minutes = 240
     max_concurrency = 2  # thousands of discovered Workable boards at 10 at once got HTTP 429 for most
     # At 2 at a time, ~4,400 boards take hours: in their own lane, so they never hold up the fast boards.
     lane = "bulk"
 
     # Requests are spaced out instead of sent two at a time as fast as possible: bursts got HTTP 429 for 3,254
-    # of the 4,424 boards. One every 2 s is a full pass in about 2.5 h, inside the 3-hour interval above.
-    REQUEST_SPACING = 2.0
+    # of the 4,424 boards. One every 3 s is a full pass of ~4,300 boards in about 3.6 h, inside the interval above.
+    REQUEST_SPACING = 3.0
     _spacer = http_util.Spacer(REQUEST_SPACING)
+    # Workable throttles the server's address by volume (2026-11-28 to 11-30: 3,960 of 4,278 boards refused with
+    # "You are temporarily throttled", even single requests seconds apart, while the laptop got 200 for the same
+    # boards). A 429 used to be retried three times at once, outside the spacing, so every refusal became a burst
+    # that kept the throttle on. Now a 429 is not retried: it pauses every Workable request in the lane for
+    # PAUSE_AFTER_429 seconds (Workable sends Retry-After: 0), then requests go out GENTLE_SPACING apart until
+    # GENTLE_SUCCESSES in a row succeed. The refused board fails this poll and the poller retries it later.
+    PAUSE_AFTER_429 = 600.0
+    GENTLE_SPACING = 10.0
+    GENTLE_SUCCESSES = 20
+    _gentle = {"left": 0}
 
     async def fetch(self, client: httpx.AsyncClient, slug: str, **_) -> list[NormalizedJob]:
-        await self._spacer.wait()
-        # Retries 429s with backoff (Retry-After honoured).
-        resp = await http_util.get(client, f"https://apply.workable.com/api/v1/widget/accounts/{slug}", params={"details": "true"})
+        cls = type(self)
+        await cls._spacer.wait()
+        try:
+            resp = await http_util.get(client, f"https://apply.workable.com/api/v1/widget/accounts/{slug}",
+                                       params={"details": "true"}, retry_statuses=(503,))
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                cls._spacer.pause(cls.PAUSE_AFTER_429)
+                cls._spacer.seconds = cls.GENTLE_SPACING
+                cls._gentle["left"] = cls.GENTLE_SUCCESSES
+            raise
+        if cls._gentle["left"]:
+            cls._gentle["left"] -= 1
+            if not cls._gentle["left"]:
+                cls._spacer.seconds = cls.REQUEST_SPACING  # answering normally again: the usual pace
         jobs = []
         for j in resp.json().get("jobs") or []:
             locs = j.get("locations") or []
