@@ -48,7 +48,7 @@ def test_vet_counts_us_jobs_from_one_list_request():
         async with httpx.AsyncClient() as client:
             return await vet(client, "greenhouse", "acme")
 
-    assert asyncio.run(run()) == (2, 1)
+    assert asyncio.run(run()) == (2, 1, 1)  # "Engineer" could be IT
     assert not detail.called
 
 
@@ -64,7 +64,7 @@ def test_vet_workday_takes_one_list_call_and_ignores_location_counts():
         async with httpx.AsyncClient() as client:
             return await vet(client, "workday", "acme|wd5|External")
 
-    assert asyncio.run(run()) == (2, 1)
+    assert asyncio.run(run()) == (2, 1, 0)
 
 
 @respx.mock
@@ -137,3 +137,37 @@ def test_max_add_adds_the_biggest_boards_first_and_leaves_the_rest_for_later(ses
     assert asyncio.run(run(max_add=5)) == 1
     session.expire_all()
     assert session.query(Company).count() == 3
+
+
+def test_it_only_adds_boards_with_us_it_jobs_most_first_and_rechecks_old_verdicts(session, monkeypatch):
+    """2026-11-30: the feed is for IT job seekers, so a board of store jobs isn't worth its polls."""
+    from datetime import datetime, timezone
+
+    session.add(ProbeCache(company_key="bl:lever:oldus", probed_at=datetime.now(timezone.utc), found="us:9"))
+    session.commit()
+    checked = []
+
+    async def fake_lists(client):
+        return [("greenhouse", "stores"), ("lever", "devshop"), ("ashby", "aico"), ("lever", "oldus")]
+
+    async def fake_vet(client, ats, slug):
+        checked.append(slug)
+        return {"stores": (300, 300, 0), "devshop": (10, 8, 3), "aico": (20, 15, 12), "oldus": (9, 9, 1)}[slug]
+
+    monkeypatch.setattr(board_lists, "fetch_lists", fake_lists)
+    monkeypatch.setattr(board_lists, "vet", fake_vet)
+
+    async def run(**kw):
+        async with httpx.AsyncClient() as client:
+            return await board_lists.from_board_lists(client, it_only=True, **kw)
+
+    assert asyncio.run(run(max_add=1)) == 1
+    assert sorted(checked) == ["aico", "devshop", "oldus", "stores"]  # "us:9" had no IT count: checked again
+    assert [c.slug for c in session.query(Company)] == ["aico"]
+    found = {p.company_key: p.found for p in session.query(ProbeCache)}
+    assert found["bl:greenhouse:stores"] == "us:300 it:0" and found["bl:ashby:aico"] == "us:15 it:12"
+    checked.clear()
+    assert asyncio.run(run()) == 2  # the next ones come from the saved verdicts; the store board never
+    assert checked == []
+    session.expire_all()
+    assert sorted(c.slug for c in session.query(Company)) == ["aico", "devshop", "oldus"]
