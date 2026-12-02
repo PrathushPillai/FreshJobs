@@ -57,3 +57,26 @@ def test_startup_domain_pass_picks_missed_tech_filers_biggest_first(session):
     session.commit()
     # looked for on .com and not found, not tracked, not yet tried, not a services firm; most filings first
     assert ad.startup_domain_names(session, 10) == ["Big Robotics Inc", "Small Health AI"]
+
+
+def test_adp_and_paylocity_boards_on_the_employers_own_site_are_accepted():
+    """Their ids never name the employer, so before 2026-12-02 every one was thrown away."""
+    assert ad.plausible_board(("adp", "e5c1259f-5711-4223-b8df-0930c864a3f1"), "PSM (Hanwha)", "psm.com")
+    assert ad.plausible_board(("paylocity", "4a1b2c3d-1111-2222-3333-444455556666"), "Acme Corp", "acme.com")
+    # other platforms still need the employer's name in the slug
+    assert not ad.plausible_board(("greenhouse", "someoneelse"), "Acme Corp", "acme.com")
+
+
+def test_opaque_pass_uses_its_own_marker(session):
+    from datetime import datetime, timezone
+
+    from app.models import H1BRole, H1BSponsor, ProbeCache
+
+    now = datetime.now(timezone.utc)
+    session.add_all([H1BSponsor(name="Mid Size Co", name_key="mid size co", filings=5),
+                     H1BRole(name_key="mid size co", soc_code="15-1252", soc_title="Software Developers", filings=5),
+                     ProbeCache(company_key=f"site:{ad.company_key('Mid Size Co')}", probed_at=now),
+                     ProbeCache(company_key=f"site2:{ad.company_key('Mid Size Co')}", probed_at=now)])
+    session.commit()
+    assert ad.startup_domain_names(session, 10) == []  # done in the startup-domain pass
+    assert ad.startup_domain_names(session, 10, marker="site3") == ["Mid Size Co"]  # not yet in the ADP pass
