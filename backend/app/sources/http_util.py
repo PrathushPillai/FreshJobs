@@ -142,8 +142,9 @@ class Spacer:
             self._locks = {loop: asyncio.Lock()}  # drop the old loops' locks
             lock = self._locks[loop]
         async with lock:
-            wait = max(self._last + self.seconds, self._paused_until) - time.monotonic()
-            if wait > 0:
+            # Checked again after each sleep: a pause (or a slower pace) set meanwhile, by a 429 to the request
+            # before, holds this one too. Before 2026-12-02 it went out anyway, so Workable's refusals came in pairs.
+            while (wait := max(self._last + self.seconds, self._paused_until) - time.monotonic()) > 0:
                 await asyncio.sleep(wait)
             self._last = time.monotonic()
 

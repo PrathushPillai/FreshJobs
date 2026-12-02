@@ -561,7 +561,9 @@ def _due(company: Company, now: datetime) -> bool:
     if rate_limited and not retry_soon:
         extra = max((company.fail_streak or 0) - RETRY_FAILS - 1, 0)
         interval = max(interval, min(RATE_LIMITED_RETRY_MINUTES * 2 ** min(extra, 4), settings.idle_poll_minutes))
-    elif empty_and_slowed or (failing and not retry_soon):
+    elif empty_and_slowed:
+        interval = max(interval, adapter.empty_interval_minutes or settings.idle_poll_minutes)
+    elif failing and not retry_soon:
         interval = max(interval, settings.idle_poll_minutes)
     if interval <= 0:
         return True

@@ -131,7 +131,8 @@ def test_empty_and_failing_boards_are_polled_less_often(now):
     broken = Company(name="Broken", ats="greenhouse", slug="broken", last_polled_at=now - timedelta(hours=1), last_status="error: HTTP 404")
     assert _due(busy, now) and not _due(broken, now)
     assert _due(empty, now)  # an empty board's first new job matters: normal pace (fast and slow lanes)
-    assert not _due(empty_bulk, now) and _due(empty_bulk, now + timedelta(hours=2))  # rate-limited bulk lane (Workable: every 4 h)
+    # rate-limited bulk lane: an empty Workable board every 3 days (Workable's job search finds its new jobs meanwhile)
+    assert not _due(empty_bulk, now + timedelta(hours=24)) and _due(empty_bulk, now + timedelta(hours=70))
     assert _due(broken, now + timedelta(hours=3))
 
 

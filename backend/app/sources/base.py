@@ -40,6 +40,8 @@ class Adapter(ABC):
     aggregator: bool = False
     # Minimum minutes between polls of one source (rate limits / provider etiquette). 0 = every poll.
     min_interval_minutes: int = 0
+    # Minutes between checks of a board with no open jobs in the bulk lane (None = settings.idle_poll_minutes).
+    empty_interval_minutes: int | None = None
     # Polls between full scans. Adapters that can cheaply fetch just the newest jobs (e.g. Workday)
     # do a partial scan most polls and a full scan every `full_scan_every` polls.
     full_scan_every: int = 1
