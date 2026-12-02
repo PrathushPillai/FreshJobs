@@ -60,9 +60,9 @@ async def test_careers_page_with_jobposting_becomes_website_source():
 async def test_robots_txt_is_honoured():
     respx.get("https://www.acmerobotics.com/robots.txt").mock(return_value=httpx.Response(
         200, text="User-agent: *\nDisallow: /"))
-    respx.get(url__regex=r"https://(www\.)?acme[a-z-]*\.com/robots\.txt").mock(return_value=httpx.Response(
-        200, text="User-agent: *\nDisallow: /"))
-    page = respx.get(url__regex=r"https://(www\.)?acme[a-z-]*\.com/?$").mock(return_value=httpx.Response(200, html="x"))
+    respx.get(url__regex=r"https://(www\.)?acme[a-z-]*\.[a-z]+/robots\.txt").mock(return_value=httpx.Response(
+        200, text="User-agent: *\nDisallow: /"))  # .com and the startup domains (.ai, .io...)
+    page = respx.get(url__regex=r"https://(www\.)?acme[a-z-]*\.[a-z]+/?$").mock(return_value=httpx.Response(200, html="x"))
     async with httpx.AsyncClient(follow_redirects=True) as client:
         assert await Finder(client).board_for("Acme Robotics Inc") is None
     assert not page.called

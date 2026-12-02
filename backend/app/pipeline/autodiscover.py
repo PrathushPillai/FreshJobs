@@ -67,6 +67,11 @@ _CAREER_WORDS = re.compile(r"career|jobs?\b|join (?:us|our team)|work (?:with|fo
 _PARKED = re.compile(r"domain (?:is )?for sale|buy this domain|this domain may be for sale|parked free|"
                      r"godaddy\.com/domainsearch|sedo\.com|dan\.com", re.I)
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+# Domains startups use instead of .com, tried after .com (2026-12-02): of 300 small H-1B tech employers the .com
+# search had found nothing for, these found 13 boards (Simile AI, Wand AI, Heron Power, OpenSpace...). A word
+# that is a company's brand on .com is often someone else's startup on .ai, so these sites must pass
+# names_employer(strict=True).
+STARTUP_TLDS = ("ai", "io", "co", "tech", "health", "bio", "app", "dev", "us")
 _JSON_LD_JOB = re.compile(r'"@type"\s*:\s*\[?\s*"JobPosting"', re.I)
 
 
@@ -82,8 +87,12 @@ def brand_variants(name: str) -> list[str]:
     return [v for v in dict.fromkeys(out) if v and 3 <= len(v) <= 40]
 
 
-def names_employer(html: str, name: str) -> bool:
-    """Does a home page plausibly belong to this employer (its title or text names the brand)?"""
+def names_employer(html: str, name: str, strict: bool = False) -> bool:
+    """Does a home page plausibly belong to this employer (its title or text names the brand)?
+
+    strict (startup domains): a two-word brand must appear whole ("Chalk Mountain Services" is not chalk.ai,
+    "Endeavor Health" is not endeavor.ai), and a one-word brand needs at least 5 letters ("CAST Software" is not
+    cast.ai)."""
     if _PARKED.search(html[:20000]):
         return False
     core = [t for t in name_tokens(name) if t not in _NOT_BRAND] or list(name_tokens(name))
@@ -91,6 +100,10 @@ def names_employer(html: str, name: str) -> bool:
         return False
     m = _TITLE.search(html)
     head = re.sub(r"[^a-z0-9]+", "", ((m.group(1) if m else "") + html[:30000]).lower())
+    if strict:
+        if len(core) >= 2:
+            return "".join(core[:2]) in head
+        return len(core[0]) >= 5 and core[0] in head
     return core[0] in head or "".join(core[:2]) in head
 
 
@@ -138,17 +151,24 @@ class Finder:
             return None
         return r if r.status_code < 400 and "html" in r.headers.get("content-type", "html") else None
 
-    async def find_site(self, name: str) -> httpx.Response | None:
-        for label in brand_variants(name):
-            for url in (f"https://www.{label}.com", f"https://{label}.com"):
-                r = await self.get(url)
-                if r is not None and names_employer(r.text, name):
-                    return r
+    async def find_site(self, name: str, com: bool = True, startup: bool = True) -> httpx.Response | None:
+        if com:
+            for label in brand_variants(name):
+                for url in (f"https://www.{label}.com", f"https://{label}.com"):
+                    r = await self.get(url)
+                    if r is not None and names_employer(r.text, name):
+                        return r
+        if startup:
+            for label in brand_variants(name)[:2]:
+                for tld in STARTUP_TLDS:
+                    r = await self.get(f"https://{label}.{tld}")
+                    if r is not None and names_employer(r.text, name, strict=True):
+                        return r
         return None
 
-    async def board_for(self, name: str) -> tuple[str, str] | None:
+    async def board_for(self, name: str, com: bool = True, startup: bool = True) -> tuple[str, str] | None:
         """(ats, slug) of the employer's job board found from its own website, or None."""
-        home = await self.find_site(name)
+        home = await self.find_site(name, com=com, startup=startup)
         if home is None:
             return None
         base = str(home.url)
@@ -365,6 +385,68 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
     return summary
 
 
+def startup_domain_names(session, limit: int) -> list[str]:
+    """Employers filing H-1Bs for computer and data jobs (not consultancies) that the .com search looked for and
+    found nothing, not tracked, not yet tried on startup domains (probe_cache site2:<key>), most filings first."""
+    tracked = {company_key(n) for n in session.scalars(select(Company.name))}
+    looked, tried = set(), set()
+    for (key,) in session.execute(select(ProbeCache.company_key).where(ProbeCache.company_key.like("site%:%"))):
+        (tried if key.startswith("site2:") else looked).add(key.split(":", 1)[1])
+    out: dict[str, str] = {}
+    for (name,) in session.execute(text(
+            "SELECT max(s.name) FROM h1b_roles r JOIN h1b_sponsors s ON s.name_key = r.name_key "
+            "WHERE r.soc_code LIKE '15-%' AND coalesce(s.kind, '') = '' "
+            "GROUP BY r.name_key ORDER BY sum(r.filings) DESC")):
+        key = company_key(name or "")
+        if (key and key in looked and key not in tried and key not in tracked and key not in out
+                and not SERVICES_NAME.search(name or "")):
+            out[key] = name
+            if len(out) >= limit:
+                break
+    return list(out.values())
+
+
+async def startup_domains_pass(limit: int, concurrency: int = 8) -> dict:
+    """One-time pass (2026-12-02) over the employers the .com search missed: their startup domains only. A board
+    found is added only if it lists a US IT job (board_lists.vet), or if vet can't read its platform."""
+    from app.pipeline.board_lists import SUPPORTED, vet
+
+    with SessionLocal() as session:
+        todo = startup_domain_names(session, limit)
+        tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}
+    sem = asyncio.Semaphore(concurrency)
+    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
+    added: list[str] = []
+    skipped = 0
+    async with http_util.client(timeout=15, follow_redirects=True, headers=headers) as client:
+        finder = Finder(client)
+
+        async def one(name: str):
+            nonlocal skipped
+            async with sem:
+                try:
+                    found = await asyncio.wait_for(finder.board_for(name, com=False), timeout=120)
+                except (asyncio.TimeoutError, Exception):
+                    found = None
+                keep = False
+                if found and found[0] in ADAPTERS and board_key(*found) not in tracked:
+                    result = await vet(client, *found) if found[0] in SUPPORTED else (1, 1, 1)
+                    keep = bool(result and len(result) > 2 and result[2])
+                    skipped += not keep
+            with SessionLocal() as session:
+                session.merge(ProbeCache(company_key=f"site2:{company_key(name)}", probed_at=datetime.now(timezone.utc),
+                                         found=f"{found[0]}/{found[1]}"[:200] if found else None))
+                if keep and board_key(*found) not in tracked:
+                    tracked.add(board_key(*found))
+                    session.add(Company(name=name, ats=found[0], slug=found[1]))
+                    added.append(f"{name} ({found[0]}/{found[1]})")
+                    log.info("startup domains: added %s (%s/%s)", name, *found)
+                session.commit()
+
+        await asyncio.gather(*(one(n) for n in todo))
+    return {"looked_for": len(todo), "added": len(added), "found_without_us_it_jobs": skipped, "examples": added[:30]}
+
+
 # Job-board URL patterns read from each new monthly Common Crawl index (besides bulk_discovery.CC_PATTERNS):
 # every platform whose boards are recognisable from their URL alone.
 CRAWL_EXTRA = ["*.icims.com", "*.bamboohr.com", "*.recruitee.com", "*.breezy.hr", "*.pinpointhq.com",
@@ -455,6 +537,8 @@ def main() -> None:
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--crawl", action="store_true", help="read the newest Common Crawl index now")
     parser.add_argument("--jobdiva", action="store_true", help="add every JobDiva portal now")
+    parser.add_argument("--startup-domains", type=int, default=None, metavar="N",
+                        help="try .ai/.io/... for N employers the .com search missed (H-1B tech filers)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -464,6 +548,9 @@ def main() -> None:
     init_db()
     if args.jobdiva:
         print(asyncio.run(jobdiva_portals(every_days=1)), "JobDiva portals added")
+        return
+    if args.startup_domains:
+        print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains)), indent=1))
         return
     if args.crawl:
         print(asyncio.run(crawl_new_index()), "boards added from Common Crawl")
