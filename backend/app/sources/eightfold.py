@@ -12,6 +12,9 @@ Nov 2026): the other answers 403 ("Not authorized for PCSX" / "PCSX is not enabl
   {"data": {"jobDescription", "publicUrl", ...}}. Used by Microsoft, PayPal, Qualcomm, Micron, Starbucks.
 Both return 10 positions per page whatever `num` asks for, newest-first with sort_by=timestamp (a
 "hot" job can be pinned on top). Descriptions need one request per job, made only for new IDs.
+Only partial scans (the newest pages) sort: Northrop Grumman's tenant answers HTTP 405 to sorted pages past
+about the 50th (311 of 362 pages, 2026-12-02), and its sorted pages overlap (jobs with equal timestamps change
+order), so a full scan stopped at 69 or 603 of 3,611 jobs. Unsorted, every page answered: 3,582 distinct jobs.
 """
 
 import asyncio
@@ -64,12 +67,14 @@ class EightfoldAdapter(Adapter):
 
     # --- listing -------------------------------------------------------------------------------
 
-    async def _page(self, client, host: str, domain: str, location: str, start: int) -> tuple[list[dict], int]:
+    async def _page(self, client, host: str, domain: str, location: str, start: int,
+                    newest_first: bool = True) -> tuple[list[dict], int]:
         flavor = self._flavor.get(host)
+        sort = {"sort_by": "timestamp"} if newest_first else {}
         if flavor in (None, "pcsx"):
             try:
                 resp = await http_util.get(client, f"https://{host}/api/pcsx/search", params={
-                    "domain": domain, "query": "", "location": location, "start": start, "sort_by": "timestamp",
+                    "domain": domain, "query": "", "location": location, "start": start, **sort,
                 })
                 data = resp.json().get("data") or {}
                 self._flavor[host] = "pcsx"
@@ -77,7 +82,7 @@ class EightfoldAdapter(Adapter):
             except httpx.HTTPStatusError as e:
                 if flavor == "pcsx" or e.response.status_code not in (403, 404):
                     raise
-        params = {"domain": domain, "start": start, "num": PAGE_SIZE, "sort_by": "timestamp"}
+        params = {"domain": domain, "start": start, "num": PAGE_SIZE, **sort}
         if location:
             params["location"] = location
         data = (await http_util.get(client, f"https://{host}/api/apply/v2/jobs", params=params)).json()
@@ -89,7 +94,7 @@ class EightfoldAdapter(Adapter):
         seen: set[str] = set()
         start, total = 0, None
         for page_no in range(MAX_PAGES if full else MAX_PARTIAL_PAGES):
-            page, count = await self._page(client, host, domain, location, start)
+            page, count = await self._page(client, host, domain, location, start, newest_first=not full)
             total = count if total is None else total
             fresh = [p for p in page if p.get("id") is not None and str(p["id"]) not in seen]
             if not fresh:

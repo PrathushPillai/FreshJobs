@@ -206,6 +206,19 @@ def pcsx_pages(positions: list[dict]):
     return handler
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_partial_scan_reads_newest_first():
+    positions = [ms_position(i) for i in range(30)]
+    search = respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(200, json=MS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        await ADAPTERS["microsoft"].fetch(client, "United States", full=False,
+                                          known_ids={str(p["id"]) for p in positions})
+    assert search.call_count == 2  # stops after MIN_PARTIAL_PAGES of known jobs
+    assert all(c.request.url.params["sort_by"] == "timestamp" for c in search.calls)
+
+
 def test_eightfold_helpers():
     assert eightfold_slug("paypal|paypal.com") == ("paypal.eightfold.ai", "paypal.com", "")
     assert eightfold_slug("qualcomm|qualcomm.com|United States") == ("qualcomm.eightfold.ai", "qualcomm.com", "United States")
@@ -226,7 +239,8 @@ async def test_microsoft_lists_newest_and_fetches_new_details():
         jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=known)
     assert search.call_count == 2 and detail.call_count == 1
     params = search.calls[0].request.url.params
-    assert params["domain"] == "microsoft.com" and params["location"] == "United States" and params["sort_by"] == "timestamp"
+    # a full scan reads every page unsorted (sorted deep pages got 405 and overlapped at Northrop Grumman)
+    assert params["domain"] == "microsoft.com" and params["location"] == "United States" and "sort_by" not in params
     assert detail.calls[0].request.url.params["position_id"] == "1970393557050135"
     assert len(jobs) == 15
     job = next(j for j in jobs if j.external_id == "1970393557050135")
