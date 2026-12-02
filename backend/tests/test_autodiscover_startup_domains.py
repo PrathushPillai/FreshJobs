@@ -80,3 +80,21 @@ def test_opaque_pass_uses_its_own_marker(session):
     session.commit()
     assert ad.startup_domain_names(session, 10) == []  # done in the startup-domain pass
     assert ad.startup_domain_names(session, 10, marker="site3") == ["Mid Size Co"]  # not yet in the ADP pass
+
+
+def test_opaque_pass_can_take_everify_employers_biggest_first(session):
+    from datetime import datetime, timezone
+
+    from app.models import EVerifyAccount, ProbeCache
+
+    now = datetime.now(timezone.utc)
+    accounts = [("Mid Bank", "mid bank", "500 to 999", True), ("Huge Retailer Inc", "huge retailer", "10,000 and over", True),
+                ("Closed Co", "closed co", "10,000 and over", False), ("Tiny Cafe", "tiny cafe", "5 to 9", True),
+                ("Never Looked Inc", "never looked", "1,000 to 2,499", True)]
+    for name, key, size, open_ in accounts:
+        session.add(EVerifyAccount(first_token=key.split()[0], name_key=key, name=name, open=open_, workforce=size))
+        if name != "Never Looked Inc":
+            session.add(ProbeCache(company_key=f"site:{ad.company_key(name)}", probed_at=now))
+    session.commit()
+    # open accounts of 100+ people that the .com search already looked for, biggest workforce first
+    assert ad.startup_domain_names(session, 10, marker="site3", source="everify") == ["Huge Retailer Inc", "Mid Bank"]

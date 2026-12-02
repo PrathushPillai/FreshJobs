@@ -395,9 +395,11 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
     return summary
 
 
-def startup_domain_names(session, limit: int, marker: str = "site2") -> list[str]:
-    """Employers filing H-1Bs for computer and data jobs (not consultancies) that the .com search looked for and
-    found nothing, not tracked, not yet tried in this pass (probe_cache <marker>:<key>), most filings first."""
+def startup_domain_names(session, limit: int, marker: str = "site2", source: str = "h1b") -> list[str]:
+    """Employers the .com search looked for and found nothing, not tracked, not yet tried in this pass
+    (probe_cache <marker>:<key>), not services firms. source="h1b": those filing H-1Bs for computer and data
+    jobs (not consultancies), most filings first; source="everify": open E-Verify accounts of 100+ people, biggest
+    workforce first (the user asked for them too, 2026-12-02)."""
     tracked = {company_key(n) for n in session.scalars(select(Company.name))}
     looked, tried = set(), set()
     for (key,) in session.execute(select(ProbeCache.company_key).where(ProbeCache.company_key.like("site%:%"))):
@@ -407,10 +409,19 @@ def startup_domain_names(session, limit: int, marker: str = "site2") -> list[str
         elif prefix == marker:
             tried.add(rest)
     out: dict[str, str] = {}
-    for (name,) in session.execute(text(
+
+    def rows():
+        if source == "everify":
+            for size in EVERIFY_SIZES:
+                yield from session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
+                                           {"w": size})
+            return
+        yield from session.execute(text(
             "SELECT max(s.name) FROM h1b_roles r JOIN h1b_sponsors s ON s.name_key = r.name_key "
             "WHERE r.soc_code LIKE '15-%' AND coalesce(s.kind, '') = '' "
-            "GROUP BY r.name_key ORDER BY sum(r.filings) DESC")):
+            "GROUP BY r.name_key ORDER BY sum(r.filings) DESC"))
+
+    for (name,) in rows():
         key = company_key(name or "")
         if (key and key in looked and key not in tried and key not in tracked and key not in out
                 and not SERVICES_NAME.search(name or "")):
@@ -421,7 +432,8 @@ def startup_domain_names(session, limit: int, marker: str = "site2") -> list[str
 
 
 async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str = "site2", com: bool = False,
-                               startup: bool = True, only_ats: tuple[str, ...] | None = None) -> dict:
+                               startup: bool = True, only_ats: tuple[str, ...] | None = None,
+                               source: str = "h1b") -> dict:
     """One-time pass (2026-12-02) over the employers the .com search missed: their startup domains only. A board
     found is added only if it lists a US IT job (board_lists.vet), or if vet can't read its platform.
 
@@ -430,7 +442,7 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
     from app.pipeline.board_lists import SUPPORTED, vet
 
     with SessionLocal() as session:
-        todo = startup_domain_names(session, limit, marker=marker)
+        todo = startup_domain_names(session, limit, marker=marker, source=source)
         tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}
     sem = asyncio.Semaphore(concurrency)
     headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
@@ -559,6 +571,8 @@ def main() -> None:
     parser.add_argument("--jobdiva", action="store_true", help="add every JobDiva portal now")
     parser.add_argument("--startup-domains", type=int, default=None, metavar="N",
                         help="try .ai/.io/... for N employers the .com search missed (H-1B tech filers)")
+    parser.add_argument("--from-everify", action="store_true",
+                        help="with --opaque-boards: E-Verify employers (100+ people) instead of H-1B tech filers")
     parser.add_argument("--opaque-boards", type=int, default=None, metavar="N",
                         help="look again for N H-1B tech filers' ADP/Paylocity boards (thrown away before 2026-12-02)")
     args = parser.parse_args()
@@ -572,8 +586,9 @@ def main() -> None:
         print(asyncio.run(jobdiva_portals(every_days=1)), "JobDiva portals added")
         return
     if args.opaque_boards:
-        print(json.dumps(asyncio.run(startup_domains_pass(args.opaque_boards, marker="site3", com=True, startup=False,
-                                                          only_ats=OPAQUE_SLUG_ATS)), indent=1))
+        print(json.dumps(asyncio.run(startup_domains_pass(
+            args.opaque_boards, marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS,
+            source="everify" if args.from_everify else "h1b")), indent=1))
         return
     if args.startup_domains:
         print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains)), indent=1))
