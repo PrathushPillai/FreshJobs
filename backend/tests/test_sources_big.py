@@ -219,6 +219,50 @@ async def test_eightfold_partial_scan_reads_newest_first():
     assert all(c.request.url.params["sort_by"] == "timestamp" for c in search.calls)
 
 
+@pytest.fixture(autouse=True)
+def no_eightfold_spacing(monkeypatch):
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "REQUEST_SPACING", 0.0)
+    monkeypatch.setattr(eightfold, "_spacers", {})
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_refused_details_keep_the_job_and_pause_the_host(no_eightfold_spacing, monkeypatch):
+    """2026-12-02: Northrop Grumman refused details after ~300 quick requests, and each refused job was dropped
+    (64 of 3,611 kept). Now the job is saved without a description, and the refusal pauses the host."""
+    import time
+
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "DETAILS_PER_FETCH", 3)
+    positions = [ms_position(i) for i in range(10)]
+    respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    detail = respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(405))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=set())
+    assert len(jobs) == 10 and all(j.description == "" for j in jobs)
+    assert detail.call_count <= 3  # stops asking once refused (and never more than DETAILS_PER_FETCH)
+    sp = next(iter(eightfold._spacers.values()))
+    assert sp._paused_until > time.monotonic() + 60
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_reads_at_most_details_per_fetch(no_eightfold_spacing, monkeypatch):
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "DETAILS_PER_FETCH", 4)
+    positions = [ms_position(i) for i in range(10)]
+    respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    detail = respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(200, json=MS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=set())
+    assert len(jobs) == 10 and detail.call_count == 4
+    assert sum(1 for j in jobs if j.description) == 4
+
+
 def test_eightfold_helpers():
     assert eightfold_slug("paypal|paypal.com") == ("paypal.eightfold.ai", "paypal.com", "")
     assert eightfold_slug("qualcomm|qualcomm.com|United States") == ("qualcomm.eightfold.ai", "qualcomm.com", "United States")
@@ -295,11 +339,13 @@ async def test_eightfold_falls_back_to_v2_api():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_eightfold_skips_new_job_whose_detail_fails():
+async def test_eightfold_keeps_new_job_whose_detail_fails():
+    # saved without a description (enrichment asks for it later); before 2026-12-02 the job was dropped
     respx.get(f"{MS}/search").mock(side_effect=pcsx_pages([MS_POSITION]))
     respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(500))
     async with httpx.AsyncClient() as client:
-        assert await ADAPTERS["microsoft"].fetch(client, "United States") == []
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States")
+    assert [j.external_id for j in jobs] == ["1970393557050135"] and jobs[0].description == ""
 
 
 # --- Google ------------------------------------------------------------------------------------
