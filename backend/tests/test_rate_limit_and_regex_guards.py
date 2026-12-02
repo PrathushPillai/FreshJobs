@@ -77,6 +77,7 @@ async def test_workable_429_is_not_retried_and_pauses_every_request(monkeypatch)
     monkeypatch.setattr(WorkableAdapter, "_spacer", http_util.Spacer(0.0))
     monkeypatch.setattr(WorkableAdapter, "_gentle", {"left": 0})
     monkeypatch.setattr(WorkableAdapter, "GENTLE_SUCCESSES", 2)
+    monkeypatch.setattr(WorkableAdapter, "_pace", {"seconds": WorkableAdapter.REQUEST_SPACING, "ok": 0})
     route = respx.get("https://apply.workable.com/api/v1/widget/accounts/acme")
     route.mock(return_value=httpx.Response(429, headers={"Retry-After": "0"}))
     async with httpx.AsyncClient() as client:
@@ -84,7 +85,7 @@ async def test_workable_429_is_not_retried_and_pauses_every_request(monkeypatch)
             await WorkableAdapter().fetch(client, "acme")
         assert route.call_count == 1  # not retried
         spacer = WorkableAdapter._spacer
-        assert spacer._paused_until > time.monotonic() + 300  # the whole lane waits, Retry-After: 0 or not
+        assert spacer._paused_until > time.monotonic() + 200  # the whole lane waits, Retry-After: 0 or not
         assert spacer.seconds == WorkableAdapter.GENTLE_SPACING
         spacer._paused_until = 0.0  # skip the wait in the test
         spacer.seconds = 0.0
@@ -92,4 +93,35 @@ async def test_workable_429_is_not_retried_and_pauses_every_request(monkeypatch)
         await WorkableAdapter().fetch(client, "acme")
         assert WorkableAdapter._gentle["left"] == 1
         await WorkableAdapter().fetch(client, "acme")
-    assert WorkableAdapter._gentle["left"] == 0 and spacer.seconds == WorkableAdapter.REQUEST_SPACING
+    # back to a slower pace than before the refusal, not straight to REQUEST_SPACING
+    assert WorkableAdapter._gentle["left"] == 0 and spacer.seconds == WorkableAdapter.SLOWER_SPACING
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_workable_pace_slows_with_each_refusal_and_relaxes_after_a_long_run_of_successes(monkeypatch):
+    from app.sources.workable import WorkableAdapter as W
+
+    monkeypatch.setattr(W, "_spacer", http_util.Spacer(0.0))
+    monkeypatch.setattr(W, "_gentle", {"left": 0})
+    monkeypatch.setattr(W, "_pace", {"seconds": W.REQUEST_SPACING, "ok": 0})
+    monkeypatch.setattr(W, "GENTLE_SUCCESSES", 1)
+    monkeypatch.setattr(W, "RELAX_AFTER", 3)
+    route = respx.get("https://apply.workable.com/api/v1/widget/accounts/acme")
+    async with httpx.AsyncClient() as client:
+        for expected in (6.0, 9.0, 13.5, 15.0, 15.0):  # each refusal slows the pace, up to MAX_SPACING
+            route.mock(return_value=httpx.Response(429))
+            W._spacer._paused_until = 0.0
+            W._spacer.seconds = 0.0
+            with pytest.raises(httpx.HTTPStatusError):
+                await W().fetch(client, "acme")
+            assert W._pace["seconds"] == expected
+        route.mock(return_value=httpx.Response(200, json={"jobs": []}))
+        W._spacer._paused_until = 0.0
+        W._spacer.seconds = 0.0
+        await W().fetch(client, "acme")  # ends the gentle restart at the learned pace
+        assert W._spacer.seconds == 15.0
+        for _ in range(3):
+            W._spacer.seconds = 0.0  # skip the wait in the test
+            await W().fetch(client, "acme")
+    assert W._pace["seconds"] == 14.5  # three successes in a row: one step back toward REQUEST_SPACING

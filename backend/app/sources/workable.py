@@ -40,10 +40,21 @@ class WorkableAdapter(Adapter):
     # that kept the throttle on. Now a 429 is not retried: it pauses every Workable request in the lane for
     # PAUSE_AFTER_429 seconds (Workable sends Retry-After: 0), then requests go out GENTLE_SPACING apart until
     # GENTLE_SUCCESSES in a row succeed. The refused board fails this poll and the poller retries it later.
-    PAUSE_AFTER_429 = 600.0
+    PAUSE_AFTER_429 = 300.0
     GENTLE_SPACING = 10.0
     GENTLE_SUCCESSES = 20
     _gentle = {"left": 0}
+    # After the gentle restart, requests don't go back to REQUEST_SPACING at once (2026-12-02: they did, and were
+    # refused again within ~15 minutes, about 8 times an hour; with a 10-minute pause each, only ~110 boards were
+    # checked an hour, a full pass every ~36 h). Each 429 raises the normal pace by SLOWER_FACTOR (at least
+    # SLOWER_SPACING, at most MAX_SPACING); RELAX_AFTER successes in a row bring it RELAX_STEP back toward
+    # REQUEST_SPACING.
+    SLOWER_SPACING = 6.0
+    SLOWER_FACTOR = 1.5
+    MAX_SPACING = 15.0
+    RELAX_AFTER = 300
+    RELAX_STEP = 0.5
+    _pace = {"seconds": REQUEST_SPACING, "ok": 0}
 
     async def fetch(self, client: httpx.AsyncClient, slug: str, **_) -> list[NormalizedJob]:
         cls = type(self)
@@ -56,11 +67,21 @@ class WorkableAdapter(Adapter):
                 cls._spacer.pause(cls.PAUSE_AFTER_429)
                 cls._spacer.seconds = cls.GENTLE_SPACING
                 cls._gentle["left"] = cls.GENTLE_SUCCESSES
+                pace = cls._pace
+                pace["seconds"] = min(cls.MAX_SPACING, max(cls.SLOWER_SPACING, pace["seconds"] * cls.SLOWER_FACTOR))
+                pace["ok"] = 0
             raise
+        pace = cls._pace
         if cls._gentle["left"]:
             cls._gentle["left"] -= 1
             if not cls._gentle["left"]:
-                cls._spacer.seconds = cls.REQUEST_SPACING  # answering normally again: the usual pace
+                cls._spacer.seconds = pace["seconds"]  # answering again: the pace learned from the refusals
+        else:
+            pace["ok"] += 1
+            if pace["ok"] >= cls.RELAX_AFTER and pace["seconds"] > cls.REQUEST_SPACING:
+                pace["seconds"] = max(cls.REQUEST_SPACING, pace["seconds"] - cls.RELAX_STEP)
+                pace["ok"] = 0
+                cls._spacer.seconds = pace["seconds"]
         jobs = []
         for j in resp.json().get("jobs") or []:
             locs = j.get("locations") or []
