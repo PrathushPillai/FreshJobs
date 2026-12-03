@@ -37,7 +37,7 @@ import httpx
 
 from app.sources import http_util
 from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.config import settings
 from app.db import SessionLocal, init_db
@@ -480,6 +480,10 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                             session.add(Company(name=name, ats=found[0], slug=found[1]))
                         session.commit()
                     break
+                except IntegrityError:
+                    # Another pass running beside this one added the same board since this pass started (two
+                    # passes died this way on 2026-12-03): save the look-up alone.
+                    add = False
                 except OperationalError as e:
                     if "locked" not in str(e) or attempt == WRITE_TRIES - 1:
                         log.warning("%s pass: couldn't save %s: %s", marker, name, e)

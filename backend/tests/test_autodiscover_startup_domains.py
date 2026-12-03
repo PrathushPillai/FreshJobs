@@ -131,3 +131,28 @@ async def test_pass_waits_out_a_locked_database(session, monkeypatch):
 
 async def _no_sleep(*_a, **_k):
     return None
+
+
+@pytest.mark.asyncio
+async def test_pass_skips_a_board_another_pass_just_added(session, monkeypatch):
+    """2026-12-03: two passes ran side by side, both found one ADP board, and the second insert ended its pass."""
+    from app.models import Company, ProbeCache
+
+    monkeypatch.setattr(ad, "startup_domain_names", lambda s, limit, **kw: ["Twice Co"])
+    board = ("adp", "11111111-2222-3333-4444-555555555555")
+
+    async def found(self, name, **kw):
+        # the other pass adds it while this one is looking
+        with ad.SessionLocal() as s:
+            s.add(Company(name="Twice Co", ats=board[0], slug=board[1]))
+            s.commit()
+        return board
+
+    monkeypatch.setattr(ad.Finder, "board_for", found)
+    import app.pipeline.board_lists as bl
+
+    monkeypatch.setattr(bl, "SUPPORTED", ())
+    out = await ad.startup_domains_pass(5, marker="site3", com=True, startup=False, only_ats=ad.OPAQUE_SLUG_ATS)
+    session.expire_all()
+    assert out["added"] == 0
+    assert session.get(ProbeCache, f"site3:{ad.company_key('Twice Co')}") is not None
