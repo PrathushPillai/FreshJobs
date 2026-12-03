@@ -13,7 +13,6 @@ Verified live (Nov 2026); recruiting.paylocity.com has no robots.txt (404):
   that haven't switched the widget on, so the board page is the reliable source.
 """
 
-import asyncio
 import json
 import re
 from collections import Counter
@@ -27,7 +26,41 @@ from app.sources.base import Adapter, NormalizedJob, parse_iso
 from app.sources.hr_common import outside_us
 
 BASE = "https://recruiting.paylocity.com/Recruiting"
-DETAIL_CONCURRENCY = 3
+# Paced (2026-12-03): recruiting.paylocity.com answers 429 to bursts. With 6 boards at a time, 3 job pages each
+# and every 429 retried with backoff, no Paylocity fetch finished inside the fast lane's 8-minute deadline from
+# 12:41 UTC that day: 365 boards added by the ADP/Paylocity discovery pass were never scanned and the 50 that
+# worked went 13 hours unchecked. Now every request (list and job pages) goes through one Spacer, a 429 is not
+# retried: it pauses all Paylocity requests for PAUSE_AFTER_429 and makes the spacing SLOWER_FACTOR slower (up to
+# MAX_SPACING), RELAX_AFTER successes in a row bring it back towards REQUEST_SPACING, and a fetch asks for at most
+# DETAILS_PER_FETCH job pages (a refused or skipped one is saved without a description; enrichment fills it later).
+REQUEST_SPACING = 0.5
+PAUSE_AFTER_429 = 60.0
+SLOWER_FACTOR = 1.5
+MAX_SPACING = 10.0
+RELAX_AFTER = 100
+RELAX_FACTOR = 0.9
+DETAILS_PER_FETCH = 60
+_spacer = http_util.Spacer(REQUEST_SPACING)
+_pace = {"seconds": REQUEST_SPACING, "ok": 0}
+
+
+async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    await _spacer.wait()
+    try:
+        resp = await http_util.get(client, url, retry_statuses=(503,))
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 429:
+            _pace["seconds"] = min(MAX_SPACING, max(REQUEST_SPACING, _pace["seconds"]) * SLOWER_FACTOR)
+            _pace["ok"] = 0
+            _spacer.seconds = _pace["seconds"]
+            _spacer.pause(PAUSE_AFTER_429)
+        raise
+    _pace["ok"] += 1
+    if _pace["ok"] >= RELAX_AFTER and _pace["seconds"] > REQUEST_SPACING:
+        _pace["seconds"] = max(REQUEST_SPACING, _pace["seconds"] * RELAX_FACTOR)
+        _pace["ok"] = 0
+        _spacer.seconds = _pace["seconds"]
+    return resp
 _GUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _URL = re.compile(
     r"https?://recruiting\.paylocity\.com/recruiting/(?:jobs/(?:All|List)|v2/api/feed/jobs|PublicLeads/New)/(" + _GUID + ")",
@@ -72,9 +105,9 @@ class PaylocityAdapter(Adapter):
         guid = slug.strip().lower()
         if not re.fullmatch(_GUID, guid):
             raise ValueError(f"Paylocity slug must be the board GUID, got {slug!r}")
-        resp = await http_util.get(client, f"{BASE}/Jobs/All/{guid}")
+        resp = await _get(client, f"{BASE}/Jobs/All/{guid}")
         listed = [j for j in parse_board(resp.text) if not j.get("IsInternal")]
-        sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        budget = {"left": DETAILS_PER_FETCH, "refused": False}
 
         async def build(j: dict) -> NormalizedJob:
             job_id = str(j["JobId"])
@@ -88,16 +121,18 @@ class PaylocityAdapter(Adapter):
                 department=(j.get("HiringDepartment") or "").strip(),
                 posted_at=parse_iso(j.get("PublishedDate")),
             )
-            if job_id not in known_ids:
-                async with sem:
-                    try:
-                        detail = await http_util.get(client, job.url)
-                    except httpx.HTTPError:
-                        return job  # listed without a description; enrichment retries later
+            if job_id not in known_ids and budget["left"] > 0 and not budget["refused"]:
+                budget["left"] -= 1
+                try:
+                    detail = await _get(client, job.url)
+                except httpx.HTTPError as e:
+                    if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429:
+                        budget["refused"] = True  # ask for no more job pages this fetch
+                    return job  # listed without a description; enrichment retries later
                 posting = http_util.json_ld_job(detail.text)
                 job.description = html_to_text(posting.get("description") or "")
                 job.locations = http_util.ld_locations(posting) or job.locations
             return job
 
         kept = [j for j in listed if (j.get("JobTitle") or "").strip() and not outside_us([_place(j)])]
-        return list(await asyncio.gather(*(build(j) for j in kept)))
+        return [await build(j) for j in kept]  # one at a time: the Spacer sends one request at a time anyway

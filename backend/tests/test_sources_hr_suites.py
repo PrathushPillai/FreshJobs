@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from app.sources import adp, paylocity, taleo
+from app.sources import adp, http_util, paylocity, taleo
 from app.sources.adp import ADPAdapter
 from app.sources.hr_common import outside_us, parse_day
 from app.sources.paylocity import PaylocityAdapter
@@ -269,3 +269,32 @@ def test_paylocity_detect_and_page():
     html = f'<iframe src="https://recruiting.paylocity.com/recruiting/jobs/All/{GUID}/Meyer-Distributing"></iframe>'
     assert paylocity.PAGE_MARKER.search(html)
     assert paylocity.slug_from_page("https://meyerdistributing.com/careers", html) == GUID
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_paylocity_429_is_not_retried_and_stops_job_pages(monkeypatch):
+    """A refused job page pauses every Paylocity request and ends this fetch's job-page reads (2026-12-03: retried
+    429s kept every Paylocity fetch past the fast lane's deadline, so 365 new boards were never scanned)."""
+    monkeypatch.setattr(paylocity, "_spacer", http_util.Spacer(0))
+    monkeypatch.setattr(paylocity, "_pace", {"seconds": 0, "ok": 0})
+    board = PL_BOARD.replace('"Junior Full Stack Developer"', '"Data Analyst"')
+    respx.get(f"{PL}/Jobs/All/{GUID}").mock(return_value=httpx.Response(200, text=board))
+    first = respx.get(f"{PL}/Jobs/Details/4646164").mock(return_value=httpx.Response(429))
+    second = respx.get(f"{PL}/Jobs/Details/4121413").mock(return_value=httpx.Response(200, text=PL_DETAIL))
+    jobs = await run(PaylocityAdapter(), GUID)
+    assert first.call_count == 1 and not second.called  # not retried, and no more job pages after the refusal
+    assert [j.external_id for j in jobs] == ["4646164", "4121413"] and all(j.description == "" for j in jobs)
+    assert paylocity._spacer._paused_until > 0 and paylocity._spacer.seconds == paylocity.REQUEST_SPACING * paylocity.SLOWER_FACTOR
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_paylocity_reads_at_most_a_budget_of_job_pages(monkeypatch):
+    monkeypatch.setattr(paylocity, "_spacer", http_util.Spacer(0))
+    monkeypatch.setattr(paylocity, "DETAILS_PER_FETCH", 1)
+    respx.get(f"{PL}/Jobs/All/{GUID}").mock(return_value=httpx.Response(200, text=PL_BOARD))
+    first = respx.get(f"{PL}/Jobs/Details/4646164").mock(return_value=httpx.Response(200, text=PL_DETAIL))
+    second = respx.get(f"{PL}/Jobs/Details/4121413").mock(return_value=httpx.Response(200, text=PL_DETAIL))
+    jobs = await run(PaylocityAdapter(), GUID)
+    assert first.called and not second.called and len(jobs) == 2 and jobs[1].description == ""
