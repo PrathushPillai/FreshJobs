@@ -290,6 +290,18 @@ def _is_aggregator(company: Company) -> bool:
     return bool(getattr(ADAPTERS.get(company.ats), "aggregator", False))
 
 
+# Employers left out of multi-employer sources (JazzHR, Workable...), by the start of their company_key. A
+# single-employer board is switched off instead. Syms Strategic Group (JazzHR, 2026-12-03, the user's call): 246
+# open jobs that were 5 IT titles copied across many cities, 8% of the newest US jobs (location blasting). Their
+# saved jobs were closed by hand; jobs no longer listed close after stale_days anyway.
+BLOCKED_EMPLOYERS = ("symsstrategicgroup",)
+
+
+def is_blocked_employer(name: str | None) -> bool:
+    key = company_key(name or "")
+    return bool(key) and key.startswith(BLOCKED_EMPLOYERS)
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -299,6 +311,8 @@ def process_company(
     complete: the listing contains every open job, so jobs missing from it can be closed.
     """
     first_poll = company.poll_count == 0
+    if BLOCKED_EMPLOYERS and _is_aggregator(company):
+        fetched = [nj for nj in fetched if not is_blocked_employer(nj.company_name)]
     # After a gap in checking (server off, source polled rarely), new jobs went live some time since the
     # previous successful check, not just now (see normalize.listed_window).
     gap_start = company.last_ok_at or (company.last_polled_at if (company.last_status or "").startswith("ok") else None)

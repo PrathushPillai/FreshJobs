@@ -759,3 +759,19 @@ def test_copies_without_descriptions_are_matched_from_one_read_per_title(session
     from app.models import Job
     assert session.get(Job, by_id["p7"].repost_of_id).location == "Town7, TX"
     assert not by_id["p99"].is_repost  # a town the other board doesn't list is its own opening
+
+
+def test_blocked_employer_is_left_out_of_a_multi_employer_source(session, now):
+    """Syms Strategic Group copied 5 IT titles across many cities on JazzHR (2026-12-03): left out."""
+    from app.pipeline.poller import is_blocked_employer
+
+    c = Company(name="JazzHR (all employers)", ats="jazzhr", slug="all", poll_count=1)
+    session.add(c)
+    session.commit()
+    syms = nj("s1", "Senior Oracle Engineer")
+    syms.company_name = "Syms Strategic Group, LLC (SSG)"
+    other = nj("o1", "Data Engineer")
+    other.company_name = "Acme Robotics"
+    new = process_company(session, c, [syms, other], get_prefs(session), now, complete=False)
+    assert [j.external_id for j in new] == ["o1"]
+    assert is_blocked_employer("Syms Strategic Group") and not is_blocked_employer("Symspace Inc")
