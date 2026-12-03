@@ -37,6 +37,7 @@ import httpx
 
 from app.sources import http_util
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
 from app.config import settings
 from app.db import SessionLocal, init_db
@@ -227,6 +228,7 @@ _CAREERS_WORD = re.compile(r"career|job|talent|recruit|apply|hiring|work|join|op
 # mid-size US employers (found when the user sent two ADP jobs we didn't have). Found on the employer's own
 # verified site (Finder only reads pages reached from a home page that names the employer), they are accepted.
 OPAQUE_SLUG_ATS = ("adp", "paylocity")
+WRITE_TRIES = 6  # one-time passes: retries of a write that met "database is locked"
 
 
 def plausible_board(hit: tuple[str, str], name: str, home_domain: str) -> bool:
@@ -465,15 +467,28 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                     result = await vet(client, *found) if found[0] in SUPPORTED else (1, 1, 1)
                     keep = bool(result and len(result) > 2 and result[2])
                     skipped += not keep
-            with SessionLocal() as session:
-                session.merge(ProbeCache(company_key=f"{marker}:{company_key(name)}", probed_at=datetime.now(timezone.utc),
-                                         found=f"{found[0]}/{found[1]}"[:200] if found else None))
-                if keep and board_key(*found) not in tracked:
-                    tracked.add(board_key(*found))
-                    session.add(Company(name=name, ats=found[0], slug=found[1]))
-                    added.append(f"{name} ({found[0]}/{found[1]})")
-                    log.info("%s pass: added %s (%s/%s)", marker, name, *found)
-                session.commit()
+            # A write waits out a busy database instead of ending the pass: on 2026-12-03 00:18 UTC both passes
+            # died on one "database is locked" (a lane held the write lock past the busy timeout).
+            add = keep and board_key(*found) not in tracked
+            for attempt in range(WRITE_TRIES):
+                try:
+                    with SessionLocal() as session:
+                        session.merge(ProbeCache(company_key=f"{marker}:{company_key(name)}",
+                                                 probed_at=datetime.now(timezone.utc),
+                                                 found=f"{found[0]}/{found[1]}"[:200] if found else None))
+                        if add:
+                            session.add(Company(name=name, ats=found[0], slug=found[1]))
+                        session.commit()
+                    break
+                except OperationalError as e:
+                    if "locked" not in str(e) or attempt == WRITE_TRIES - 1:
+                        log.warning("%s pass: couldn't save %s: %s", marker, name, e)
+                        return
+                    await asyncio.sleep(10 * (attempt + 1))
+            if add:
+                tracked.add(board_key(*found))
+                added.append(f"{name} ({found[0]}/{found[1]})")
+                log.info("%s pass: added %s (%s/%s)", marker, name, *found)
 
         await asyncio.gather(*(one(n) for n in todo))
     return {"looked_for": len(todo), "added": len(added), "found_without_us_it_jobs": skipped, "examples": added[:30]}

@@ -98,3 +98,36 @@ def test_opaque_pass_can_take_everify_employers_biggest_first(session):
     session.commit()
     # open accounts of 100+ people that the .com search already looked for, biggest workforce first
     assert ad.startup_domain_names(session, 10, marker="site3", source="everify") == ["Huge Retailer Inc", "Mid Bank"]
+
+
+@pytest.mark.asyncio
+async def test_pass_waits_out_a_locked_database(session, monkeypatch):
+    """2026-12-03: one "database is locked" ended both overnight passes. A write now retries."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.models import ProbeCache
+
+    monkeypatch.setattr(ad, "startup_domain_names", lambda s, limit, **kw: ["Locked Co"])
+    monkeypatch.setattr(ad.asyncio, "sleep", _no_sleep)
+
+    async def no_board(self, name, **kw):
+        return None
+
+    monkeypatch.setattr(ad.Finder, "board_for", no_board)
+    real = ad.SessionLocal
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 2:  # the first write (call 1 is the pass's own read)
+            raise OperationalError("commit", {}, Exception("database is locked"))
+        return real()
+
+    monkeypatch.setattr(ad, "SessionLocal", flaky)
+    await ad.startup_domains_pass(5)
+    session.expire_all()
+    assert session.get(ProbeCache, f"site2:{ad.company_key('Locked Co')}") is not None
+
+
+async def _no_sleep(*_a, **_k):
+    return None
