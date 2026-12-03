@@ -594,6 +594,8 @@ def main() -> None:
                         help="with --opaque-boards: E-Verify employers (100+ people) instead of H-1B tech filers")
     parser.add_argument("--opaque-boards", type=int, default=None, metavar="N",
                         help="look again for N H-1B tech filers' ADP/Paylocity boards (thrown away before 2026-12-02)")
+    parser.add_argument("--concurrency", type=int, default=8,
+                        help="with --opaque-boards/--startup-domains: employers looked for at once")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -607,10 +609,10 @@ def main() -> None:
     if args.opaque_boards:
         print(json.dumps(asyncio.run(startup_domains_pass(
             args.opaque_boards, marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS,
-            source="everify" if args.from_everify else "h1b")), indent=1))
+            source="everify" if args.from_everify else "h1b", concurrency=args.concurrency)), indent=1))
         return
     if args.startup_domains:
-        print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains)), indent=1))
+        print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains, concurrency=args.concurrency)), indent=1))
         return
     if args.crawl:
         print(asyncio.run(crawl_new_index()), "boards added from Common Crawl")
