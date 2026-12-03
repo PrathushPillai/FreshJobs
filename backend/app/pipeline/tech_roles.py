@@ -41,6 +41,17 @@ _NOT_TECH = _words(
     r"(?:qa|quality) (?:inspector|technician|auditor|control)", r"cable (?:technician|installer)",
     r"loss prevention", r"medical (?:coder|coding)", r"technologist", r"med tech", r"radiology tech",
     r"(?:product|event) demonstrat\w*", r"retail display installer",
+    # "Tech" as short for technician in care and trades (2026-12-02): "tech" alone is kept as "edge", so
+    # "Pharmacy Tech", "CT Tech" and "HVAC Tech" reached the IT feed while "Pharmacy Technician" didn't (seen in
+    # Corewell Health's and Memorial Hermann's lists). "IT Tech", "Network Tech", "Desktop Support Tech" stay IT.
+    r"(?:pharmacy|surgical|surgery|patient care|care|clinical|ct|x-?ray|mri|ekg|ecg|eeg|echo|ultrasound|"
+    r"sonograph\w*|mammograph\w*|respiratory|nurse|nursing|lab|laboratory|sterile processing|central monitoring|"
+    r"monitor|telemetry|cardiac|cardiovascular|cath lab|dialysis|ophthalmic|optical|optometric|dental|"
+    r"veterinary|vet|anesthesia|emergency|orthopedic|ortho|psych|psychiatric|behavioral health|mental health|"
+    r"rehab|rehabilitation|physical therapy|occupational therapy|histology|phlebotomy|neuro|endoscopy|"
+    r"radiologic|imaging|nuclear medicine|interventional|mental|or|hvac|automotive|auto|diesel|lube|tire|"
+    r"maintenance|pest|pool|appliance|plumbing|electrical|install|installation|fiber|solar|wind|elevator|"
+    r"engineering) techs?",
 )
 
 _TECH = _words(

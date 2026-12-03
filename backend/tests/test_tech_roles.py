@@ -62,3 +62,20 @@ def test_the_description_rescues_a_vague_title_but_not_a_lone_tool():
     assert classify_job("Security Officer", "Python AWS Kubernetes") == "other"  # never for clearly non-IT titles
     assert classify_job("Vehicle Program Role", "You will write Python tools for our team") == "edge"  # one strong
     assert classify_job("Store Associate", "Use our POS software; git along with the team; API production") == "other"
+
+
+@pytest.mark.parametrize("title", [
+    "Pharmacy Tech", "Surgical Tech", "Patient Care Tech", "CT/X-ray Tech Nights Willis ED", "PRN CT Tech Willis ED",
+    "Mammography Tech - PRN, Woodlands & Spring CCC", "Respiratory Tech Graduate", "Nurse Tech Emergency Department",
+    "Central Monitoring Tech", "Lab Tech", "Sterile Processing Tech", "EKG Tech", "Ultrasound Tech", "HVAC Tech",
+    "OR Tech", "Dialysis Tech II",
+])
+def test_care_and_trade_techs_are_not_it(title):
+    """2026-12-02: "Tech" short for technician kept these in the IT feed (Corewell Health, Memorial Hermann)."""
+    assert classify(title) == "other"
+
+
+@pytest.mark.parametrize("title", ["IT Tech", "Desktop Support Tech", "Network Tech", "Tech Support Specialist",
+                                   "Tech Lead", "Data Center Tech"])
+def test_it_techs_are_still_kept(title):
+    assert classify(title) != "other"
