@@ -44,3 +44,17 @@ def test_jobs_get_everify_status(session, now, tmp_path):
                     get_prefs(session), now)
     session.commit()
     assert session.query(Job).one().everify == "yes"
+
+
+def test_clean_name_drops_a_trailing_account_number():
+    """E-Verify exports end some names with the account's number; discovery named 160 boards that way (2026-12-03)."""
+    from app.everify import clean_name
+
+    assert clean_name("Stonewall Kitchen 2479766") == "Stonewall Kitchen"
+    assert clean_name("TKO Staffing LLC - 3105903") == "TKO Staffing LLC"
+    assert clean_name("HunaTek 2272660") == "HunaTek"
+    assert clean_name("FineTurf LLC - COID 179496") == "FineTurf LLC"
+    assert clean_name("The Collective MSO, LLC COID 198015") == "The Collective MSO, LLC"
+    assert clean_name("Lacordaire Academy – 333917") == "Lacordaire Academy"
+    for kept in ("Studio 54", "Route 66 Diner", "Acme 3M", "Area 51 Labs LLC", "1234567"):
+        assert clean_name(kept) == kept

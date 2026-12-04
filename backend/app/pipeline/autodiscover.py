@@ -41,6 +41,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.config import settings
 from app.db import SessionLocal, init_db
+from app.everify import clean_name
 from app.h1b import SERVICES_NAME, name_tokens
 from app.models import Company, ProbeCache
 from app.pipeline.detect import detect_board, detect_in_html
@@ -298,8 +299,8 @@ def next_names(session, limit: int) -> list[str]:
         return list(out.values())
     # 2. Every employer of 100+ people in E-Verify, biggest first (open accounts only).
     for size in EVERIFY_SIZES:
-        if take(session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
-                                {"w": size})):
+        if take((clean_name(r[0]),) for r in session.execute(
+                text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"), {"w": size})):
             return list(out.values())
     # 3. The remaining H-1B employers.
     take(session.execute(text("SELECT name FROM h1b_sponsors WHERE coalesce(kind, '') = '' ORDER BY filings DESC")))
@@ -415,8 +416,9 @@ def startup_domain_names(session, limit: int, marker: str = "site2", source: str
     def rows():
         if source == "everify":
             for size in EVERIFY_SIZES:
-                yield from session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
-                                           {"w": size})
+                for r in session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
+                                         {"w": size}):
+                    yield (clean_name(r[0]),)
             return
         yield from session.execute(text(
             "SELECT max(s.name) FROM h1b_roles r JOIN h1b_sponsors s ON s.name_key = r.name_key "
