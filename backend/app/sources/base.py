@@ -51,6 +51,9 @@ class Adapter(ABC):
     lane: str = "fast"
     # Fetches of this ATS at once (None = settings.poll_concurrency). Low for providers that rate-limit per IP.
     max_concurrency: int | None = None
+    # False for platforms that are added only by hand or by their own rollout (Jibe sites often front an iCIMS
+    # board we already track): harvesting, discovery and the GitHub lists then never add one on their own.
+    auto_add: bool = True
 
     def last_fetch_complete(self, slug: str) -> bool:
         """False if the last full fetch of this slug was truncated (e.g. a result cap), so nothing may be closed."""

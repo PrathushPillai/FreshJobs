@@ -110,6 +110,7 @@ class JibeAdapter(Adapter):
     full_scan_every = 6
     lane = "slow"
     max_concurrency = 4
+    auto_add = False  # most Jibe sites front an iCIMS or Workday board we track; see pipeline/icims_jibe.py
 
     def __init__(self) -> None:
         self._complete: dict[str, bool] = {}

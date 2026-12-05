@@ -47,7 +47,7 @@ from app.models import Company, ProbeCache
 from app.pipeline.detect import detect_board, detect_in_html
 from app.pipeline.harvest import board_key
 from app.pipeline.normalize import company_key
-from app.sources import ADAPTERS
+from app.sources import auto_addable
 
 log = logging.getLogger(__name__)
 
@@ -373,7 +373,7 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                 session.merge(ProbeCache(company_key=f"site:{company_key(name)}",
                                          probed_at=datetime.now(timezone.utc),
                                          found=f"{found[0]}/{found[1]}"[:200] if found else None))
-                if found and found[0] in ADAPTERS and board_key(*found) not in tracked:
+                if found and auto_addable(found[0]) and board_key(*found) not in tracked:
                     tracked.add(board_key(*found))
                     session.add(Company(name=name, ats=found[0], slug=found[1]))
                     added.append(f"{name} ({found[0]})")
@@ -465,7 +465,7 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                 keep = False
                 if found and only_ats and found[0] not in only_ats:
                     found = None
-                if found and found[0] in ADAPTERS and board_key(*found) not in tracked:
+                if found and auto_addable(found[0]) and board_key(*found) not in tracked:
                     result = await vet(client, *found) if found[0] in SUPPORTED else (1, 1, 1)
                     keep = bool(result and len(result) > 2 and result[2])
                     skipped += not keep

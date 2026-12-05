@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import phenom_rollout, source_names, visa_reader
+    from app.pipeline import icims_jibe, phenom_rollout, source_names, visa_reader
     from app.pipeline.poller import close_stale_of_disabled
 
     out: dict = {}
@@ -27,6 +27,7 @@ def run() -> dict:
                     ("closed_from_disabled", lambda s: close_stale_of_disabled(s, datetime.now(timezone.utc))),
                     ("phenom_rollout", lambda s: phenom_rollout.step(s)),
                     ("radancy_rollout", lambda s: phenom_rollout.step(s, platform="radancy")),
+                    ("icims_to_jibe", lambda s: icims_jibe.step(s)),
                     ("named", lambda s: source_names.name_some(s, limit=100))):
         try:
             with SessionLocal() as session:

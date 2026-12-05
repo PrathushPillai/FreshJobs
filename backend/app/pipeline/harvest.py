@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Company
 from app.pipeline.detect import detect_board
-from app.sources import ADAPTERS
+from app.sources import auto_addable
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def harvest(session: Session, links: Iterable[tuple[str, str]], limit: int) -> l
     counts: dict[tuple[str, str], int] = {}  # key -> how many jobs link to it
     for name, url in links:
         hit = detect_board(url)
-        if not hit or hit[0] in _SINGLETONS or hit[0] not in ADAPTERS or ADAPTERS[hit[0]].aggregator:
+        if not hit or hit[0] in _SINGLETONS or not auto_addable(hit[0]):
             continue
         key = board_key(*hit)
         if key in tracked:
