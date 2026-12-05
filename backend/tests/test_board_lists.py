@@ -1,6 +1,7 @@
 """Board-slug lists: slugs normalized, each board checked once for US jobs, only those added."""
 
 import asyncio
+import json
 
 import httpx
 import respx
@@ -181,3 +182,35 @@ def test_parse_storesignal_csv():
         "lever,bad|slug,Bad,1,x,x",
     ])
     assert parse_storesignal(text) == [("greenhouse", "acme", "Acme Robotics")]
+
+
+@respx.mock
+def test_common_crawl_boards_are_checked_not_added_blind(session, monkeypatch):
+    """2026-12-05: Common Crawl's board links go through the same US IT check as the lists."""
+    from app.pipeline import bulk_discovery
+
+    session.add(Company(name="Tracked", ats="greenhouse", slug="tracked"))
+    session.commit()
+    respx.get("https://index.commoncrawl.org/collinfo.json").mock(
+        return_value=httpx.Response(200, json=[{"id": "CC-MAIN-2026-47"}]))
+    respx.get(url__regex=r".*showNumPages=true").mock(return_value=httpx.Response(200, json={"pages": 1}))
+    lines = [json.dumps({"url": u}) for u in (
+        "https://jobs.ashbyhq.com/aico/123", "https://jobs.ashbyhq.com/aico/456", "https://jobs.ashbyhq.com/stores",
+        "https://boards.greenhouse.io/tracked/jobs/1", "https://acme.jibeapply.com/jobs/1")]
+    respx.get(url__regex=r".*&page=0").mock(return_value=httpx.Response(200, text=chr(10).join(lines)))
+    checked = []
+
+    async def fake_vet(client, ats, slug):
+        checked.append((ats, slug))
+        return {"aico": (5, 5, 3), "stores": (90, 90, 0)}[slug]
+
+    monkeypatch.setattr(board_lists, "vet", fake_vet)
+
+    async def run():
+        async with httpx.AsyncClient() as client:
+            return await bulk_discovery.from_commoncrawl(client, 1, ["jobs.ashbyhq.com/*"], it_only=True)
+
+    assert asyncio.run(run()) == 1
+    assert sorted(checked) == [("ashby", "aico"), ("ashby", "stores")]  # each board once; tracked and Jibe never
+    session.expire_all()
+    assert sorted(c.slug for c in session.query(Company)) == ["aico", "tracked"]

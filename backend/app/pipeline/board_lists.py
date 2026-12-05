@@ -46,10 +46,13 @@ OPEN_ATS_PROVIDERS = ("greenhouse", "ashby", "lever", "breezy", "recruitee")
 STORESIGNAL = f"{RAW}/storesignalhq/ats-job-boards/main/boards.csv"
 # Employer names the lists give, by board_key: used instead of a name made from the slug when a board is added.
 LIST_NAMES: dict[tuple[str, str], str] = {}
-SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", "icims", "workday")
+SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", "icims", "workday",
+             # 2026-12-05, for Common Crawl's boards: one list request each (SmartRecruiters pages its list;
+             # with every id "known" none of them reads a job page)
+             "smartrecruiters", "rippling", "gem", "jobvite", "pinpoint")
 # 8, not 20 (2026-11-30): the check shares the server's address with the polls, and Greenhouse and Workable both
 # rate-limited that address by volume in November. Others: DEFAULT_CONCURRENCY (their own small servers).
-CONCURRENCY = {"greenhouse": 8, "lever": 8, "ashby": 8}
+CONCURRENCY = {"greenhouse": 8, "lever": 8, "ashby": 8, "smartrecruiters": 3, "rippling": 3, "gem": 3, "jobvite": 3}
 DEFAULT_CONCURRENCY = 6
 RECHECK_DAYS = 30
 _SLUG_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._|-]{1,120}$")
@@ -213,7 +216,8 @@ def _found(result: tuple[int, ...] | None) -> str:
 
 
 async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = None, dry_run: bool = False,
-                           limit: int | None = None, max_add: int | None = None, it_only: bool = False) -> int:
+                           limit: int | None = None, max_add: int | None = None, it_only: bool = False,
+                           candidates: list[tuple[str, str]] | None = None) -> int:
     """Check every untracked slug on the lists and add the boards with US jobs.
 
     `it_only` (2026-11-30, the feed is for IT job seekers): add only boards with at least one US IT job, the
@@ -222,7 +226,8 @@ async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = N
     `max_add` adds only that many (the most US jobs first): a new board's first scan saves its whole list, and
     2,459 at once (2026-11-13) left the fast lane saving first scans for about an hour while existing boards
     waited. The rest keep their verdicts, so the next run adds the next batch without checking again."""
-    candidates = await fetch_lists(client)
+    if candidates is None:  # else boards found elsewhere (Common Crawl), checked the same way
+        candidates = await fetch_lists(client)
     since = datetime.now(timezone.utc) - timedelta(days=RECHECK_DAYS)
     with SessionLocal() as session:
         tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}

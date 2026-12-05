@@ -524,12 +524,16 @@ async def _cc_get(client: httpx.AsyncClient, url: str, tries: int = 4) -> httpx.
     return None
 
 
-async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: list[str] | None = None) -> int:
+async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: list[str] | None = None,
+                          it_only: bool = False, max_add: int | None = None, dry_run: bool = False) -> int:
+    """Boards linked in the newest `indexes` Common Crawl indexes. With `it_only` (2026-12-05) nothing is added
+    blind: every board is read once (board_lists.vet) and only those with a US IT job are added, most first."""
     info = await _cc_get(client, CC_INFO)
     if info is None:
         log.warning("Common Crawl index server unreachable; try again later")
         return 0
     total = 0
+    found: list[str] = []
     for index in [c["id"] for c in info.json()][:indexes]:
         for pattern in patterns or CC_PATTERNS:
             base = f"https://index.commoncrawl.org/{index}-index?url={quote(pattern)}&output=json&fl=url"
@@ -548,7 +552,19 @@ async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: li
                         links.append(("", json.loads(line)["url"]))
                     except (ValueError, KeyError):
                         continue
-            total += _save(links, f"Common Crawl {index} {pattern}")
+            if it_only:
+                found.extend(u for _, u in links)
+                log.info("Common Crawl %s %s: %d links", index, pattern, len(links))
+            else:
+                total += _save(links, f"Common Crawl {index} {pattern}")
+    if it_only:
+        from app.pipeline import board_lists
+        from app.pipeline.harvest import board_candidates
+
+        boards = board_candidates(found)
+        log.info("Common Crawl: %d boards linked", len(boards))
+        total = await board_lists.from_board_lists(client, candidates=boards, it_only=True, max_add=max_add,
+                                                   dry_run=dry_run)
     return total
 
 
@@ -583,6 +599,10 @@ def main() -> None:
     cc = sub.add_parser("commoncrawl")
     cc.add_argument("--indexes", type=int, default=3, help="how many recent monthly crawls to search")
     cc.add_argument("--patterns", nargs="*", help="URL patterns to search (default: every CC_PATTERNS entry)")
+    cc.add_argument("--all-platforms", action="store_true", help="also autodiscover.CRAWL_EXTRA's platforms")
+    cc.add_argument("--it-only", action="store_true", help="check each board, add only those with US IT jobs")
+    cc.add_argument("--max-add", type=int, help="with --it-only: add at most this many (most US IT jobs first)")
+    cc.add_argument("--dry-run", action="store_true", help="with --it-only: check the boards, add nothing")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -617,7 +637,13 @@ def main() -> None:
                 from app.pipeline.board_lists import from_board_lists
 
                 return await from_board_lists(client, args.ats, args.dry_run, args.limit, args.max_add, args.it_only)
-            return await from_commoncrawl(client, args.indexes, args.patterns)
+            patterns = args.patterns
+            if args.all_platforms:
+                from app.pipeline.autodiscover import CRAWL_EXTRA
+
+                patterns = (patterns or CC_PATTERNS) + CRAWL_EXTRA
+            return await from_commoncrawl(client, args.indexes, patterns, it_only=args.it_only,
+                                          max_add=args.max_add, dry_run=args.dry_run)
 
     n = asyncio.run(run())
     print(f"Found {n} new boards (dry run: nothing saved)" if getattr(args, "dry_run", False) else f"Added {n} new boards")

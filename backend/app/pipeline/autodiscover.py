@@ -509,6 +509,9 @@ CRAWL_EXTRA = ["*.icims.com", "*.bamboohr.com", "*.recruitee.com", "*.breezy.hr"
                "*.jobdiva.com", "*.applytojob.com"]
 
 
+CRAWL_MAX_ADD = 500
+
+
 async def crawl_new_index() -> int:
     """Read the newest Common Crawl index once (a new one comes out about monthly): every job-board URL in it
     on a platform we support is added. Marked done in probe_cache as cc:<index>, also when it fails part-way,
@@ -525,7 +528,9 @@ async def crawl_new_index() -> int:
                 return 0
             session.merge(ProbeCache(company_key=f"cc:{newest}", probed_at=datetime.now(timezone.utc), found="started"))
             session.commit()
-        added = await from_commoncrawl(client, 1, patterns=CC_PATTERNS + CRAWL_EXTRA)
+        # Checked, not added blind (2026-12-05): only boards with a US IT job, CRAWL_MAX_ADD a month.
+        added = await from_commoncrawl(client, 1, patterns=CC_PATTERNS + CRAWL_EXTRA, it_only=True,
+                                       max_add=CRAWL_MAX_ADD)
         with SessionLocal() as session:
             session.merge(ProbeCache(company_key=f"cc:{newest}", probed_at=datetime.now(timezone.utc),
                                      found=f"{added} boards"))

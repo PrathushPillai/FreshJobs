@@ -43,6 +43,23 @@ def clean_name(name: str | None) -> str:
     return name if 0 < len(name) <= 80 else ""
 
 
+def board_candidates(urls: Iterable[str]) -> list[tuple[str, str]]:
+    """(ats, slug) of every board linked, by the rules harvest() adds boards by, in first-seen order: for lists of
+    links too long to add blind (Common Crawl), which board_lists.from_board_lists then checks for US IT jobs."""
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for url in urls:
+        hit = detect_board(url)
+        if not hit or hit[0] in _SINGLETONS or not auto_addable(hit[0]):
+            continue
+        key = board_key(*hit)
+        if key in seen or _OPAQUE.fullmatch(name_from_slug(hit[1]).replace(" ", "")):
+            continue
+        seen.add(key)
+        out.append(hit)
+    return out
+
+
 def harvest(session: Session, links: Iterable[tuple[str, str]], limit: int) -> list[Company]:
     """Add up to `limit` untracked boards found in (company name, job URL) pairs. Doesn't commit.
 
