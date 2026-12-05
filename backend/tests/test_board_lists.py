@@ -7,7 +7,7 @@ import respx
 
 from app.models import Company, ProbeCache
 from app.pipeline import board_lists
-from app.pipeline.board_lists import ALL_KNOWN, normalize_slug, parse_lists, vet
+from app.pipeline.board_lists import ALL_KNOWN, normalize_slug, parse_lists, parse_storesignal, vet
 
 
 def test_slugs_are_put_in_our_form():
@@ -171,3 +171,13 @@ def test_it_only_adds_boards_with_us_it_jobs_most_first_and_rechecks_old_verdict
     assert checked == []
     session.expire_all()
     assert sorted(c.slug for c in session.query(Company)) == ["aico", "devshop", "oldus"]
+
+
+def test_parse_storesignal_csv():
+    text = chr(10).join([
+        "ats,slug,company_name,open_jobs,board_url,api_url",
+        "greenhouse,acme,Acme Robotics,12,https://boards.greenhouse.io/acme,x",
+        "workable,foo,Foo,3,https://apply.workable.com/foo,x",  # Workable: not checked here
+        "lever,bad|slug,Bad,1,x,x",
+    ])
+    assert parse_storesignal(text) == [("greenhouse", "acme", "Acme Robotics")]

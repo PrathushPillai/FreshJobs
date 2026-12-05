@@ -39,6 +39,13 @@ RILEY = f"{RAW}/Riley-Dorrington/job-board-aggregator/main/data/" + "{ats}_compa
 RILEY_ATS = ("greenhouse", "lever", "ashby", "workday", "bamboohr", "icims")
 OPEN_ATS = f"{RAW}/veresk06/open-ats-feed/main/actor/data/companies.json"
 OPEN_ATS_PROVIDERS = ("greenhouse", "ashby", "lever", "breezy", "recruitee")
+# storesignalhq/ats-job-boards (CC BY 4.0, "StoreSignal ATS job boards directory", refreshed about monthly; added
+# 2026-12-05): ~15,600 boards with at least one open job, found in Common Crawl and checked against each API, as
+# CSV `ats,slug,company_name,open_jobs,board_url,api_url`. Greenhouse 5,347, Ashby 3,322, Recruitee 2,041 and Lever
+# 299 are read; Workable (covered by its job search) and SmartRecruiters (no cheap check here) are not.
+STORESIGNAL = f"{RAW}/storesignalhq/ats-job-boards/main/boards.csv"
+# Employer names the lists give, by board_key: used instead of a name made from the slug when a board is added.
+LIST_NAMES: dict[tuple[str, str], str] = {}
 SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", "icims", "workday")
 # 8, not 20 (2026-11-30): the check shares the server's address with the polls, and Greenhouse and Workable both
 # rate-limited that address by volume in November. Others: DEFAULT_CONCURRENCY (their own small servers).
@@ -101,6 +108,19 @@ def parse_lists(riley: dict[str, list], open_ats: dict) -> list[tuple[str, str]]
     return list(out.values())
 
 
+def parse_storesignal(text: str) -> list[tuple[str, str, str]]:
+    """(ats, slug, company name) from StoreSignal's boards.csv, for the platforms we can check, in our slug form."""
+    import csv
+    import io
+
+    out = []
+    for row in csv.DictReader(io.StringIO(text or "")):
+        ats = (row.get("ats") or "").strip().lower()
+        if ats in SUPPORTED and (n := normalize_slug(ats, row.get("slug") or "")):
+            out.append((ats, n, (row.get("company_name") or "").strip()[:200]))
+    return out
+
+
 async def fetch_lists(client: httpx.AsyncClient) -> list[tuple[str, str]]:
     riley: dict[str, list] = {}
     for ats in RILEY_ATS:
@@ -115,7 +135,22 @@ async def fetch_lists(client: httpx.AsyncClient) -> list[tuple[str, str]]:
         open_ats = r.json() if r.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
         open_ats = {}
-    return parse_lists(riley, open_ats)
+    out = parse_lists(riley, open_ats)
+    seen = {board_key(a, s) for a, s in out}
+    try:
+        r = await client.get(STORESIGNAL)
+        rows = parse_storesignal(r.text) if r.status_code == 200 else []
+    except httpx.HTTPError:
+        rows = []
+    log.info("StoreSignal: %d boards on platforms we check", len(rows))
+    for ats, slug, name in rows:
+        key = board_key(ats, slug)
+        if name:
+            LIST_NAMES[key] = name
+        if key not in seen:
+            seen.add(key)
+            out.append((ats, slug))
+    return out
 
 
 async def _workday_jobs(client: httpx.AsyncClient, slug: str) -> list[tuple[str, bool, str]]:
@@ -255,8 +290,8 @@ async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = N
             session.merge(ProbeCache(company_key=key(a, s)[:200], probed_at=now, found=_found(r)))
         if not dry_run:
             for a, s, _ in good:
-                session.add(Company(name=name_from_slug(s.split("|")[0].removesuffix(".icims.com")), ats=a, slug=s,
-                                    enabled=True))
+                name = LIST_NAMES.get(board_key(a, s)) or name_from_slug(s.split("|")[0].removesuffix(".icims.com"))
+                session.add(Company(name=name, ats=a, slug=s, enabled=True))
         session.commit()
     log.info("board lists: %d boards with US %sjobs (%d from earlier checks)%s%s", len(good), "IT " if it_only else "", len(cached),
              " (dry run: not added)" if dry_run else " added", f"; {waiting} more wait for the next run" if waiting else "")
