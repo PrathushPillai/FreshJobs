@@ -37,6 +37,7 @@ _RETRY = (406, 429, 503)
 from app.sources.base import Adapter, NormalizedJob, parse_iso
 
 DETAIL_CONCURRENCY = 3
+DETAILS_PER_FETCH = 300  # job pages read per fetch; the rest are read by the next polls
 # When a portal's locale sitemap comes back empty (Deloitte's since 2026-11-10, 1,400 open jobs), its
 # SearchJobs pages are read instead: 10 jobs a page whatever jobRecordsPerPage asks, one page at a time.
 SEARCH_PAGE_SIZE = 10
@@ -69,6 +70,9 @@ _HEADER_PLACES = re.compile(r'<div class="article__header--locations[^"]*"[^>]*>
 _PARAGRAPH = re.compile(r'<p class="paragraph">(.*?)</p>', re.S | re.I)
 _OG_TITLE = re.compile(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', re.I)
 _TITLE_TAG = re.compile(r"<title>(.*?)</title>", re.S | re.I)
+# Pages a portal's home links that are never its job search.
+_NOT_SEARCH = {"JobDetail", "Home", "Login", "Register", "Logout", "ApplicationMethods", "sitemap.xml", "Profile",
+               "SavedJobs", "TalentCommunity", "Privacy", "Cookies", "FAQ", "Accessibility"}
 _NOT_PORTAL = {"portal", "_cms", "favicon.ico", "sitemap.xml", "robots.txt", "image", "images"}
 
 # Avature's portal assets and field markup.
@@ -267,6 +271,7 @@ class AvatureAdapter(Adapter):
     def __init__(self) -> None:
         self._incomplete: set[str] = set()
         self._full_search_at: dict[str, float] = {}  # slug -> time.monotonic() of its last full search
+        self._search_urls: dict[str, str] = {}  # portal base URL -> its job search page
 
     def last_fetch_complete(self, slug: str) -> bool:
         return slug not in self._incomplete
@@ -295,6 +300,37 @@ class AvatureAdapter(Adapter):
             await asyncio.sleep(SEARCH_PAGE_DELAY)
         return list(jobs.values()), False
 
+    @staticmethod
+    async def _lists_jobs(client: httpx.AsyncClient, url: str, at_least: int) -> bool:
+        try:
+            resp = await http_util.get(client, url, params={"jobRecordsPerPage": SEARCH_PAGE_SIZE, "jobOffset": 0},
+                                       follow_redirects=True, retry_statuses=_RETRY)
+        except httpx.HTTPStatusError:
+            return False
+        return len(set(_SEARCH_JOB.findall(resp.text))) >= at_least
+
+    async def _search_url(self, client: httpx.AsyncClient, base: str) -> str:
+        """The portal's job search page (`base` is "https://{host}/[locale/]{portal}/"). Most portals call it SearchJobs;
+        some name it themselves (Two Sigma: OpenRoles), so then the portal's home page is read and the page it links
+        most that lists jobs is used. Remembered per portal for the life of the worker."""
+        if base in self._search_urls:
+            return self._search_urls[base]
+        url = base + "SearchJobs/"
+        if not await self._lists_jobs(client, url, 1):
+            home = await http_util.get(client, base.rstrip("/"), follow_redirects=True, retry_statuses=_RETRY)
+            root = str(home.url).rstrip("/") + "/"
+            counts: dict[str, int] = {}
+            for path in re.findall(r'href="' + re.escape(root) + r'([A-Za-z][A-Za-z0-9_-]*)/?["?]', home.text):
+                if path not in _NOT_SEARCH:
+                    counts[path] = counts.get(path, 0) + 1
+            for path in sorted(counts, key=lambda p: -counts[p])[:4]:
+                await asyncio.sleep(SEARCH_PAGE_DELAY)
+                if await self._lists_jobs(client, root + path + "/", 2):
+                    url = root + path + "/"
+                    break
+        self._search_urls[base] = url
+        return url
+
     async def _sitemap(self, client: httpx.AsyncClient, host: str, locale: str, portal: str) -> tuple[str | None, str]:
         """(the locale sitemap, its URL); the text is None when the sitemap is empty."""
         if locale:
@@ -315,6 +351,11 @@ class AvatureAdapter(Adapter):
         if "<urlset" not in text[:2000]:
             # An error or challenge page: a failed fetch, not "no jobs" (which would close every job).
             raise ValueError(f"no Avature job sitemap for {host}/{portal}")
+        if not _JOB.search(text):
+            # A sitemap of the portal's own pages only (RelatedJobs, SearchJobsData...): by 2026-12-05 32 of 46
+            # tracked portals (Koch, Siemens, Synopsys, EA, Two Sigma, MetLife...) listed no JobDetail URL any
+            # more and were saved as "ok (0 open)". Their SearchJobs pages still list every job.
+            return None, url
         return text, url
 
     async def fetch(
@@ -326,8 +367,10 @@ class AvatureAdapter(Adapter):
         if text is None:
             last_full = self._full_search_at.get(slug)
             read_all = first_scan or last_full is None or time.monotonic() - last_full >= SEARCH_FULL_EVERY_SECONDS
+            base = (sitemap_url[: -len("sitemap.xml")] if sitemap_url.endswith("/sitemap.xml")
+                    else f"https://{host}/{locale + '/' if locale else ''}{portal}/")
             listed, complete = await self._search(
-                client, sitemap_url[: -len("sitemap.xml")] + "SearchJobs/", None if read_all else known_ids)
+                client, await self._search_url(client, base), None if read_all else known_ids)
             if read_all and complete:
                 self._full_search_at[slug] = time.monotonic()
             if not listed:  # an empty sitemap and no search results: not trusted as "no jobs"
@@ -337,6 +380,10 @@ class AvatureAdapter(Adapter):
             listed = parse_sitemap(text)
             self._incomplete.discard(slug)
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        # New jobs past the budget are left for the next polls (they stay new), so a portal's first scan doesn't
+        # send thousands of job-page requests to Avature's shared servers at once (Koch: 2,689 jobs).
+        new_ids = [j["id"] for j in listed if j["id"] not in known_ids]
+        allowed = set(new_ids[:DETAILS_PER_FETCH])
 
         async def build(j: dict) -> NormalizedJob | None:
             job = NormalizedJob(
@@ -347,6 +394,8 @@ class AvatureAdapter(Adapter):
             )
             if j["id"] in known_ids:
                 return job
+            if j["id"] not in allowed:
+                return None
             async with sem:
                 try:
                     page = await http_util.get(client, j["url"], follow_redirects=True, retry_statuses=_RETRY)

@@ -325,7 +325,7 @@ async def test_avature_empty_sitemap_falls_back_to_search_pages(monkeypatch):
     adapter = AvatureAdapter()
     async with httpx.AsyncClient() as client:
         jobs = await adapter.fetch(client, "apply.deloitte.com/careers", known_ids={"101", "102"})
-    assert search.call_count == 3 and detail.called
+    assert search.call_count == 4 and detail.called  # one more: checking that SearchJobs lists jobs
     assert {j.external_id for j in jobs} == {"101", "102", "103"}
     assert adapter.last_fetch_complete("apply.deloitte.com/careers")
 
@@ -352,7 +352,7 @@ async def test_avature_search_fallback_partial_scan_stops_at_known_jobs(monkeypa
     adapter._full_search_at["apply.deloitte.com/careers"] = avature.time.monotonic()  # read in full just now
     async with httpx.AsyncClient() as client:
         jobs = await adapter.fetch(client, "apply.deloitte.com/careers", known_ids={"104", "103", "102", "101"})
-    assert search.call_count == 2  # page 2 had only known jobs
+    assert search.call_count == 3  # the SearchJobs check, then page 2 had only known jobs
     assert {j.external_id for j in jobs} == {"105", "104", "103", "102"}
     assert not adapter.last_fetch_complete("apply.deloitte.com/careers")  # a partial list closes nothing
 
@@ -442,3 +442,54 @@ async def test_radancy_page_without_json_ld_and_city_only_urls():
     new = by_id["1003"]
     assert new.title == "RN - Emergency Room" and "emergency room" in new.description and "Facebook" not in new.description
     assert new.locations == ["Albuquerque, New Mexico, United States of America", "Baja, Mexico"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_avature_sitemap_without_jobs_falls_back_to_search_pages(monkeypatch):
+    """By 2026-12-05 most portals' sitemaps listed only their own pages (RelatedJobs, SearchJobsData), so 32 of 46
+    tracked portals were saved as "ok (0 open)"; their SearchJobs pages still list every job."""
+    monkeypatch.setattr(avature, "SEARCH_PAGE_DELAY", 0)
+    syn = "https://synopsys.avature.net"
+    respx.get(f"{syn}/careers/sitemap_index.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><sitemapindex><sitemap><loc>{syn}/careers/sitemap.xml</loc></sitemap></sitemapindex>')))
+    respx.get(f"{syn}/careers/sitemap.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><urlset><url><loc>{syn}/careers/RelatedJobs</loc><lastmod>2026-08-13</lastmod></url>'
+        f"<url><loc>{syn}/careers/SearchJobsData</loc></url></urlset>")))
+
+    def page(*ids):
+        return "".join(f'<a href="{syn}/careers/JobDetail/RD-Engineer-{i}/{i}">x</a>' for i in ids)
+    pages = {0: page(201, 202), 10: page(203), 20: ""}
+    respx.get(url__startswith=f"{syn}/careers/SearchJobs/").mock(
+        side_effect=lambda req: httpx.Response(200, text=pages[int(req.url.params["jobOffset"])]))
+    detail = respx.get(url__regex=r".*/JobDetail/.*").mock(return_value=httpx.Response(200, text=KOCH_JOB))
+    monkeypatch.setattr(avature, "DETAILS_PER_FETCH", 2)
+    async with httpx.AsyncClient() as client:
+        jobs = await AvatureAdapter().fetch(client, "synopsys.avature.net/careers", first_scan=True)
+    # three jobs listed, two job pages read (the budget); the third waits for the next poll
+    assert detail.call_count == 2 and len(jobs) == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_avature_finds_a_search_page_with_its_own_name(monkeypatch):
+    """Two Sigma's portal has no SearchJobs page (404); its home links "OpenRoles", which lists jobs page by page."""
+    monkeypatch.setattr(avature, "SEARCH_PAGE_DELAY", 0)
+    ts = "https://careers.twosigma.com"
+    respx.get(f"{ts}/careers/sitemap_index.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><sitemapindex><sitemap><loc>{ts}/careers/sitemap.xml</loc></sitemap></sitemapindex>')))
+    respx.get(f"{ts}/careers/sitemap.xml").mock(return_value=httpx.Response(
+        200, text=f'<?xml version="1.0"?><urlset><url><loc>{ts}/careers/RelatedJobs</loc></url></urlset>'))
+    respx.get(url__startswith=f"{ts}/careers/SearchJobs/").mock(return_value=httpx.Response(404, text="nope"))
+    respx.get(f"{ts}/careers").mock(return_value=httpx.Response(200, text=(
+        f'<a href="{ts}/careers/Login">l</a>' + f'<a href="{ts}/careers/OpenRoles">o</a>' * 3
+        + f'<a href="{ts}/careers/ExperiencedRoles">e</a>')))
+
+    def page(*ids):
+        return "".join(f'<a href="{ts}/careers/JobDetail/Quant-{i}/{i}">x</a>' for i in ids)
+    pages = {0: page(1, 2), 10: page(3), 20: ""}
+    respx.get(url__startswith=f"{ts}/careers/OpenRoles/").mock(
+        side_effect=lambda req: httpx.Response(200, text=pages[int(req.url.params["jobOffset"])]))
+    async with httpx.AsyncClient() as client:
+        jobs = await AvatureAdapter().fetch(client, "careers.twosigma.com/careers", known_ids={"1", "2", "3"})
+    assert {j.external_id for j in jobs} == {"1", "2", "3"}
