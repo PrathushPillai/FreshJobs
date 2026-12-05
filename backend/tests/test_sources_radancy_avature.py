@@ -502,3 +502,10 @@ def test_avature_search_links_may_carry_a_query():
     assert [(u, i) for u, _, i in found] == [
         ("https://synopsys.avature.net/careers/JobDetail/R-D-Engineer-19627/19627", "19627"),
         ("https://synopsys.avature.net/careers/JobDetail/19628", "19628")]
+
+
+def test_avature_job_description_links_count_as_job_links():
+    html = '<a href="https://maximus.avature.net/careers/Job-Description/PIP-Nurse-UK-Sheffield-GBR-Hybrid/45386">x</a>'
+    found = avature._SEARCH_JOB.findall(html)
+    assert [(u, i) for u, _, i in found] == [
+        ("https://maximus.avature.net/careers/Job-Description/PIP-Nurse-UK-Sheffield-GBR-Hybrid/45386", "45386")]

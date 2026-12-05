@@ -54,8 +54,9 @@ _SITEMAP_LOC = re.compile(r"<sitemap>\s*<loc>\s*([^<\s]+)\s*</loc>", re.I)
 _JOB = re.compile(
     r"<loc>\s*(https?://[^<\s]+?/JobDetail/(?:([^<\s]*)/)?(\d+))\s*</loc>(?:\s*<lastmod>\s*([^<\s]+)\s*</lastmod>)?",
     re.I)
-# A job link may carry a query after its id (Synopsys: ".../19126?businessTitle=Workplace+Resources%2C+Sr").
-_SEARCH_JOB = re.compile(r'href="(https?://[^"]+?/JobDetail/(?:([^"/?]*)/)?(\d+))(?:\?[^"]*)?"', re.I)
+# A job link may carry a query after its id (Synopsys: ".../19126?businessTitle=Workplace+Resources%2C+Sr"), and
+# some portals call the job page Job-Description (Maximus: ".../careers/Job-Description/PIP-Nurse-UK-Sheffield/45386").
+_SEARCH_JOB = re.compile(r'href="(https?://[^"]+?/(?:JobDetail|Job-Description)/(?:([^"/?]*)/)?(\d+))(?:\?[^"]*)?"', re.I)
 _DETECT = re.compile(
     r"^https?://([^/?#]+)/(?:([a-z]{2}_[A-Z]{2})/)?([A-Za-z0-9_-]+)/(?:JobDetail|SearchJobs|Login|Register|"
     r"ApplicationMethods|sitemap)\b", re.I)
@@ -72,7 +73,7 @@ _PARAGRAPH = re.compile(r'<p class="paragraph">(.*?)</p>', re.S | re.I)
 _OG_TITLE = re.compile(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', re.I)
 _TITLE_TAG = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 # Pages a portal's home links that are never its job search.
-_NOT_SEARCH = {"JobDetail", "Home", "Login", "Register", "Logout", "ApplicationMethods", "sitemap.xml", "Profile",
+_NOT_SEARCH = {"JobDetail", "Job-Description", "Home", "Login", "Register", "Logout", "ApplicationMethods", "sitemap.xml", "Profile",
                "SavedJobs", "TalentCommunity", "Privacy", "Cookies", "FAQ", "Accessibility"}
 _NOT_PORTAL = {"portal", "_cms", "favicon.ico", "sitemap.xml", "robots.txt", "image", "images"}
 
