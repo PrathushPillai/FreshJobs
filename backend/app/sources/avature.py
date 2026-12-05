@@ -54,7 +54,8 @@ _SITEMAP_LOC = re.compile(r"<sitemap>\s*<loc>\s*([^<\s]+)\s*</loc>", re.I)
 _JOB = re.compile(
     r"<loc>\s*(https?://[^<\s]+?/JobDetail/(?:([^<\s]*)/)?(\d+))\s*</loc>(?:\s*<lastmod>\s*([^<\s]+)\s*</lastmod>)?",
     re.I)
-_SEARCH_JOB = re.compile(r'href="(https?://[^"]+?/JobDetail/(?:([^"/]*)/)?(\d+))"', re.I)
+# A job link may carry a query after its id (Synopsys: ".../19126?businessTitle=Workplace+Resources%2C+Sr").
+_SEARCH_JOB = re.compile(r'href="(https?://[^"]+?/JobDetail/(?:([^"/?]*)/)?(\d+))(?:\?[^"]*)?"', re.I)
 _DETECT = re.compile(
     r"^https?://([^/?#]+)/(?:([a-z]{2}_[A-Z]{2})/)?([A-Za-z0-9_-]+)/(?:JobDetail|SearchJobs|Login|Register|"
     r"ApplicationMethods|sitemap)\b", re.I)
@@ -266,7 +267,9 @@ class AvatureAdapter(Adapter):
     # One sitemap request per poll (up to ~4 MB with its hreflang alternates), plus one page per new job.
     min_interval_minutes = 60
     lane = "slow"
-    max_concurrency = 3
+    # One portal at a time: Avature's servers are shared, and with search pages read on 30 portals at once (2026-12-05)
+    # 14 of them answered 406 (slow down).
+    max_concurrency = 1
 
     def __init__(self) -> None:
         self._incomplete: set[str] = set()

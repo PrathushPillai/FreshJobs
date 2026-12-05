@@ -493,3 +493,12 @@ async def test_avature_finds_a_search_page_with_its_own_name(monkeypatch):
     async with httpx.AsyncClient() as client:
         jobs = await AvatureAdapter().fetch(client, "careers.twosigma.com/careers", known_ids={"1", "2", "3"})
     assert {j.external_id for j in jobs} == {"1", "2", "3"}
+
+
+def test_avature_search_links_may_carry_a_query():
+    html = ('<a href="https://synopsys.avature.net/careers/JobDetail/R-D-Engineer-19627/19627?businessTitle=Web+App">x</a>'
+            '<a href="https://synopsys.avature.net/careers/JobDetail/19628">y</a>')
+    found = avature._SEARCH_JOB.findall(html)
+    assert [(u, i) for u, _, i in found] == [
+        ("https://synopsys.avature.net/careers/JobDetail/R-D-Engineer-19627/19627", "19627"),
+        ("https://synopsys.avature.net/careers/JobDetail/19628", "19628")]
