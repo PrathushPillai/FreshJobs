@@ -7,7 +7,8 @@ listed nothing, and most of them pointed at a Jibe site (Garmin, Keysight, DocuS
 
 `step` checks a few such portals each run (each at most once per RECHECK_DAYS, probe_cache `jibe:<company id>`),
 and for one that points at a Jibe site whose robots.txt allows /api/jobs and that lists US jobs, adds the Jibe site
-under the portal's name and switches the portal off. Jibe sites are never added any other way (`auto_add` is off),
+under the portal's name and switches the portal off. A site with MIN_JOBS_FOR_IT_CHECK+ US jobs of which at most MAX_IT_SHARE_TO_SKIP of the
+newest SAMPLE are IT (tech_roles) is added switched off. Jibe sites are never added any other way (`auto_add` is off),
 since most front an iCIMS or Workday board that still works.
 
 CLI: python -m app.pipeline.icims_jibe [--limit N] [--dry-run]
@@ -26,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.models import Company, ProbeCache
+from app.pipeline import tech_roles
 from app.pipeline.harvest import name_from_slug
 from app.sources import http_util, icims, jibe
 
@@ -34,6 +36,9 @@ log = logging.getLogger(__name__)
 RECHECK_DAYS = 30
 PER_RUN = 20
 PAUSE = 1.0  # seconds between requests to different hosts
+SAMPLE = 100  # newest US jobs read to judge a site's IT share
+MIN_JOBS_FOR_IT_CHECK = 200
+MAX_IT_SHARE_TO_SKIP = 0.03  # 2026-12-05: Costco 0/100, Ulta 0/100, Trilogy 1/100... kept off; Paychex 4/100 kept
 _REDIRECT = re.compile(r"""location\.href\s*=\s*['"]([^'"]+)['"]""")
 
 
@@ -73,20 +78,29 @@ async def jibe_behind(client: httpx.AsyncClient, icims_slug: str) -> tuple[str |
     return (slug, target) if slug else (None, f"redirects to {target[:120]}, not Jibe")
 
 
-async def us_jobs(client: httpx.AsyncClient, slug: str) -> int | None:
-    """US jobs the Jibe site lists, or None if robots.txt keeps us out or it doesn't answer like Jibe."""
+async def us_jobs(client: httpx.AsyncClient, slug: str) -> tuple[int, int, int] | None:
+    """(US jobs the Jibe site lists, IT titles among its newest SAMPLE, sample size), or None if robots.txt keeps
+    us out or it doesn't answer like Jibe."""
     host, _ = jibe.parse_slug(slug)
     if not await http_util.robots_allows(client, f"https://{host}", "/api/jobs"):
         return None
     resp = await client.get(f"https://{host}/api/jobs", params={
-        "page": 1, "limit": 1, "country": "United States", "sortBy": "posted_date", "descending": "true"},
+        "page": 1, "limit": SAMPLE, "country": "United States", "sortBy": "posted_date", "descending": "true"},
         headers={"Accept": "application/json"})
     if resp.status_code != 200:
         return None
     try:
-        return int(resp.json().get("totalCount") or 0)
+        data = resp.json()
+        titles = [(j.get("data") or {}).get("title") or "" for j in data.get("jobs") or []]
+        return int(data.get("totalCount") or 0), sum(tech_roles.classify(t) != "other" for t in titles), len(titles)
     except (ValueError, AttributeError, TypeError):
         return None
+
+
+def mostly_non_it(total: int, it: int, sample: int) -> bool:
+    """A big site whose newest jobs are almost all outside IT (Costco, Ulta, care homes): kept off, since the feed is
+    IT-only and its jobs would only fill the database."""
+    return total >= MIN_JOBS_FOR_IT_CHECK and sample > 0 and it / sample <= MAX_IT_SHARE_TO_SKIP
 
 
 async def _check(portals: list[tuple[int, str]]) -> dict[int, dict]:
@@ -96,11 +110,12 @@ async def _check(portals: list[tuple[int, str]]) -> dict[int, dict]:
         for cid, slug in portals:
             try:
                 found, note = await jibe_behind(client, slug)
-                n = None
+                counts = None
                 if found:
                     await asyncio.sleep(PAUSE)
-                    n = await us_jobs(client, found)
-                out[cid] = {"jibe": found, "note": note, "us_jobs": n}
+                    counts = await us_jobs(client, found)
+                out[cid] = {"jibe": found, "note": note, "us_jobs": counts[0] if counts else None,
+                            "it": counts[1] if counts else None, "sample": counts[2] if counts else None}
             except Exception as e:  # one portal's failure never ends the run
                 out[cid] = {"jibe": None, "note": f"{type(e).__name__}: {e}"[:150], "us_jobs": None}
             await asyncio.sleep(PAUSE)
@@ -127,9 +142,12 @@ def step(session: Session, limit: int = PER_RUN, dry_run: bool = False) -> dict:
         slug = r["jibe"]
         if slug.lower() not in tracked:
             name = c.name if "icims" not in c.name.lower() else site_name(slug)
-            session.add(Company(name=name, ats="jibe", slug=slug, enabled=True))
+            off = mostly_non_it(r["us_jobs"], r["it"] or 0, r["sample"] or 0)
+            session.add(Company(name=name, ats="jibe", slug=slug, enabled=not off, last_status=(
+                f"switched off: mostly non-IT jobs ({r['it']} of its {r['sample']} newest US jobs are IT)" if off
+                else None)))
             tracked.add(slug.lower())
-            added.append(f"{name} ({slug}, {r['us_jobs']} US)")
+            added.append(f"{name} ({slug}, {r['us_jobs']} US, {r['it']}/{r['sample']} IT{', kept off' if off else ''})")
         c.enabled = False
         c.last_status = f"switched off: its jobs are on the Jibe site {slug}"[:300]
         moved.append(c.slug)

@@ -84,3 +84,21 @@ def test_jibe_robots_disallow_keeps_the_portal(session, monkeypatch):
 def test_site_name_for_a_portal_named_after_its_host():
     assert icims_jibe.site_name("www.osfcareers.org") == "Osfcareers"
     assert icims_jibe.site_name("careers.garmin.com/careers-home") == "Garmin"
+
+
+@respx.mock
+def test_a_big_mostly_non_it_site_is_added_switched_off(session, monkeypatch):
+    monkeypatch.setattr(icims_jibe, "PAUSE", 0)
+    portal = _portal(session, slug="costco", name="Costco Wholesale Corporation")
+    respx.get("https://careers-costco.icims.com/jobs/search").mock(return_value=httpx.Response(
+        200, text="<script>location.href = 'https://careers.costco.com/careers-home/jobs';</script>"))
+    jobs = [{"data": {"title": "Cashier"}}] * 99 + [{"data": {"title": "Software Engineer"}}]
+    respx.get("https://careers.costco.com/api/jobs").mock(
+        return_value=httpx.Response(200, json={"totalCount": 18000, "jobs": jobs}))
+
+    icims_jibe.step(session)
+
+    site = session.scalars(select(Company).where(Company.ats == "jibe")).one()
+    assert not site.enabled and "1 of its 100" in site.last_status
+    session.refresh(portal)
+    assert not portal.enabled  # the empty portal is off either way
