@@ -840,6 +840,9 @@ async def poll_once(lane: str | None = None) -> dict:
     return summary
 
 
+ONCE_MARKER = "backfill:once-v1"  # probe_cache key: the one-time column fills below are done
+
+
 def backfill(batch: int = 500) -> int:
     """Compute fields added in later versions (locations, experience, employer) for older jobs."""
     done = 0
@@ -855,6 +858,18 @@ def backfill(batch: int = 500) -> int:
                     apply_flags(session, job, prefs)
             session.commit()
             done += len(jobs)
+    # The passes below filled columns added in November for the rows of that time; every insert has set them
+    # since. They ran on every start anyway: `described IS NULL` is a scan of the whole jobs table (26 GB on the
+    # server) and the listed_at pass rewrote the same ~136k undated baseline jobs to NULL each time, so a warm
+    # restart took 9.5 minutes (2026-12-06). Now they run once per database, marked in probe_cache.
+    from app.models import ProbeCache
+
+    with SessionLocal() as session:
+        if session.get(ProbeCache, ONCE_MARKER) is not None:
+            if done:
+                log.info("Backfilled %d jobs", done)
+            return done
+    filled = 0
     with SessionLocal() as session:  # described (added later): one pass over the descriptions, once
         filled_described = session.execute(text(
             "UPDATE jobs SET described = (description IS NOT NULL AND description != '') WHERE described IS NULL")).rowcount
@@ -875,6 +890,9 @@ def backfill(batch: int = 500) -> int:
             WHERE listed_at IS NULL""")).rowcount
         # Rows filled by an older rule that gave undated baseline jobs our first-scan time.
         session.execute(text("UPDATE jobs SET listed_at = NULL WHERE baseline AND posted_at IS NULL AND listed_at IS NOT NULL"))
+        session.commit()
+    with SessionLocal() as session:
+        session.merge(ProbeCache(company_key=ONCE_MARKER, probed_at=datetime.now(timezone.utc), found="done"))
         session.commit()
     done += filled or 0
     if done:

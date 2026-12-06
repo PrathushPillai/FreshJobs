@@ -775,3 +775,29 @@ def test_blocked_employer_is_left_out_of_a_multi_employer_source(session, now):
     new = process_company(session, c, [syms, other], get_prefs(session), now, complete=False)
     assert [j.external_id for j in new] == ["o1"]
     assert is_blocked_employer("Syms Strategic Group") and not is_blocked_employer("Symspace Inc")
+
+
+def test_one_time_backfill_passes_run_once_per_database(session, now):
+    """The listed_at / described fills are for rows from before those columns: on the server they scanned the
+    whole jobs table and rewrote ~136k rows on every start (2026-12-06). After one run they're skipped."""
+    from sqlalchemy import text as sql
+
+    from app.models import Company, Job, ProbeCache
+    from app.pipeline.poller import ONCE_MARKER, backfill
+
+    company = Company(name="Acme", ats="greenhouse", slug="acme-once")
+    session.add(company)
+    session.flush()
+    session.add(Job(company_id=company.id, external_id="1", title="Data Engineer", url="https://x/1", fingerprint="f",
+                    first_seen_at=now, last_seen_at=now, exp_level="entry"))
+    session.commit()
+    session.execute(sql("UPDATE jobs SET listed_at = NULL"))
+    session.commit()
+    backfill()
+    session.expire_all()
+    assert session.get(ProbeCache, ONCE_MARKER) is not None
+    assert session.scalar(sql("SELECT listed_at FROM jobs")) is not None  # filled the first time
+    session.execute(sql("UPDATE jobs SET listed_at = NULL"))
+    session.commit()
+    backfill()
+    assert session.scalar(sql("SELECT listed_at FROM jobs")) is None  # skipped: the marker says it's done

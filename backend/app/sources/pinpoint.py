@@ -17,6 +17,7 @@ def _place(loc: dict) -> str:
 
 class PinpointAdapter(Adapter):
     ats = "pinpoint"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
 
     async def fetch(self, client: httpx.AsyncClient, slug: str, **_) -> list[NormalizedJob]:
         resp = await client.get(f"https://{slug}.pinpointhq.com/postings.json")

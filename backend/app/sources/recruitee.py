@@ -16,6 +16,7 @@ def _place(loc: dict) -> str:
 
 class RecruiteeAdapter(Adapter):
     ats = "recruitee"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     # One shared backend behind every subdomain: 74 boards got 429 at 25 at a time (2026-11-14).
     max_concurrency = 6
 

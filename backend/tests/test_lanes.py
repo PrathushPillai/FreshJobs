@@ -199,3 +199,18 @@ def test_restarts_are_logged_for_the_health_monitor(lane_dir, monkeypatch):
     lanes.record_restart("slow", "one run going for 160 min", now)
     two = [c for c in health.check_lanes(now) if c.name == "self-repair"]
     assert one[0].level == "ok" and two[0].level == "warn" and "slow 2x" in two[0].detail
+
+
+def test_hr_suites_poll_in_their_own_lane():
+    """BambooHR, Breezy, Paylocity, Recruitee, JobDiva and Pinpoint (one host per employer) left the fast lane
+    (2026-12-06), which kept hitting its deadline; the hr lane polls them at the fast lane's pace and priority."""
+    from app.config import settings
+    from app.sources import ADAPTERS
+
+    assert "hr" in lanes.LANES and "hr" in lanes.WORKERS
+    for ats in ("bamboohr", "breezy", "paylocity", "recruitee", "jobdiva", "pinpoint"):
+        assert ADAPTERS[ats].lane == "hr", ats
+    for ats in ("greenhouse", "lever", "ashby", "gem", "rippling"):
+        assert ADAPTERS[ats].lane == "fast", ats
+    assert lanes.lower_priority("hr") is False
+    assert settings.poll_deadline_minutes["hr"] == settings.poll_deadline_minutes["fast"]

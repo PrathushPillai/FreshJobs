@@ -96,6 +96,7 @@ def _place(j: dict) -> str:
 
 class PaylocityAdapter(Adapter):
     ats = "paylocity"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     min_interval_minutes = 15
     max_concurrency = 6
 

@@ -31,7 +31,11 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-LANES = ("fast", "slow", "bulk")  # bulk: rate-limited ATSs with thousands of boards (Workable)
+# hr (2026-12-06): BambooHR, Breezy, Paylocity, Recruitee, JobDiva and Pinpoint, ~8,000 boards with one host per
+# employer, moved out of the fast lane. Fast polls (~15,600 boards) hit their 8-minute deadline even on a Sunday
+# with one worker at a full core while the server's other three cores sat mostly idle; a profile put a fifth of
+# the fast worker's time in connection-pool checks, DNS lookups and TLS handshakes, mostly for those hosts.
+LANES = ("fast", "hr", "slow", "bulk")  # bulk: rate-limited ATSs with thousands of boards (Workable)
 WORKERS = (*LANES, "discovery")
 POLL_CHECK_SECONDS = 5
 HEARTBEAT_SECONDS = 30  # main._lane_busy trusts polling=true for 2 minutes after a heartbeat
@@ -215,8 +219,8 @@ BACKGROUND_NICE = 10
 
 
 def lower_priority(lane: str) -> bool:
-    """Lower this worker's CPU priority unless it's the fast lane. True if it was lowered (Unix only)."""
-    if lane == "fast" or not hasattr(os, "nice"):
+    """Lower this worker's CPU priority unless it's the fast or hr lane. True if it was lowered (Unix only)."""
+    if lane in ("fast", "hr") or not hasattr(os, "nice"):  # hr: new jobs within minutes, like fast
         return False
     try:
         os.nice(BACKGROUND_NICE)
@@ -312,7 +316,7 @@ def _spawn(lane: str) -> None:
 # has none). On 2026-11-17 one save (Dollar Tree's first Phenom scan) kept the slow worker busy for 3 hours, since
 # a deadline can't stop a save already running, and nothing was noticed until a person looked. A worker whose
 # heartbeat stops (a frozen process) is restarted too.
-STUCK_MINUTES = {"fast": 40, "slow": 150, "bulk": 150, "discovery": 360}
+STUCK_MINUTES = {"fast": 40, "hr": 40, "slow": 150, "bulk": 150, "discovery": 360}
 FROZEN_MINUTES = 10
 RESTART_LOG = "restarts.json"  # lanes/restarts.json: [{lane, at, why}], read by the health monitor
 

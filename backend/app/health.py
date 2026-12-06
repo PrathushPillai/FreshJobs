@@ -45,7 +45,7 @@ PORTAL_CHECK_HOURS = 24  # how often check_portal.py runs (it signs in and sends
 # A worker writes a heartbeat every 30 s even mid-poll; minutes without one means it died or hangs.
 HEARTBEAT_FAIL_MINUTES = 5
 # How long since a lane's last finished poll is too long (minutes): fast polls every 5, slow and bulk take longer.
-POLL_AGE = {"fast": (25, 60), "slow": (120, 360), "bulk": (180, 480)}  # (warn, fail)
+POLL_AGE = {"fast": (25, 60), "hr": (25, 60), "slow": (120, 360), "bulk": (180, 480)}  # (warn, fail)
 NEW_JOBS_HOURS = 3  # no new job found in this long means the pollers find nothing
 PLATFORM_MIN_BOARDS = 20  # a platform with at least this many boards...
 PLATFORM_FAILING_SHARE = 0.4  # ...failing this share at once is a platform-wide problem (outage, block, API change)
