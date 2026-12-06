@@ -653,14 +653,14 @@ def main() -> None:
                 with open(args.from_file, encoding="utf-8") as f:
                     boards = [tuple(b) for b in json.load(f)]
                 return await board_lists.from_board_lists(client, candidates=boards, it_only=True,
-                                                          max_add=args.max_add, dry_run=args.dry_run, save_to=args.save_to)
+                                                          max_add=args.max_add, dry_run=args.dry_run)
             patterns = args.patterns
             if args.all_platforms:
                 from app.pipeline.autodiscover import CRAWL_EXTRA
 
                 patterns = (patterns or CC_PATTERNS) + CRAWL_EXTRA
             return await from_commoncrawl(client, args.indexes, patterns, it_only=args.it_only,
-                                          max_add=args.max_add, dry_run=args.dry_run)
+                                          max_add=args.max_add, dry_run=args.dry_run, save_to=args.save_to)
 
     n = asyncio.run(run())
     print(f"Found {n} new boards (dry run: nothing saved)" if getattr(args, "dry_run", False) else f"Added {n} new boards")
