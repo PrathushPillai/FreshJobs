@@ -509,3 +509,15 @@ def test_avature_job_description_links_count_as_job_links():
     found = avature._SEARCH_JOB.findall(html)
     assert [(u, i) for u, _, i in found] == [
         ("https://maximus.avature.net/careers/Job-Description/PIP-Nurse-UK-Sheffield-GBR-Hybrid/45386", "45386")]
+
+
+def test_avature_business_field_is_a_division_not_the_employer():
+    """Two Sigma's pages say "Business: Investment Management" (2026-12-06): all 61 of its jobs showed that as
+    the employer. Only a Company / Legal entity field names another employer (Koch's "Company: Molex")."""
+    page = ('<html><head><meta property="og:title" content="Technical Program Manager" /></head><body>'
+            + _field("Business", "Investment Management") + _field("Location", "New York")
+            + _field(None, f"<p>{LONG}</p>") + "</body></html>")
+    assert avature.parse_job_page(page, "13854")["company"] == ""
+    page = page.replace(_field("Business", "Investment Management"), _field("Legal Entity", "Two Sigma Securities"))
+    assert avature.parse_job_page(page, "13854")["company"] == "Two Sigma Securities"
+

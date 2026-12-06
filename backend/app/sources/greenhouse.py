@@ -22,25 +22,47 @@ DETAIL_CONCURRENCY = 4
 # boards refused, while a single request from the server still got 200). We kept sending 25 at a time through every
 # refusal. Now a 429 pauses every Greenhouse request in the lane for PAUSE_AFTER_429 seconds, then requests go out
 # one at a time GENTLE_SPACING apart until GENTLE_SUCCESSES in a row succeed (as Workday does, sources/workday.py).
-PAUSE_AFTER_429 = 60.0
-GENTLE_SPACING = 0.5
-GENTLE_SUCCESSES = 40
-_PAUSE = http_util.Spacer(0.0)
-_gentle = {"left": 0}
+# A steady pace instead of bursts (2026-12-06): with the pause above, Greenhouse still refused us in ~21 bursts
+# an hour (8-23 boards each, ~275 failed board checks an hour), so every Greenhouse request in the fast lane sat
+# stalled ~28 minutes of every hour and fast polls ran into their deadline. Now requests go out `_pace` seconds
+# apart: a 429 makes the pace SLOWER_FACTOR slower (at least MIN_SPACING_AFTER_429) after a PAUSE_AFTER_429 and
+# the refused request is tried once more; RELAX_AFTER successes in a row make it RELAX_FACTOR faster, down to
+# FLOOR_SPACING. The pace settles just under the rate Greenhouse accepts (as Workable's does, sources/workable.py).
+PAUSE_AFTER_429 = 20.0
+START_SPACING = 0.05  # ~20 requests a second: every fast-lane board each 5 minutes, if Greenhouse allows it
+FLOOR_SPACING = 0.02
+MIN_SPACING_AFTER_429 = 0.05
+SLOWER_FACTOR = 1.5
+MAX_SPACING = 2.0
+RELAX_AFTER = 300
+RELAX_FACTOR = 0.9
+_PAUSE = http_util.Spacer(START_SPACING)
+_pace = {"ok": 0}
+
+
+def _slower() -> None:
+    _PAUSE.seconds = min(MAX_SPACING, max(MIN_SPACING_AFTER_429, _PAUSE.seconds * SLOWER_FACTOR))
+    _pace["ok"] = 0
+    _PAUSE.pause(PAUSE_AFTER_429)
+
+
+def _faster() -> None:
+    _pace["ok"] += 1
+    if _pace["ok"] >= RELAX_AFTER and _PAUSE.seconds > FLOOR_SPACING:
+        _PAUSE.seconds = max(FLOOR_SPACING, _PAUSE.seconds * RELAX_FACTOR)
+        _pace["ok"] = 0
 
 
 async def _get(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
-    """A Greenhouse request that waits out a pause, starts one on a 429, and comes back gently."""
-    await _PAUSE.wait()
-    resp = await client.get(url, **kwargs)
-    if resp.status_code == 429:
-        _PAUSE.pause(PAUSE_AFTER_429)
-        _PAUSE.seconds = GENTLE_SPACING
-        _gentle["left"] = GENTLE_SUCCESSES
-    elif _gentle["left"] and resp.status_code < 400:
-        _gentle["left"] -= 1
-        if not _gentle["left"]:
-            _PAUSE.seconds = 0.0  # answering normally again: full speed
+    """A Greenhouse request at the lane's pace: a 429 slows the pace, pauses every request, and is tried once more."""
+    for attempt in range(2):
+        await _PAUSE.wait()
+        resp = await client.get(url, **kwargs)
+        if resp.status_code != 429:
+            if resp.status_code < 400:
+                _faster()
+            return resp
+        _slower()
     return resp
 
 

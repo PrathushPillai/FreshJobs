@@ -44,27 +44,38 @@ def test_zoho_marker_still_finds_a_portal():
 @pytest.fixture
 def fresh_pause(monkeypatch):
     monkeypatch.setattr(greenhouse, "_PAUSE", http_util.Spacer(0.0))
-    monkeypatch.setattr(greenhouse, "_gentle", {"left": 0})
+    monkeypatch.setattr(greenhouse, "_pace", {"ok": 0})
 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_greenhouse_429_pauses_every_request_then_comes_back_gently(fresh_pause, monkeypatch):
-    monkeypatch.setattr(greenhouse, "GENTLE_SUCCESSES", 2)
+async def test_greenhouse_429_slows_the_pace_retries_once_and_pauses_every_request(fresh_pause, monkeypatch):
+    monkeypatch.setattr(greenhouse, "PAUSE_AFTER_429", 0.0)  # the pause itself is checked below, not waited for
     route = respx.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs")
-    route.mock(return_value=httpx.Response(429))
+    route.side_effect = [httpx.Response(429), httpx.Response(200, json={"jobs": []})]
     async with httpx.AsyncClient() as client:
-        with pytest.raises(httpx.HTTPStatusError):
+        assert await greenhouse.GreenhouseAdapter().fetch(client, "acme", known_ids={"1"}) == []  # retried, saved
+        assert route.call_count == 2
+        assert greenhouse._PAUSE.seconds == greenhouse.MIN_SPACING_AFTER_429
+        route.side_effect = [httpx.Response(429), httpx.Response(429)]
+        with pytest.raises(httpx.HTTPStatusError):  # refused twice: this board fails this poll
             await greenhouse.GreenhouseAdapter().fetch(client, "acme", known_ids={"1"})
-        assert greenhouse._PAUSE._paused_until > time.monotonic() + 30  # the whole lane waits
-        assert greenhouse._PAUSE.seconds == greenhouse.GENTLE_SPACING
-        greenhouse._PAUSE._paused_until = 0.0  # skip the wait in the test
-        greenhouse._PAUSE.seconds = 0.0  # and the spacing; the counter is what's checked below
-        route.mock(return_value=httpx.Response(200, json={"jobs": []}))
-        await greenhouse.GreenhouseAdapter().fetch(client, "acme", known_ids={"1"})
-        assert greenhouse._gentle["left"] == 1
-        await greenhouse.GreenhouseAdapter().fetch(client, "acme", known_ids={"1"})
-    assert greenhouse._gentle["left"] == 0 and greenhouse._PAUSE.seconds == 0.0
+        assert greenhouse._PAUSE.seconds == pytest.approx(greenhouse.MIN_SPACING_AFTER_429 * greenhouse.SLOWER_FACTOR ** 2)
+    monkeypatch.setattr(greenhouse, "PAUSE_AFTER_429", 20.0)
+    greenhouse._slower()
+    assert greenhouse._PAUSE._paused_until > time.monotonic() + 15  # the whole lane waits
+
+
+def test_greenhouse_pace_relaxes_after_a_run_of_successes(fresh_pause, monkeypatch):
+    monkeypatch.setattr(greenhouse, "RELAX_AFTER", 3)
+    greenhouse._PAUSE.seconds = 0.1
+    for _ in range(3):
+        greenhouse._faster()
+    assert greenhouse._PAUSE.seconds == pytest.approx(0.09)
+    greenhouse._PAUSE.seconds = greenhouse.FLOOR_SPACING
+    for _ in range(3):
+        greenhouse._faster()
+    assert greenhouse._PAUSE.seconds == greenhouse.FLOOR_SPACING  # never faster than the floor
 
 
 @pytest.mark.asyncio

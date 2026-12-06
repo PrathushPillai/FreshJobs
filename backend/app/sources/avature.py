@@ -241,7 +241,9 @@ def parse_job_page(html: str, job_id: str) -> dict:
         "posted_at": posted_at,
         "remote": remote_value.lower().startswith(("yes", "remote", "fully remote"))
         or any("remote" in loc.lower() for loc in locations),
-        "company": first(r"company", r"business", r"legal entity"),
+        # Not "Business" (2026-12-06): Two Sigma's pages say "Business: Investment Management", a division, and
+        # all 61 of its jobs showed that as the employer. Koch's "Company: Molex" names a real company.
+        "company": first(r"company", r"company name", r"hiring company", r"legal entity"),
     }
 
 
