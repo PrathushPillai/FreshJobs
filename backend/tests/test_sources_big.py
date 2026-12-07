@@ -549,6 +549,24 @@ async def test_oracle_hcm_partial_reads_first_page_and_skips_withdrawn_jobs():
     assert len(jobs) == 399  # the unknown one had no detail (withdrawn): skipped
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_oracle_hcm_first_scan_describes_only_the_newest_jobs(monkeypatch):
+    """Marriott's ~10,000-job first scan never fit in a slow pass (2026-12-06): the newest DETAILS_PER_FETCH new
+    jobs get a description, the rest are saved without one for enrichment."""
+    from app.sources import oracle_hcm
+
+    monkeypatch.setattr(oracle_hcm, "DETAILS_PER_FETCH", 50)
+    reqs = [ora_req(i) for i in range(300)]
+    respx.get(f"{ORA_HOST}/recruitingCEJobRequisitions").mock(side_effect=ora_list(reqs, 300))
+    detail = respx.get(f"{ORA_HOST}/recruitingCEJobRequisitionDetails").mock(return_value=httpx.Response(200, json=ORA_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["oracle_hcm"].fetch(client, "jpmc.fa.oraclecloud.com|CX_1001", full=True, known_ids=set())
+    assert detail.call_count == 50 and len(jobs) == 300
+    asked = {c.request.url.params["finder"].split('"')[1] for c in detail.calls}
+    assert asked == {str(1000 + i) for i in range(50)}  # the first (newest) 50 in the list
+
+
 # --- iCIMS -------------------------------------------------------------------------------------
 
 ICIMS_LIST = """

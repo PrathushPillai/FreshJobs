@@ -32,6 +32,11 @@ PAGE_SIZE = 200
 MAX_PAGES = 100
 MAX_PARTIAL_PAGES = 3
 DETAIL_CONCURRENCY = 4
+# New jobs given a description per fetch, newest first (the list is sorted by posting date); the rest are saved
+# without one and filled in by enrichment over the next polls. Marriott's first scan (2026-12-06, ~10,000 jobs, a
+# detail request each, 4 at a time) never finished inside the slow lane's 45-minute deadline, so it was dropped
+# every pass and none of its jobs were saved.
+DETAILS_PER_FETCH = 300
 
 
 def parse_slug(slug: str) -> tuple[str, str, str]:
@@ -93,6 +98,8 @@ class OracleHCMAdapter(Adapter):
                 break
 
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        describe = {rid for rid in reqs if rid not in known_ids}
+        describe = set(list(r for r in reqs if r in describe)[:DETAILS_PER_FETCH])
         base = f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job"
 
         async def build(rid: str, r: dict) -> NormalizedJob | None:
@@ -110,8 +117,8 @@ class OracleHCMAdapter(Adapter):
                 department=r.get("JobFamily") or r.get("JobFunction") or "",
                 posted_at=_date(r.get("PostedDate")),
             )
-            if rid in known_ids:
-                return job
+            if rid not in describe:
+                return job  # known, or past this fetch's description budget: enrichment describes it later
             async with sem:
                 try:
                     resp = await http_util.get(client, f"https://{host}/{API}/recruitingCEJobRequisitionDetails", params={
