@@ -155,7 +155,7 @@ class WorkdayAdapter(Adapter):
     # Tenants post up to ~150 jobs a day, and a full scan of a big board is ~100 list requests.
     min_interval_minutes = 10
     full_scan_every = 6
-    lane = "slow"
+    lane = "workday"  # its own lane (2026-12-06), so its refusals never hold up the slow lane: see lanes.LANES
     # Each employer is its own tenant, and 429s are retried with backoff (http_util). With the default 10,
     # a pass over ~3,700 boards left the median Workday board unchecked for 6.6 hours (2026-11-10).
     max_concurrency = 20

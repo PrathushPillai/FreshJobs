@@ -35,7 +35,11 @@ log = logging.getLogger(__name__)
 # employer, moved out of the fast lane. Fast polls (~15,600 boards) hit their 8-minute deadline even on a Sunday
 # with one worker at a full core while the server's other three cores sat mostly idle; a profile put a fifth of
 # the fast worker's time in connection-pool checks, DNS lookups and TLS handshakes, mostly for those hosts.
-LANES = ("fast", "hr", "slow", "bulk")  # bulk: rate-limited ATSs with thousands of boards (Workable)
+# workday (2026-12-06): Workday's ~5,100 boards, moved out of the slow lane. While Workday's Cloudflare refuses most
+# requests, its polite trickle (a pause after each 429, then one request at a time) kept every slow pass running
+# to its 45-minute deadline with ~5,000 Workday boards cut short, so the other ~5,100 slow-lane boards (iCIMS,
+# ADP, SmartRecruiters, Oracle, Phenom, Radancy, big tech...) were rechecked only every ~40 minutes.
+LANES = ("fast", "hr", "slow", "workday", "bulk")  # bulk: rate-limited ATSs with thousands of boards (Workable)
 WORKERS = (*LANES, "discovery")
 POLL_CHECK_SECONDS = 5
 HEARTBEAT_SECONDS = 30  # main._lane_busy trusts polling=true for 2 minutes after a heartbeat
@@ -316,7 +320,7 @@ def _spawn(lane: str) -> None:
 # has none). On 2026-11-17 one save (Dollar Tree's first Phenom scan) kept the slow worker busy for 3 hours, since
 # a deadline can't stop a save already running, and nothing was noticed until a person looked. A worker whose
 # heartbeat stops (a frozen process) is restarted too.
-STUCK_MINUTES = {"fast": 40, "hr": 40, "slow": 150, "bulk": 150, "discovery": 360}
+STUCK_MINUTES = {"fast": 40, "hr": 40, "slow": 150, "workday": 150, "bulk": 150, "discovery": 360}
 FROZEN_MINUTES = 10
 RESTART_LOG = "restarts.json"  # lanes/restarts.json: [{lane, at, why}], read by the health monitor
 

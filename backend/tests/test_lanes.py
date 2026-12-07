@@ -214,3 +214,18 @@ def test_hr_suites_poll_in_their_own_lane():
         assert ADAPTERS[ats].lane == "fast", ats
     assert lanes.lower_priority("hr") is False
     assert settings.poll_deadline_minutes["hr"] == settings.poll_deadline_minutes["fast"]
+
+
+def test_workday_polls_in_its_own_lane():
+    """Workday's refusals kept every slow pass at its 45-minute deadline (2026-12-06), so Workday has a lane of its
+    own: the other slow-lane platforms finish their pass and start the next without waiting on it."""
+    from app.config import settings
+    from app.sources import ADAPTERS
+
+    assert "workday" in lanes.LANES and "workday" in lanes.WORKERS
+    assert ADAPTERS["workday"].lane == "workday"
+    for ats in ("smartrecruiters", "icims", "adp", "oracle_hcm", "phenom", "radancy", "amazon", "apple"):
+        assert ADAPTERS[ats].lane == "slow", ats
+    assert lanes.lower_priority("workday") is True or not hasattr(lanes.os, "nice")
+    assert settings.poll_deadline_minutes["workday"] == settings.poll_deadline_minutes["slow"]
+    assert lanes.STUCK_MINUTES["workday"] == lanes.STUCK_MINUTES["slow"]

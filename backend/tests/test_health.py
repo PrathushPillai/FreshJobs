@@ -155,17 +155,21 @@ def test_past_the_max_share_it_is_a_flood_whatever_the_titles(session):
 
 
 def test_one_outage_is_one_alert():
-    """Workday's block also makes its boards stale and the slow lane fall behind: one warning, not three."""
+    """Workday's block also makes its boards stale and its lane fall behind: one warning, not three. Since
+    2026-12-06 Workday has a lane of its own, so the slow lane falling behind is its own problem."""
     checks = [Check("job platforms", "warn", "most boards failing on: workday (3,206 of 4,976)",
                     {"platforms": [["workday", 4976, 3206]]}),
               Check("platform freshness", "warn", "boards not checked for hours on: workday (59 h)",
                     {"platforms": ["workday"]}),
-              Check("slow polls", "warn", "last poll finished 29 min ago: 8,228 boards, 23 errors, 2,052 new jobs, "
+              Check("workday polls", "warn", "last poll finished 29 min ago: 5,100 boards, 23 errors, 52 new jobs, "
                     "4,954 cut short (the lane can't keep up)"),
+              Check("slow polls", "warn", "last poll finished 29 min ago: 5,100 boards, 3 errors, 2,000 new jobs, "
+                    "900 cut short (the lane can't keep up)"),
               Check("fast polls", "warn", "last poll finished 1 min ago: 19,000 boards, 1 errors, 5 new jobs, "
                     "9,000 cut short (the lane can't keep up)")]
     out = {c.name: c.level for c in health._one_alert_per_incident(checks)}
-    assert out == {"job platforms": "warn", "platform freshness": "ok", "slow polls": "ok", "fast polls": "warn"}
+    assert out == {"job platforms": "warn", "platform freshness": "ok", "workday polls": "ok",
+                   "slow polls": "warn", "fast polls": "warn"}
     other = [Check("job platforms", "warn", "x", {"platforms": [["workday", 10, 9]]}),
              Check("platform freshness", "warn", "y", {"platforms": ["workday", "greenhouse"]})]
     assert health._one_alert_per_incident(other)[1].level == "warn"  # Greenhouse going stale is its own problem
