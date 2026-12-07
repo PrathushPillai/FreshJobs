@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nightly: a consistent copy of the live database, compressed, keeping the newest 3. Installed by setup-server.sh as
+# Nightly: a consistent copy of the live database, compressed, keeping the newest 2 (3 until 2026-12-07, when the 25 GB database left too little disk for a third). Installed by setup-server.sh as
 # /usr/local/bin/freshjobs-backup. Runs at the lowest CPU and disk priority: the pollers come first.
 #
 # The copy is SQLite's online backup in ONE step (Python's Connection.backup with pages=-1): a single read snapshot,
@@ -36,5 +36,5 @@ else
 fi
 [ "$check" = "ok" ] || { echo "backup $OUT failed its check: $check" >&2; cleanup; exit 1; }
 $NICE gzip -1 -c "$OUT" > "$OUT.gz.part" && mv "$OUT.gz.part" "$OUT.gz" && rm -f "$OUT" "$OUT-shm" "$OUT-wal" "$OUT-journal"
-ls -1t "$DATA"/backups/jobs-*.db.gz | tail -n +4 | xargs -r rm --
+ls -1t "$DATA"/backups/jobs-*.db.gz | tail -n +3 | xargs -r rm --
 echo "backup $OUT.gz $(du -h "$OUT.gz" | cut -f1) in $(( ($(date +%s) - started) / 60 )) min"
