@@ -49,10 +49,13 @@ LIST_NAMES: dict[tuple[str, str], str] = {}
 SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", "icims", "workday",
              # 2026-12-05, for Common Crawl's boards: one list request each (SmartRecruiters pages its list;
              # with every id "known" none of them reads a job page)
-             "smartrecruiters", "rippling", "gem", "jobvite", "pinpoint")
+             "smartrecruiters", "rippling", "gem", "jobvite", "pinpoint",
+             # 2026-12-07: Paylocity's list page carries every job's place (job pages only for new ids)
+             "paylocity")
 # 8, not 20 (2026-11-30): the check shares the server's address with the polls, and Greenhouse and Workable both
 # rate-limited that address by volume in November. Others: DEFAULT_CONCURRENCY (their own small servers).
-CONCURRENCY = {"greenhouse": 8, "lever": 8, "ashby": 8, "smartrecruiters": 3, "rippling": 3, "gem": 3, "jobvite": 3}
+CONCURRENCY = {"greenhouse": 8, "lever": 8, "ashby": 8, "smartrecruiters": 3, "rippling": 3, "gem": 3, "jobvite": 3,
+               "paylocity": 2}
 DEFAULT_CONCURRENCY = 6
 RECHECK_DAYS = 30
 _SLUG_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._|-]{1,120}$")

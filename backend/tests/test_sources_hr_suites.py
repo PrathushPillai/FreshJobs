@@ -298,3 +298,15 @@ async def test_paylocity_reads_at_most_a_budget_of_job_pages(monkeypatch):
     second = respx.get(f"{PL}/Jobs/Details/4121413").mock(return_value=httpx.Response(200, text=PL_DETAIL))
     jobs = await run(PaylocityAdapter(), GUID)
     assert first.called and not second.called and len(jobs) == 2 and jobs[1].description == ""
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_board_check_reads_a_paylocity_board_with_one_request():
+    from app.pipeline import board_lists
+
+    listing = respx.get(f"{PL}/Jobs/All/{GUID}").mock(return_value=httpx.Response(200, text=PL_BOARD))
+    details = respx.get(url__regex=r".*/Jobs/Details/.*")
+    async with httpx.AsyncClient() as client:
+        assert await board_lists.vet(client, "paylocity", GUID) == (2, 2, 1)  # the developer is the IT job
+    assert listing.call_count == 1 and not details.called
