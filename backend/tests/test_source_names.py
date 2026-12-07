@@ -95,3 +95,47 @@ def test_stale_closing_query_reads_only_the_index(session):
         "EXPLAIN QUERY PLAN SELECT id FROM jobs INDEXED BY ix_jobs_company_sync WHERE company_id IN (1, 2) "
         "AND closed_at IS NULL AND last_seen_at < '2026-01-01'")))
     assert "ix_jobs_company_sync" in plan and "COVERING" in plan.upper()
+
+
+@pytest.mark.parametrize("slug,current,answers,name", [
+    ("levistraussandco|wd5|External", "Levistraussandco", ["Levi Strauss & Co."], "Levi Strauss & Co"),
+    ("procterandgamble", "Procterandgamble", ["Procter & Gamble Company"], "Procter & Gamble"),
+    ("att", "Att", ["AT&T"], "AT&T"),
+    ("foundation-robotics", "Foundation Robotics", ["Foundation"], None),  # the slug says more than the answer
+])
+def test_choose_keeps_ampersands_and_never_drops_words(slug, current, answers, name):
+    assert sn.choose(co(current, "greenhouse", slug), answers) == name
+
+
+def test_boards_are_named_from_aggregator_jobs_once(session):
+    from app.models import ProbeCache
+
+    now = datetime.now(timezone.utc)
+    board = co("Troweprice", "greenhouse", "troweprice")
+    other = co("Acme Robotics", "greenhouse", "acmerobotics")  # already named: left alone
+    agg = co("New Grad", "simplify", "new-grad")
+    session.add_all([board, other, agg])
+    session.flush()
+
+    def job(ext, name, url, company=agg):
+        return Job(company_id=company.id, external_id=ext, title="Data Engineer", url=url, company_name=name,
+                   company_key=name.lower(), fingerprint=ext, first_seen_at=now, last_seen_at=now)
+
+    session.add_all([
+        job("own", "Troweprice", "https://boards.greenhouse.io/troweprice/jobs/9", company=board),
+        job("a1", "T. Rowe Price", "https://boards.greenhouse.io/troweprice/jobs/1"),
+        job("a2", "T. Rowe Price Group", "https://boards.greenhouse.io/troweprice/jobs/2"),
+        job("a3", "Acme", "https://boards.greenhouse.io/acmerobotics/jobs/3"),
+        job("a4", "Somebody Else", "https://boards.greenhouse.io/troweprice/jobs/4"),  # doesn't belong
+    ])
+    session.commit()
+    out = sn.name_from_aggregators(session)
+    assert out["renamed"] == 1 and out["jobs_read"] == 4
+    session.refresh(board)
+    session.refresh(other)
+    assert board.name == "T. Rowe Price" and other.name == "Acme Robotics"
+    own = session.query(Job).filter_by(external_id="own").one()
+    session.refresh(own)
+    assert own.company_name == "T. Rowe Price"
+    assert session.get(ProbeCache, "aggnames:last_job_id").found.isdigit()
+    assert sn.name_from_aggregators(session)["jobs_read"] == 0  # only jobs found since the last run

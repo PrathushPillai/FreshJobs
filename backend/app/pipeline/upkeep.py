@@ -1,4 +1,5 @@
-"""Hourly work beside discovery: real names for boards still named after their slug, closing jobs of switched-off
+"""Hourly work beside discovery: real names for boards still named after their slug (from aggregator jobs
+that link to them, then by asking the board), closing jobs of switched-off
 sources that nobody can check any more, the AI visa reader, and the next batch of Phenom careers sites
 (`phenom_rollout`, only once the last batch loaded cleanly). Each part fails on its own.
 
@@ -28,6 +29,7 @@ def run() -> dict:
                     ("phenom_rollout", lambda s: phenom_rollout.step(s)),
                     ("radancy_rollout", lambda s: phenom_rollout.step(s, platform="radancy")),
                     ("icims_to_jibe", lambda s: icims_jibe.step(s)),
+                    ("named_from_aggregators", lambda s: source_names.name_from_aggregators(s)),
                     ("named", lambda s: source_names.name_some(s, limit=100))):
         try:
             with SessionLocal() as session:

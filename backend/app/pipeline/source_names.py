@@ -12,8 +12,9 @@ subsidiary's legal name ("Marshalls of MA" on TJX's board) or a portal's name ne
 short code with no usable answer is shown in capitals ("TJX", "NGHS").
 
 The board and its jobs are renamed together, with every name-derived field (company_key, fingerprint, H-1B
-filings, E-Verify, employer kind). Runs with each discovery run (`name_some`) and as a CLI:
-    python -m app.pipeline.source_names [--limit N] [--dry-run]
+filings, E-Verify, employer kind). Runs with each discovery run (`name_some`, and `name_from_aggregators`, which
+takes the name aggregator jobs give for a job on the board) and as a CLI:
+    python -m app.pipeline.source_names [--limit N] [--dry-run] [--from-aggregators]
 """
 
 from __future__ import annotations
@@ -76,7 +77,12 @@ def _slug_stem(company: Company) -> str:
 
 def belongs(name: str, company: Company) -> bool:
     """The name is this board's employer: it contains the slug, the slug contains it, or the slug is its initials."""
-    stem, comp = _slug_stem(company), _compact(name)
+    stem = _slug_stem(company)
+    # "&" spelled out too: "Levi Strauss & Co." for levistraussandco, while "AT&T" stays "att"
+    return any(_belongs(name, stem, comp) for comp in {_compact(name), _compact(name.replace("&", " and "))})
+
+
+def _belongs(name: str, stem: str, comp: str) -> bool:
     if not stem or not comp:
         return False
     if len(stem) >= 4 and (stem in comp or (len(comp) >= 4 and comp in stem)):
@@ -95,7 +101,9 @@ def tidy(name: str) -> str:
     from app.recruiters import short_company
 
     name = re.sub(r"\s+", " ", html.unescape(name or "")).strip(" -|,")
-    name = short_company(name)
+    short = short_company(name)
+    # "Levi Strauss & Co." lost its "Co." to the suffix rule and read "Levi Strauss &" (2026-12-07)
+    name = name if re.search(r"(&|(?<!\w)and)$", short.strip()) else short
     if name.isupper() and len(name) > 5:
         name = " ".join(w if len(w) <= 3 else "-".join(part.capitalize() for part in w.split("-"))
                         for w in name.split())
@@ -177,13 +185,17 @@ _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’&.\-]*")
 def _brand_span(name: str, stem: str) -> str | None:
     """The words of `name` that spell the board's slug: "Thermo Fisher" in "Thermo Fisher Scientific Australia Pty"
     for "thermofisher", "Wal-Mart" for "walmart", "Circle K" for "circlek"."""
-    words = _WORD.findall(name)
+    return _span(_WORD.findall(name), stem) or _span(_WORD.findall(name.replace("&", " and ")), stem, amp="&" in name)
+
+
+def _span(words: list[str], stem: str, amp: bool = False) -> str | None:
     for i in range(len(words)):
         acc = ""
         for j in range(i, len(words)):
             acc += _compact(words[j])
             if acc == stem:
-                return " ".join(words[i:j + 1]).rstrip(".")
+                span = " ".join(words[i:j + 1])
+                return (span.replace(" and ", " & ") if amp else span).rstrip(".")
             if not stem.startswith(acc):
                 break
     return None
@@ -196,6 +208,15 @@ def choose(company: Company, candidates: list[str]) -> str | None:
     2. Else a whole answer that belongs to the slug (initials: "Northeast Georgia Health System" for nghs), unless it
        names a legal entity abroad or carries codes.
     """
+    found = _choose(company, candidates)
+    old = company.name.split()
+    if found and len(old) >= 2 and _compact(" ".join(old)).startswith(_compact(found)) \
+            and _compact(found) != _compact(company.name):
+        return None  # "Foundation" for foundation-robotics: the slug says more than the answer
+    return found
+
+
+def _choose(company: Company, candidates: list[str]) -> str | None:
     cleaned = [_CODES.sub("", tidy(c)).strip() for c in candidates if c and c.strip()]
     ranked = [n for n, _ in Counter(n for n in cleaned if n).most_common()]
     stem = _slug_stem(company)
@@ -292,17 +313,91 @@ def name_some(session: Session, limit: int = 300, dry_run: bool = False, concurr
     return {"asked": len(todo), "renamed": renamed, "capitalised": capitalised, "jobs": jobs, "examples": examples[:20]}
 
 
+AGGREGATOR_NAME_DAYS = 120
+_AGG_MARK = "aggnames:last_job_id"
+
+
+def name_from_aggregators(session: Session, dry_run: bool = False, days: int = AGGREGATOR_NAME_DAYS) -> dict:
+    """Real names for code-named boards from the employer names aggregators give for jobs that link to them.
+
+    SimplifyJobs, Google Jobs, HN and the remote boards name the employer of each job, and their apply links often
+    lead to a board of ours that is still named after its slug ("Troweprice", "Freddiemac"). On 2026-12-07 a
+    one-off pass renamed 134 boards that way (815 code-named boards appear in aggregator links). Hourly in upkeep:
+    only aggregator jobs found since the last run are read (probe_cache `aggnames:last_job_id`); the first run reads
+    the last `days`. The same rules as `name_some` decide (`belongs`, `choose`), so a subsidiary or portal name
+    never replaces the employer. JazzHR is left out: its names come from its own URLs, not another site's.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import ProbeCache
+    from app.pipeline.detect import detect_board
+    from app.pipeline.harvest import board_key
+
+    agg = [a for a, ad in ADAPTERS.items() if getattr(ad, "aggregator", False) and a != "jazzhr"]
+    companies = list(session.scalars(select(Company)))
+    agg_ids = [c.id for c in companies if c.ats in agg]
+    mark = session.get(ProbeCache, _AGG_MARK)
+    after = int(mark.found) if mark and (mark.found or "").isdigit() else 0
+    out = {"jobs_read": 0, "boards_seen": 0, "renamed": 0, "jobs": 0, "examples": []}
+    if not agg_ids:
+        return out
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = session.execute(text(
+        f"SELECT id, company_name, url FROM jobs WHERE id > :after AND company_id IN ({','.join(map(str, agg_ids))}) "
+        "AND first_seen_at > :since AND url IS NOT NULL"), {"after": after, "since": since.strftime("%Y-%m-%d %H:%M:%S")}).all()
+    out["jobs_read"] = len(rows)
+    if not rows:
+        return out
+    by_key = {board_key(c.ats, c.slug): c for c in companies if needs_name(c)}
+    names: dict[int, Counter] = {}
+    for _id, name, url in rows:
+        hit = detect_board(url)
+        c = by_key.get(board_key(*hit)) if hit else None
+        if c is not None and name and name.strip():
+            names.setdefault(c.id, Counter())[tidy(name)] += 1
+    out["boards_seen"] = len(names)
+    for cid, counts in names.items():
+        c = session.get(Company, cid)
+        cands = [n for n, _ in counts.most_common() if belongs(n, c)]
+        new = choose(c, cands) if cands else None
+        if not new or new == c.name:
+            continue
+        out["examples"].append(f"{c.name} -> {new}")
+        out["renamed"] += 1
+        if dry_run:
+            continue
+        for attempt in range(10):
+            try:
+                out["jobs"] += rename(session, c, new)
+                session.commit()
+                break
+            except OperationalError as e:
+                session.rollback()
+                if "locked" not in str(e) or attempt == 9:
+                    raise
+                c = session.get(Company, cid)
+                time.sleep(3 * (attempt + 1))
+    if not dry_run:
+        session.merge(ProbeCache(company_key=_AGG_MARK, found=str(max(r[0] for r in rows))))
+        session.commit()
+    out["examples"] = out["examples"][:20]
+    return out
+
+
 def main() -> None:
     logging.basicConfig(level=logging.WARNING)
     ap = argparse.ArgumentParser(description="Real employer names for boards named after their slug.")
     ap.add_argument("--limit", type=int, default=300)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--concurrency", type=int, default=8)
+    ap.add_argument("--from-aggregators", action="store_true",
+                    help="name boards from the employer names aggregator jobs give (no requests)")
     args = ap.parse_args()
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        result = name_some(session, args.limit, args.dry_run, args.concurrency)
+        result = (name_from_aggregators(session, args.dry_run) if args.from_aggregators
+                  else name_some(session, args.limit, args.dry_run, args.concurrency))
     for e in result.pop("examples"):
         print(" ", e)
     print(result)
