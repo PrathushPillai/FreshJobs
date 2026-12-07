@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # Off: every board at its normal pace. It was on while the server had 2 vCPUs, which couldn't check every
     # board every 5 minutes; switch it on again only if fast polls start cutting boards short (cut_short).
     activity_pacing: bool = False
+    # Lanes whose due boards are handed fetch slots by weighted wait (poller.fetch_order, 2026-12-06): a board's wait
+    # divided by its activity_class, so boards that posted lately go first and quiet ones take the capacity left. It
+    # changes only the order, never how often a board is due, so it matters only when a poll can't reach every due
+    # board: in the fast lane, Greenhouse's accepted rate (~10 requests a second) covers ~5,100 of 6,182 boards a poll.
+    activity_order_lanes: tuple[str, ...] = ("fast", "hr")
     # A job found more than this long after the source's previous successful check gets a
     # "posted between" window instead of "posted when we found it" (date-only and undated sources).
     listed_exact_gap_minutes: int = 45

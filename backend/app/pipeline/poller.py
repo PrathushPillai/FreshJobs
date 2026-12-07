@@ -532,16 +532,36 @@ def note_new_jobs(company_id: int) -> None:
 
 
 def activity_factor(company: Company) -> int:
-    """How many times its normal interval a board waits, from how recently it posted (QUIET_FACTORS). While the
-    database holds less than that much history (a boundary of 0) or before the first load, 1."""
+    """How many times its normal interval a board waits, from how recently it posted (QUIET_FACTORS); 1 unless
+    activity_pacing is on."""
+    return activity_class(company) if settings.activity_pacing else 1
+
+
+def activity_class(company: Company) -> int:
+    """1 if the board posted within a day, 2 within a week, else QUIET_FACTOR. While the database holds less than
+    that much history (a boundary of 0) or before the first load, 1."""
     cuts = _activity["cuts"]
-    if not settings.activity_pacing or not cuts:
+    if not cuts:
         return 1
     newest = _activity["max_id"].get(company.id, 0)
     for days, factor in QUIET_FACTORS:
         if newest > cuts[days] or cuts[days] == 0:
             return factor
     return QUIET_FACTOR
+
+
+def fetch_order(companies: list[Company], now: datetime, *, by_activity: bool) -> list[Company]:
+    """The order fetch slots are handed out in. Longest-waiting first, so if the poll's deadline cuts it short the
+    sources left over are the ones checked most recently. With by_activity, the wait is divided by the board's
+    activity_class: a board that posted today and waited 6 minutes goes before a board silent for a week that waited
+    20. Never-polled boards go first either way."""
+    def key(c: Company) -> float:
+        if c.last_polled_at is None:
+            return float("inf")
+        waited = (now - c.last_polled_at).total_seconds()
+        return waited / activity_class(c) if by_activity else waited
+
+    return sorted(companies, key=key, reverse=True)
 
 
 def _due(company: Company, now: datetime) -> bool:
@@ -658,15 +678,14 @@ async def poll_once(lane: str | None = None) -> dict:
         if lane in (None, "fast"):  # one lane adds new companies, so two lanes starting together can't both insert them
             sync_companies(session, settings.companies_file)
         prefs = get_prefs(session)
-        if settings.activity_pacing:
-            refresh_activity()  # background, hourly: how recently each board posted (activity_factor)
+        by_activity = lane in settings.activity_order_lanes
+        if settings.activity_pacing or by_activity:
+            refresh_activity()  # background, hourly: how recently each board posted (activity_class)
         companies = [
             c for c in session.scalars(select(Company).where(Company.enabled.is_(True)))
             if _due(c, now) and (lane is None or ADAPTERS[c.ats].lane == lane)
         ]
-        # Longest-waiting first: fetch slots are handed out in this order, and if the poll's deadline
-        # cuts it short, the sources left over are the ones checked most recently.
-        companies.sort(key=lambda c: c.last_polled_at or datetime.min.replace(tzinfo=timezone.utc))
+        companies = fetch_order(companies, now, by_activity=by_activity)
         known: dict[int, set[str]] = {}
         for company_id, ext_id in session.execute(
             select(Job.company_id, Job.external_id).where(Job.company_id.in_([c.id for c in companies]))

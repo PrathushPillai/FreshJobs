@@ -573,6 +573,27 @@ def test_pacing_is_off_by_default_so_every_board_keeps_its_pace(now, monkeypatch
     assert poller.activity_factor(board) == 1 and poller._due(board, now)
 
 
+def test_boards_that_posted_lately_get_fetch_slots_first(now, monkeypatch):
+    """Fast polls can't reach every Greenhouse board (2026-12-06): boards that posted lately go first, by wait
+    divided by activity class, quiet boards take what is left, and never-polled boards go first of all. Without
+    by_activity (or before the activity load) it is plain longest-waiting first."""
+    from app.pipeline import poller
+
+    monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
+    monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100})  # today / this week / long ago
+    waited = {1: 6, 2: 8, 3: 20, 4: 30}  # minutes; board 4 has no jobs at all
+    boards = [Company(id=i, name=f"B{i}", ats="greenhouse", slug=f"b{i}") for i in (1, 2, 3, 4)]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=waited[b.id])
+    new = Company(id=5, name="B5", ats="greenhouse", slug="b5")  # never polled
+    ids = lambda cs: [c.id for c in cs]  # noqa: E731
+    assert ids(poller.fetch_order(boards + [new], now, by_activity=True)) == [5, 4, 1, 3, 2]  # 30/4 > 6/1 > 20/4 > 8/2
+    assert ids(poller.fetch_order(boards + [new], now, by_activity=False)) == [5, 4, 3, 2, 1]
+    monkeypatch.setitem(poller._activity, "cuts", {})  # not loaded yet
+    assert ids(poller.fetch_order(boards, now, by_activity=True)) == [4, 3, 2, 1]
+    assert poller.settings.activity_order_lanes == ("fast", "hr") and poller.settings.activity_pacing is False
+
+
 def test_a_young_database_keeps_every_board_at_full_pace(monkeypatch):
     from app.pipeline import poller
 
