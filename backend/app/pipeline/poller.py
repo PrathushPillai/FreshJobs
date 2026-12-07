@@ -78,6 +78,17 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 
 
+def drop_description_if_not_it(job: Job) -> None:
+    """Keep no description for a job that is clearly not IT (it_role "other") and in nobody's For you, once its
+    flags are derived from it (2026-12-07, the user's decision; scripts/drop_non_it_descriptions.py did the saved
+    ones). Non-IT jobs were ~78% of open jobs and their descriptions ~9 GB of the database. described = NULL marks
+    "dropped on purpose": enrichment asks only for described = 0, so it never fetches them again, and opening such a
+    job in the Feed fetches its description on demand (POST /api/jobs/{id}/describe, which re-runs apply_flags)."""
+    if job.it_role == "other" and not job.role_match and job.described:
+        job.description = ""
+        job.described = None
+
+
 def refresh_role_match(include: list[str], exclude: list[str], batch: int = 50_000) -> int:
     """Recompute role_match for every job from its title; returns how many changed.
 
@@ -348,7 +359,7 @@ def process_company(
                 refresh_seen.append(row.id)
             if row.missed_polls:
                 reset_missed.append(row.id)
-            if not row.described and nj.description:
+            if row.described is False and nj.description:  # NULL: dropped on purpose (drop_description_if_not_it)
                 # Enrichment: saved without its details (e.g. a Workday first scan), fetched now.
                 job = session.get(Job, row.id)
                 job.description = nj.description
@@ -357,6 +368,7 @@ def process_company(
                 job.remote = job.remote or nj.remote
                 with session.no_autoflush:
                     apply_flags(session, job, prefs)
+                drop_description_if_not_it(job)
             if row.closed_at is not None:
                 reopened.append(row.id)
                 session.add(JobEvent(job_id=row.id, kind="reopened", at=now))
@@ -393,6 +405,7 @@ def process_company(
                 settings.repost_window_days, same_poll_ids, company.id, titles,
                 url=nj.url, aggregator=aggregator,
             )
+        drop_description_if_not_it(job)  # after the repost check, which compares descriptions
         kind, detail = "seen", ""
         if (original is not None and original.closed_at is None and original.company_id != company.id
                 and not aggregator and _is_aggregator(original.company)):

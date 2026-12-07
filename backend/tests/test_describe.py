@@ -45,7 +45,7 @@ def test_short_descriptions_count_as_missing(session, now):
     jobs = process_company(session, company, [
         NormalizedJob(external_id="1", title="Intern", url="u1", locations=["NY"], description="\n"),
         NormalizedJob(external_id="2", title="Intern", url="u2", locations=["NY"], description="Category: Software\nTerms: Summer 2026"),
-        NormalizedJob(external_id="3", title="Intern", url="u3", locations=["NY"], description="A real description. " * 10),
+        NormalizedJob(external_id="3", title="Software Engineering Intern", url="u3", locations=["NY"], description="A real description. " * 10),
     ], get_prefs(session), now)
     assert [j.described for j in sorted(jobs, key=lambda j: j.external_id)] == [False, False, True]
 
