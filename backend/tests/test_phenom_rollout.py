@@ -14,7 +14,7 @@ def sites(tmp_path, monkeypatch):
     monkeypatch.setattr(lanes, "lanes_dir", lambda: tmp_path)
     path = tmp_path / "phenom_sites.json"
     monkeypatch.setattr(phenom_rollout, "results_file", lambda platform="phenom", review=False: tmp_path / f"{platform}_sites.json")
-    results = {f"Employer {i}": {"slug": f"careers.e{i}.com/us/en", "us_jobs": 1000 - i, "workday_jobs": 1000}
+    results = {f"Employer {i}": {"slug": f"careers.employer{i}.com/us/en", "us_jobs": 1000 - i, "workday_jobs": 1000}
                for i in range(8)}
     results["Circle K"] = {"slug": "careers.circle.com/us/en", "us_jobs": 39, "workday_jobs": 6106}  # another company
     results["No site"] = {"slug": None, "workday_jobs": 500}
@@ -84,3 +84,16 @@ def test_a_site_with_a_skip_note_is_never_added(session, sites):
     phenom_rollout.results_file().write_text(json.dumps(results))
     added = phenom_rollout.step(session, max_add=20, force=True)["added"]
     assert "Store chain" not in added and len(added) == 8
+
+
+def test_a_site_whose_host_names_another_employer_is_left_for_a_person():
+    """jobs.walgreens.com went in as "Beauty Industry Group OPCO, LLC" (2026-12-06), careers.gene.com as Spark."""
+    ok = phenom_rollout.host_names_employer
+    assert ok("Walgreens", "jobs.walgreens.com/en") and ok("Citibank, N.A.", "jobs.citi.com")
+    assert ok("G4S Secure Solutions", "careers.g4s.com/en") and ok("Destination XL Group, Inc.", "careers.dxl.com")
+    assert not ok("Beauty Industry Group OPCO, LLC", "jobs.walgreens.com/en")
+    assert not ok("Spark Therapeutics, Inc.", "careers.gene.com/us/en")
+    assert not ok("Watkins Wellness", "jobs.masco.com/us/en")
+    results = {"Spark Therapeutics, Inc.": {"slug": "careers.gene.com/us/en", "us_jobs": 222, "workday_jobs": 300},
+               "Genentech": {"slug": "careers.gene.com/us/en", "us_jobs": 222, "workday_jobs": 100}}
+    assert [n for n, _ in phenom_rollout.candidates(results, set())] == ["Genentech"]

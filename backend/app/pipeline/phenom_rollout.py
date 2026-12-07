@@ -11,6 +11,7 @@ each batch; it runs with the hourly upkeep now (`upkeep.run`).
 import argparse
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +36,22 @@ def results_file(platform: str = "phenom", review: bool = False) -> Path:
     return Path(_models_dir()).parent / f"{platform}_sites{'_review' if review else ''}.json"
 
 
+_GENERIC = {"the", "inc", "llc", "and", "group", "company", "corporation", "careers", "health", "services",
+            "holdings", "international", "solutions", "systems", "usa"}
+
+
+def host_names_employer(name: str, slug: str) -> bool:
+    """The site's host carries the employer's name: a word of it (its first four letters) or its initials. Six
+    sites went in under a subsidiary's or another DOL employer's name (2026-12-06): Walgreens' jobs.walgreens.com as
+    "Beauty Industry Group", careers.gene.com (Genentech) as "Spark Therapeutics", Sonesta as "Red Lion
+    Communications", Tate & Lyle as "CP Kelco", Masco as "Watkins Wellness", Enlyte as "Mitchell"."""
+    host = re.sub(r"[^a-z0-9]", "", slug.split("/")[0].lower())
+    tokens = re.findall(r"[a-z0-9]+", name.lower())
+    words = [w for w in tokens if len(w) >= 3 and w not in _GENERIC]
+    initials = "".join(w[0] for w in tokens if w not in _GENERIC)
+    return any(w[:4] in host for w in words) or (len(initials) >= 2 and initials in host)
+
+
 def candidates(results: dict, tracked: set[str]) -> list[tuple[str, dict]]:
     """Usable sites not tracked yet, most US jobs first. careers.circle.com (39 jobs) isn't Circle K's (6,106 on
     Workday), hence the share test. A "skip" note (the finder's, or one written by hand: 7-Eleven's Radancy site,
@@ -42,6 +59,11 @@ def candidates(results: dict, tracked: set[str]) -> list[tuple[str, dict]]:
     usable = [(name, v) for name, v in results.items()
               if v.get("us_jobs") and v.get("slug") and not v.get("skip") and v["slug"].lower() not in tracked
               and v["us_jobs"] >= MIN_SHARE * (v.get("workday_jobs") or 0)]
+    named = [(name, v) for name, v in usable if host_names_employer(name, v["slug"])]
+    for name, v in usable:
+        if (name, v) not in named:  # left for a person: add by hand under the site's own name, or mark "skip"
+            log.info("not adding %s under %s: the host doesn't carry that name", v["slug"], name)
+    usable = named
     # One site can belong to two DOL names ("Abbott" and "ABBOTT LABORATORIES", "Mercy" and "Mercy Clinic
     # Springfield Communities"): each site once, under the name with the bigger Workday board. Adding both in one
     # batch broke the (ats, slug) unique key and failed every hourly run from 2026-11-18 17:33 UTC.
