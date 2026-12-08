@@ -14,6 +14,7 @@ Verified live (Nov 2026); recruiting.paylocity.com has no robots.txt (404):
 """
 
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Set
@@ -36,14 +37,17 @@ BASE = "https://recruiting.paylocity.com/Recruiting"
 # Faster when it answers (2026-12-08): 0.5 s was a fixed floor, so a poll could send at most ~960 requests; with
 # 1,267 boards (382 added from Common Crawl) the hr lane cut ~670-2,700 boards short each poll while Paylocity
 # answered no 429 at all. RELAX_AFTER successes in a row now bring the spacing down to FLOOR_SPACING.
+# 0.15 s since 2026-12-08 15:50 UTC: at 0.25 s with 1,856 boards (the overnight Common Crawl batches) the hr lane
+# still cut ~500-900 Paylocity boards short each poll, with no 429 in 12 hours.
 REQUEST_SPACING = 0.5
-FLOOR_SPACING = 0.25
+FLOOR_SPACING = 0.15
 PAUSE_AFTER_429 = 60.0
 SLOWER_FACTOR = 1.5
 MAX_SPACING = 10.0
 RELAX_AFTER = 100
 RELAX_FACTOR = 0.9
 DETAILS_PER_FETCH = 60
+log = logging.getLogger(__name__)
 _spacer = http_util.Spacer(REQUEST_SPACING)
 _pace = {"seconds": REQUEST_SPACING, "ok": 0}
 
@@ -58,6 +62,8 @@ async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response:
             _pace["ok"] = 0
             _spacer.seconds = _pace["seconds"]
             _spacer.pause(PAUSE_AFTER_429)
+            log.warning("Paylocity 429 on %s: pausing %.0f s, spacing now %.2f s", url[len(BASE):], PAUSE_AFTER_429,
+                        _pace["seconds"])
         raise
     _pace["ok"] += 1
     if _pace["ok"] >= RELAX_AFTER and _pace["seconds"] > FLOOR_SPACING:
@@ -98,6 +104,23 @@ def _place(j: dict) -> str:
     return text or (j.get("LocationName") or "").strip()
 
 
+def page_description(html: str) -> str:
+    """The description shown on a job page with no JSON-LD (2026-12-08): many accounts don't publish a JobPosting,
+    so their jobs stayed undescribed and enrichment asked for the same ~3,400 pages on every check, spending the
+    Paylocity pace the hr lane needed (it cut 500-1,200 boards short a poll). The text sits in the
+    job-preview-details block, from its first job-listing-header ("Description", "Requirements"...) to the
+    bottom apply button."""
+    start = html.find('class="job-preview-details"')
+    if start < 0:
+        return ""
+    head = html.find('class="job-listing-header"', start)
+    if head < 0:
+        return ""
+    end = min((i for i in (html.find("preview-bottom-apply-btn", head), html.find("powered-by-paylo", head)) if i > 0),
+              default=len(html))
+    return html_to_text(html[html.rfind("<", 0, head):html.rfind("<", 0, end)])
+
+
 class PaylocityAdapter(Adapter):
     ats = "paylocity"
     lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
@@ -135,7 +158,7 @@ class PaylocityAdapter(Adapter):
                         budget["refused"] = True  # ask for no more job pages this fetch
                     return job  # listed without a description; enrichment retries later
                 posting = http_util.json_ld_job(detail.text)
-                job.description = html_to_text(posting.get("description") or "")
+                job.description = html_to_text(posting.get("description") or "") or page_description(detail.text)
                 job.locations = http_util.ld_locations(posting) or job.locations
             return job
 

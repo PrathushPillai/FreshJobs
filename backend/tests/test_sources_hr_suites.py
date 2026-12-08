@@ -324,3 +324,21 @@ async def test_paylocity_pace_speeds_up_to_the_floor_while_answered(monkeypatch)
                 paylocity._spacer.seconds = 0
                 await paylocity._get(client, f"{PL}/Jobs/All/x")
     assert paylocity._pace["seconds"] == paylocity.FLOOR_SPACING
+
+
+def test_paylocity_reads_the_page_description_when_there_is_no_json_ld():
+    """Many Paylocity accounts publish no JobPosting JSON-LD; their jobs stayed undescribed and were asked for on
+    every check (2026-12-08)."""
+    page = """<div class="job-preview-header">Data Engineer</div>
+    <div class="job-preview-details">
+      <div class="mobile-apply-btn"><a class="apply-link-marker button" href="/Recruiting/Jobs/Apply/1">Apply</a></div>
+      <div class="job-listing-header">Description</div>
+      <div><p><strong>About Acme</strong></p><p>We build data pipelines in Python and SQL on AWS.</p></div>
+      <div class="job-listing-header">Requirements</div>
+      <div><ul><li>3+ years of Spark</li></ul></div>
+      <div class="preview-bottom-apply-btn"><a href="/Recruiting/Jobs/Apply/1">Apply</a></div>
+    </div><div class="powered-by-paylocity">Powered by Paylocity</div>"""
+    text = paylocity.page_description(page)
+    assert "About Acme" in text and "Python and SQL" in text and "3+ years of Spark" in text
+    assert "Apply" not in text and "Powered by" not in text
+    assert paylocity.page_description("<html>no job here</html>") == ""
