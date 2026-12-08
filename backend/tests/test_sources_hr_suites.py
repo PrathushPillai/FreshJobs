@@ -310,3 +310,17 @@ async def test_board_check_reads_a_paylocity_board_with_one_request():
     async with httpx.AsyncClient() as client:
         assert await board_lists.vet(client, "paylocity", GUID) == (2, 2, 1)  # the developer is the IT job
     assert listing.call_count == 1 and not details.called
+
+
+@pytest.mark.asyncio
+async def test_paylocity_pace_speeds_up_to_the_floor_while_answered(monkeypatch):
+    """0.5 s was a fixed floor, so 1,267 boards no longer fit in an 8-minute poll (2026-12-08)."""
+    monkeypatch.setattr(paylocity, "_pace", {"seconds": paylocity.REQUEST_SPACING, "ok": 0})
+    monkeypatch.setattr(paylocity, "_spacer", http_util.Spacer(0))
+    async with respx.mock:
+        respx.get(f"{PL}/Jobs/All/x").mock(return_value=httpx.Response(200, text="ok"))
+        async with httpx.AsyncClient() as client:
+            for _ in range(paylocity.RELAX_AFTER * 12):
+                paylocity._spacer.seconds = 0
+                await paylocity._get(client, f"{PL}/Jobs/All/x")
+    assert paylocity._pace["seconds"] == paylocity.FLOOR_SPACING

@@ -33,7 +33,11 @@ BASE = "https://recruiting.paylocity.com/Recruiting"
 # retried: it pauses all Paylocity requests for PAUSE_AFTER_429 and makes the spacing SLOWER_FACTOR slower (up to
 # MAX_SPACING), RELAX_AFTER successes in a row bring it back towards REQUEST_SPACING, and a fetch asks for at most
 # DETAILS_PER_FETCH job pages (a refused or skipped one is saved without a description; enrichment fills it later).
+# Faster when it answers (2026-12-08): 0.5 s was a fixed floor, so a poll could send at most ~960 requests; with
+# 1,267 boards (382 added from Common Crawl) the hr lane cut ~670-2,700 boards short each poll while Paylocity
+# answered no 429 at all. RELAX_AFTER successes in a row now bring the spacing down to FLOOR_SPACING.
 REQUEST_SPACING = 0.5
+FLOOR_SPACING = 0.25
 PAUSE_AFTER_429 = 60.0
 SLOWER_FACTOR = 1.5
 MAX_SPACING = 10.0
@@ -56,8 +60,8 @@ async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response:
             _spacer.pause(PAUSE_AFTER_429)
         raise
     _pace["ok"] += 1
-    if _pace["ok"] >= RELAX_AFTER and _pace["seconds"] > REQUEST_SPACING:
-        _pace["seconds"] = max(REQUEST_SPACING, _pace["seconds"] * RELAX_FACTOR)
+    if _pace["ok"] >= RELAX_AFTER and _pace["seconds"] > FLOOR_SPACING:
+        _pace["seconds"] = max(FLOOR_SPACING, _pace["seconds"] * RELAX_FACTOR)
         _pace["ok"] = 0
         _spacer.seconds = _pace["seconds"]
     return resp
