@@ -546,8 +546,10 @@ def note_new_jobs(company_id: int) -> None:
 
 def activity_factor(company: Company) -> int:
     """How many times its normal interval a board waits, from how recently it posted (QUIET_FACTORS); 1 unless
-    activity_pacing is on."""
-    return activity_class(company) if settings.activity_pacing else 1
+    activity_pacing is on or the board's platform is paced_by_activity."""
+    adapter = ADAPTERS.get(company.ats)
+    paced = settings.activity_pacing or (adapter is not None and adapter.paced_by_activity)
+    return activity_class(company) if paced else 1
 
 
 def activity_class(company: Company) -> int:
@@ -692,7 +694,7 @@ async def poll_once(lane: str | None = None) -> dict:
             sync_companies(session, settings.companies_file)
         prefs = get_prefs(session)
         by_activity = lane in settings.activity_order_lanes
-        if settings.activity_pacing or by_activity:
+        if settings.activity_pacing or by_activity or any(a.paced_by_activity for a in ADAPTERS.values()):
             refresh_activity()  # background, hourly: how recently each board posted (activity_class)
         companies = [
             c for c in session.scalars(select(Company).where(Company.enabled.is_(True)))

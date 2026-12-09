@@ -573,6 +573,23 @@ def test_pacing_is_off_by_default_so_every_board_keeps_its_pace(now, monkeypatch
     assert poller.activity_factor(board) == 1 and poller._due(board, now)
 
 
+def test_paylocity_is_paced_by_activity_even_with_pacing_off(now, monkeypatch):
+    """~2,550 Paylocity boards don't fit in Paylocity's pace at 15 minutes each (2026-12-09): boards that posted
+    today stay at 15 minutes, this week 30, quiet ones 60, while other platforms keep their pace."""
+    from app.pipeline import poller
+
+    assert poller.settings.activity_pacing is False
+    monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
+    monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100, 4: 100})
+    boards = [Company(id=i, name=f"P{i}", ats="paylocity", slug=f"p{i}", last_status="ok (5 open)") for i in (1, 2, 3)]
+    other = Company(id=4, name="G", ats="greenhouse", slug="g", last_status="ok (5 open)")
+    for b in boards + [other]:
+        b.last_polled_at = now - timedelta(minutes=20)
+    assert [poller.activity_factor(b) for b in boards + [other]] == [1, 2, 4, 1]
+    assert [poller._due(b, now) for b in boards] == [True, False, False]  # 15, 30, 60 minutes
+    assert poller._due(other, now)
+
+
 def test_boards_that_posted_lately_get_fetch_slots_first(now, monkeypatch):
     """Fast polls can't reach every Greenhouse board (2026-12-06): boards that posted lately go first, by wait
     divided by activity class, quiet boards take what is left, and never-polled boards go first of all. Without

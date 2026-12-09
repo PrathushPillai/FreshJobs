@@ -125,6 +125,9 @@ class PaylocityAdapter(Adapter):
     ats = "paylocity"
     lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     min_interval_minutes = 15
+    # ~2,550 boards (2026-12-09) don't fit in Paylocity's pace at 15 minutes each (hr polls cut ~800 short), so
+    # boards that posted today stay at 15, this week 30, quiet ones 60.
+    paced_by_activity = True
     max_concurrency = 6
 
     async def fetch(

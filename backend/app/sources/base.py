@@ -42,6 +42,10 @@ class Adapter(ABC):
     min_interval_minutes: int = 0
     # Minutes between checks of a board with no open jobs in the bulk lane (None = settings.idle_poll_minutes).
     empty_interval_minutes: int | None = None
+    # True: this platform's interval grows with how long a board has been quiet (poller.QUIET_FACTORS: x1 if it
+    # posted within a day, x2 within a week, else x4), even while settings.activity_pacing is off. For a platform
+    # whose own pace can't cover every board at its interval (Paylocity, 2026-12-09).
+    paced_by_activity: bool = False
     # Polls between full scans. Adapters that can cheaply fetch just the newest jobs (e.g. Workday)
     # do a partial scan most polls and a full scan every `full_scan_every` polls.
     full_scan_every: int = 1
