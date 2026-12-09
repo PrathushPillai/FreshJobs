@@ -20,6 +20,7 @@ ADP Recruiting Management) is a separate app and isn't covered.
 """
 
 import asyncio
+import logging
 import re
 from collections import Counter
 from collections.abc import Set
@@ -38,6 +39,44 @@ DEFAULT_CCID = "19000101_000001"
 PAGE_SIZE = 20
 MAX_PAGES = 100
 DETAIL_CONCURRENCY = 3
+log = logging.getLogger(__name__)
+
+# Paced (2026-12-08): adding 110 boards found in Common Crawl sent their first scans (every new job's description, 3 at
+# a time per board, 4 boards at once) in one burst, and ADP answered 429 to 80 of 1,312 boards, old ones included,
+# while each 429 was retried at once. As for Paylocity: every request goes through one Spacer; a 429 is not retried,
+# pauses all ADP requests PAUSE_AFTER_429 and makes the spacing SLOWER_FACTOR slower (up to MAX_SPACING); RELAX_AFTER
+# successes in a row bring it back down to FLOOR_SPACING; a fetch reads at most DETAILS_PER_FETCH descriptions (the
+# rest are saved without one, and enrichment fills them in later polls), and a refused description ends that fetch's.
+REQUEST_SPACING = 0.3
+FLOOR_SPACING = 0.1
+PAUSE_AFTER_429 = 60.0
+SLOWER_FACTOR = 1.5
+MAX_SPACING = 10.0
+RELAX_AFTER = 100
+RELAX_FACTOR = 0.9
+DETAILS_PER_FETCH = 30
+_spacer = http_util.Spacer(REQUEST_SPACING)
+_pace = {"seconds": REQUEST_SPACING, "ok": 0}
+
+
+async def _get(client: httpx.AsyncClient, url: str, params: dict, headers: dict) -> httpx.Response:
+    await _spacer.wait()
+    try:
+        resp = await http_util.get(client, url, params=params, headers=headers, retry_statuses=(503,))
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 429:
+            _pace["seconds"] = min(MAX_SPACING, max(REQUEST_SPACING, _pace["seconds"]) * SLOWER_FACTOR)
+            _pace["ok"] = 0
+            _spacer.seconds = _pace["seconds"]
+            _spacer.pause(PAUSE_AFTER_429)
+            log.warning("ADP 429: pausing %.0f s, spacing now %.2f s", PAUSE_AFTER_429, _pace["seconds"])
+        raise
+    _pace["ok"] += 1
+    if _pace["ok"] >= RELAX_AFTER and _pace["seconds"] > FLOOR_SPACING:
+        _pace["seconds"] = max(FLOOR_SPACING, _pace["seconds"] * RELAX_FACTOR)
+        _pace["ok"] = 0
+        _spacer.seconds = _pace["seconds"]
+    return resp
 _GUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _URL = re.compile(r"https?://workforcenow\.adp\.com/mascsr/default/mdf/recruitment/recruitment\.html\?[^\s\"'<>]*", re.I)
 PAGE_MARKER = re.compile(r"workforcenow\.adp\.com/mascsr/default/mdf/recruitment/recruitment\.html\?[^\"'<>]*cid=" + _GUID, re.I)
@@ -102,9 +141,7 @@ class ADPAdapter(Adapter):
         listed: dict[str, dict] = {}
         total = None
         for page in range(MAX_PAGES):
-            resp = await http_util.get(
-                client, API, params={**params, "$top": PAGE_SIZE, "$skip": 1 + page * PAGE_SIZE}, headers=headers,
-            )
+            resp = await _get(client, API, {**params, "$top": PAGE_SIZE, "$skip": 1 + page * PAGE_SIZE}, headers)
             data = resp.json()
             total = (data.get("meta") or {}).get("totalNumber", total)
             fresh = [r for r in data.get("jobRequisitions") or [] if r.get("itemID") and r["itemID"] not in listed]
@@ -115,6 +152,7 @@ class ADPAdapter(Adapter):
                 break
 
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        budget = {"left": DETAILS_PER_FETCH, "refused": False}
 
         async def build(req: dict) -> NormalizedJob:
             item = req["itemID"]
@@ -131,11 +169,17 @@ class ADPAdapter(Adapter):
                 ).strip(", "),
                 posted_at=parse_iso(_field(req, "dateFields", "PostingDate", "dateValue")) or parse_iso(req.get("postDate")),
             )
-            if item not in known_ids:
+            if item not in known_ids and budget["left"] > 0 and not budget["refused"]:
+                budget["left"] -= 1
                 async with sem:
+                    if budget["refused"]:
+                        return job
                     try:
-                        resp = await http_util.get(client, f"{API}/{item}", params=params, headers=headers)
+                        resp = await _get(client, f"{API}/{item}", params, headers)
                         job.description = html_to_text(resp.json().get("requisitionDescription") or "")
+                    except httpx.HTTPStatusError as e:
+                        if e.response.status_code == 429:
+                            budget["refused"] = True  # no more descriptions this fetch
                     except (httpx.HTTPError, ValueError):
                         pass  # listed without a description; enrichment retries later
             return job

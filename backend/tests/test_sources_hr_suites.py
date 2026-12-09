@@ -196,6 +196,38 @@ async def test_adp_switched_off_center_fails():
         await run(ADPAdapter(), CID)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_adp_429_is_not_retried_pauses_and_ends_descriptions(monkeypatch):
+    """2026-12-08: 110 first scans at once drew 429s on 80 of 1,312 ADP boards while each 429 was retried at once."""
+    monkeypatch.setattr(adp, "_spacer", http_util.Spacer(0))
+    monkeypatch.setattr(adp, "_pace", {"seconds": 0, "ok": 0})
+    monkeypatch.setattr(adp, "DETAIL_CONCURRENCY", 1)
+    reqs = [_adp_req("1_1", "Data Engineer", "Austin", "TX", "11", "2026-12-01T10:00Z"),
+            _adp_req("2_1", "Software Engineer", "Austin", "TX", "12", "2026-12-01T10:00Z")]
+    respx.get(ADP_API).mock(return_value=httpx.Response(200, json={"jobRequisitions": reqs, "meta": {"totalNumber": 2}}))
+    first = respx.get(f"{ADP_API}/1_1").mock(return_value=httpx.Response(429))
+    second = respx.get(f"{ADP_API}/2_1").mock(return_value=httpx.Response(200, json={**reqs[1], "requisitionDescription": "x"}))
+    jobs = await run(ADPAdapter(), CID)
+    assert first.call_count == 1 and not second.called
+    assert [j.external_id for j in jobs] == ["1_1", "2_1"] and all(j.description == "" for j in jobs)
+    assert adp._spacer._paused_until > 0 and adp._spacer.seconds == adp.REQUEST_SPACING * adp.SLOWER_FACTOR
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_adp_reads_at_most_a_budget_of_descriptions(monkeypatch):
+    monkeypatch.setattr(adp, "_spacer", http_util.Spacer(0))
+    monkeypatch.setattr(adp, "DETAILS_PER_FETCH", 1)
+    reqs = [_adp_req("1_1", "Data Engineer", "Austin", "TX", "11", "2026-12-01T10:00Z"),
+            _adp_req("2_1", "Software Engineer", "Austin", "TX", "12", "2026-12-01T10:00Z")]
+    respx.get(ADP_API).mock(return_value=httpx.Response(200, json={"jobRequisitions": reqs, "meta": {"totalNumber": 2}}))
+    first = respx.get(f"{ADP_API}/1_1").mock(return_value=httpx.Response(200, json={**reqs[0], "requisitionDescription": "x"}))
+    second = respx.get(f"{ADP_API}/2_1").mock(return_value=httpx.Response(200, json={**reqs[1], "requisitionDescription": "x"}))
+    jobs = await run(ADPAdapter(), CID)
+    assert first.called and not second.called and len(jobs) == 2
+
+
 def test_adp_detect_and_page():
     url = f"https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid={CID}&ccId=19000101_000001&type=JS&lang=en_US"
     assert adp.detect(url) == CID
