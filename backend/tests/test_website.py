@@ -81,3 +81,50 @@ async def test_add_careers_url_without_ats_uses_website_reader(session):
         r = c.post("/api/companies/from-url", json={"url": "https://wizer.example/careers", "name": "Wizer"})
     assert r.status_code == 200, r.text
     assert r.json()["company"]["ats"] == "website" and r.json()["company"]["slug"] == "https://wizer.example/careers"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_website_reads_a_job_sitemap_it_first_and_remembers_non_jobs():
+    from app.sources import website
+
+    website._not_jobs.clear()
+    sitemap = """<urlset><url><loc>https://jobs.acme.com/job-opening/</loc></url>
+      <url><loc>https://jobs.acme.com/job-opening/grocery-clerk-stocker/</loc></url>
+      <url><loc>https://jobs.acme.com/job-opening/sr-mobile-developer-payments/</loc></url>
+      <url><loc>https://jobs.acme.com/about-us/</loc></url>
+      <url><loc>https://elsewhere.com/jobs/engineer/</loc></url></urlset>"""
+    respx.get("https://jobs.acme.com/job_opening-sitemap.xml").mock(return_value=httpx.Response(200, text=sitemap))
+    dev = respx.get("https://jobs.acme.com/job-opening/sr-mobile-developer-payments/").mock(return_value=httpx.Response(
+        200, text="<h1>Sr Mobile Developer - Payments</h1><p>Location: Lakeland, FL</p><p>Date Posted: Dec 03, 2026</p>"
+                  "<p>Responsibilities: build the app. Requirements: Swift. Benefits and how to apply.</p>"))
+    clerk = respx.get("https://jobs.acme.com/job-opening/grocery-clerk-stocker/").mock(
+        return_value=httpx.Response(200, text="<h1>Grocery Clerk/Stocker</h1><p>Find a store near you.</p>"))
+    assert website.sitemap_job_links(sitemap, "https://jobs.acme.com/job_opening-sitemap.xml")[0].endswith("sr-mobile-developer-payments/")
+    async with httpx.AsyncClient() as client:
+        [job] = await ADAPTERS["website"].fetch(client, "https://jobs.acme.com/job_opening-sitemap.xml")
+        assert job.title == "Sr Mobile Developer - Payments" and job.locations == ["Lakeland, FL"]
+        assert job.posted_at.year == 2026 and job.posted_at.month == 12 and job.posted_at.day == 3
+        # Next poll: the saved job is listed without a request, and the non-job page isn't read again.
+        jobs = await ADAPTERS["website"].fetch(client, "https://jobs.acme.com/job_opening-sitemap.xml",
+                                               known_ids={job.external_id})
+        assert [j.external_id for j in jobs] == [job.external_id]
+        assert dev.call_count == 1 and clerk.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_website_sitemap_stops_reading_pages_once_refused():
+    from app.sources import website
+
+    website._not_jobs.clear()
+    website_pages = "".join(f"<url><loc>https://jobs.acme.com/jobs/{i}/data-engineer-{i}/</loc></url>" for i in range(6))
+    respx.get("https://jobs.acme.com/sitemap-jobs.xml").mock(return_value=httpx.Response(200, text=f"<urlset>{website_pages}</urlset>"))
+    pages = respx.get(url__regex=r"https://jobs\.acme\.com/jobs/.*").mock(return_value=httpx.Response(403, text="Just a moment..."))
+    website.DETAIL_CONCURRENCY, old = 1, website.DETAIL_CONCURRENCY
+    try:
+        async with httpx.AsyncClient() as client:
+            assert await ADAPTERS["website"].fetch(client, "https://jobs.acme.com/sitemap-jobs.xml") == []
+    finally:
+        website.DETAIL_CONCURRENCY = old
+    assert pages.call_count == 1

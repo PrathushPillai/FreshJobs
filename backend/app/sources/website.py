@@ -10,6 +10,11 @@ slug: the careers page URL. Three ways of finding the jobs, tried in order:
 
 It's a complete feed: a job that disappears from the page is closed. Polled hourly, since small
 companies post rarely and these pages aren't APIs.
+
+A slug that is a sitemap (ends in .xml, e.g. jobs.publix.com/job_opening-sitemap.xml; 2026-12-08) lists one page per
+job: big employers' own career sites (Publix: Kenexa BrassRing behind a Next.js site, no JSON-LD) publish one so Google
+can find every job. Its same-site job pages are the jobs; at most SITEMAP_PAGES_PER_FETCH new ones are read a fetch,
+IT-looking URLs first (the rest are read in later polls), each the same way as a linked job page, after robots.txt.
 """
 
 import asyncio
@@ -24,9 +29,12 @@ import httpx
 from app.pipeline.detect import detect_board
 from app.pipeline.normalize import html_to_text
 from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.pipeline.tech_roles import classify
+from app.sources import http_util
 from app.sources.http_util import json_ld_jobs, ld_locations
 
 MAX_JOB_PAGES = 60
+SITEMAP_PAGES_PER_FETCH = 100
 DETAIL_CONCURRENCY = 3
 
 _ROLE = re.compile(
@@ -45,6 +53,10 @@ _JOB_PATH = re.compile(r"/(jobs?|careers?|positions?|openings?|vacanc(?:y|ies)|o
 _HEADING = re.compile(r"<(h[1-4])\b[^>]*>(.*?)</\1>", re.I | re.S)
 _H1 = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.I | re.S)
 _ANCHOR = re.compile(r"<a\b[^>]*href=[\"']([^\"'#]+)[\"'][^>]*>(.*?)</a>", re.I | re.S)
+_DATE_LINE = re.compile(r"date posted\s*:?\s*\n?\s*([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2})", re.I)
+_LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+# A sitemap's job pages sit under a folder named for jobs: /jobs/, /job-opening/, /careers/positions/...
+_SITEMAP_JOB_PATH = re.compile(r"/[^/]*(?:job|career|position|opening|vacanc|role)[^/]*/[^/?#]+", re.I)
 _LOCATION_LINE = re.compile(r"location\s*:?\s*\n?\s*([^\n]{2,80})", re.I)
 
 
@@ -146,10 +158,47 @@ def _page_job(page: str, url: str, link_text: str) -> NormalizedJob | None:
     if not title or len(_JOB_MARKERS.findall(body)) < 2:
         return None  # a blog post or team page, not a job
     loc = _LOCATION_LINE.search(body)
+    date = _DATE_LINE.search(body)
     return NormalizedJob(
         external_id=url, title=title[:300], url=url, locations=[loc.group(1).strip()] if loc else [],
         remote="remote" in (title + " " + (loc.group(1) if loc else "")).lower(), description=body[:20_000],
+        posted_at=_posted(date.group(1)) if date else None,
     )
+
+
+def _posted(text: str):
+    from datetime import datetime, timezone
+    for fmt in ("%b %d, %Y", "%b %d %Y", "%B %d, %Y", "%B %d %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text.replace(".", ""), fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _url_title(url: str) -> str:
+    """The title a job URL carries: its wordiest path part ("/mobile-associate-retail-sales/job/0026005B..." and
+    "/en/jobs/279317/senior-application-security-architect/" both give the title, not the id)."""
+    parts = [p for p in urlparse(url).path.split("/") if p]
+    best = max(parts, key=lambda p: (len(re.findall(r"[a-z]{2,}", p.lower())), len(p)), default="")
+    return best.replace("-", " ").replace("_", " ")
+
+
+def sitemap_job_links(xml: str, sitemap_url: str) -> list[str]:
+    """Same-site job pages a sitemap lists, IT-looking ones first (by the title in the URL)."""
+    links = []
+    for loc in _LOC.findall(xml):
+        url = htmllib.unescape(loc).split("#")[0]
+        path = urlparse(url).path
+        if _same_site(url, sitemap_url) and _SITEMAP_JOB_PATH.search(path) and not detect_board(url) and url not in links:
+            links.append(url)
+    rank = {"tech": 0, "edge": 1, "other": 2}
+    return sorted(links, key=lambda u: rank.get(classify(_url_title(u)), 2))
+
+
+# Sitemap pages read that weren't a job (a role overview, a blog post) or that robots.txt disallows: not read again
+# while this process runs (Publix's sitemap lists ~430 store-role pages beside its corporate jobs).
+_not_jobs: set[str] = set()
 
 
 class WebsiteAdapter(Adapter):
@@ -160,6 +209,8 @@ class WebsiteAdapter(Adapter):
         self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(), **_
     ) -> list[NormalizedJob]:
         url = slug if "://" in slug else "https://" + slug
+        if urlparse(url).path.lower().endswith(".xml"):
+            return await self._from_sitemap(client, url, known_ids)
         resp = await client.get(url, follow_redirects=True)
         resp.raise_for_status()
         page, page_url = resp.text, str(resp.url)
@@ -183,3 +234,37 @@ class WebsiteAdapter(Adapter):
 
         jobs = [j for j in await asyncio.gather(*(one(u, t) for u, t in links.items())) if j]
         return jobs or inline_jobs(page, page_url)
+
+    async def _from_sitemap(self, client: httpx.AsyncClient, url: str, known_ids: Set[str]) -> list[NormalizedJob]:
+        resp = await client.get(url, follow_redirects=True)
+        resp.raise_for_status()
+        links = sitemap_job_links(resp.text, str(resp.url))
+        if not links:
+            raise ValueError(f"{url}: the sitemap lists no job pages")
+        known = [NormalizedJob(external_id=u, title=_url_title(u), url=u) for u in links if u in known_ids]
+        new = [u for u in links if u not in known_ids and u not in _not_jobs][:SITEMAP_PAGES_PER_FETCH]
+        parts = urlparse(url)
+        sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        refused = []  # a 403/429 (a rate limit or a bot check): no more pages this fetch
+
+        async def one(link: str) -> NormalizedJob | None:
+            if refused:
+                return None
+            if not await http_util.robots_allows(client, f"{parts.scheme}://{parts.netloc}", urlparse(link).path or "/"):
+                _not_jobs.add(link)
+                return None
+            async with sem:
+                try:
+                    r = await client.get(link, follow_redirects=True)
+                except httpx.HTTPError:
+                    return None  # tried again next poll
+            if r.status_code in (403, 429):
+                refused.append(r.status_code)
+            if r.status_code != 200:
+                return None
+            job = _page_job(r.text, link, "")
+            if job is None:
+                _not_jobs.add(link)
+            return job
+
+        return known + [j for j in await asyncio.gather(*(one(u) for u in new)) if j]
