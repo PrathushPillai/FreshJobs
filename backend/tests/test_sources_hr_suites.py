@@ -11,6 +11,7 @@ import httpx
 import pytest
 import respx
 
+from app.pipeline.filters import is_us_location
 from app.sources import adp, http_util, paylocity, taleo
 from app.sources.adp import ADPAdapter
 from app.sources.hr_common import outside_us, parse_day
@@ -374,3 +375,39 @@ def test_paylocity_reads_the_page_description_when_there_is_no_json_ld():
     assert "About Acme" in text and "Python and SQL" in text and "3+ years of Spark" in text
     assert "Apply" not in text and "Powered by" not in text
     assert paylocity.page_description("<html>no job here</html>") == ""
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_adp_job_without_a_place_on_a_us_only_board_is_in_the_us(monkeypatch):
+    """2026-12-10: 1,204 open ADP jobs had a blank address or only a site name ("Jerome Avenue") and left the US feed."""
+    monkeypatch.setattr(adp, "_spacer", http_util.Spacer(0))
+    blank = _adp_req("1_1", "Data Analyst", "", "", "11", "2026-12-01T10:00Z")
+    blank["requisitionLocations"] = [{"address": {"cityName": "", "countrySubdivisionLevel1": {"codeValue": ""}}, "nameCode": {}}]
+    site = _adp_req("2_1", "IT Support", "", "", "12", "2026-12-01T10:00Z")
+    site["requisitionLocations"] = [{"address": {"cityName": ""}, "nameCode": {"shortName": "Jerome Avenue"}},
+                                    {"address": {"cityName": ""}, "nameCode": {"shortName": "Remote-United States "}}]
+    city = _adp_req("3_1", "Developer", "Austin", "TX", "13", "2026-12-01T10:00Z")
+    meta = {"totalNumber": 3, "links": [{"schema": "LOCATION", "payLoadArguments": [
+        {"argumentValue": "102nd Street, New York, NY, US"}, {"argumentValue": "110 William Street-502"},
+        {"argumentValue": "Alexandria, VA"}]}]}
+    respx.get(ADP_API).mock(return_value=httpx.Response(200, json={"jobRequisitions": [blank, site, city], "meta": meta}))
+    respx.get(url__regex=ADP_API + "/.+").mock(return_value=httpx.Response(404))
+    jobs = await run(ADPAdapter(), CID)
+    assert [j.locations for j in jobs] == [["United States"], ["Jerome Avenue, United States", "Remote-United States"],
+                                           ["Austin, TX"]]
+    assert all(is_us_location(loc, False) for j in jobs for loc in j.locations)
+
+    # a center that also lists places abroad keeps its blanks blank
+    meta["links"][0]["payLoadArguments"].append({"argumentValue": "Toronto, ON, CA"})
+    respx.get(ADP_API).mock(return_value=httpx.Response(200, json={"jobRequisitions": [blank, site, city], "meta": meta}))
+    jobs = await run(ADPAdapter(), CID)
+    assert jobs[0].locations == []
+
+
+def test_adp_us_only_board_reads_the_location_list():
+    def meta(*values):
+        return {"links": [{"schema": "LOCATION", "payLoadArguments": [{"argumentValue": v} for v in values]}]}
+    assert adp.us_only_board(meta("Broward, Plantation, FL, US", "Delray Beach, Delray Beach, FL, US"))
+    assert not adp.us_only_board(meta("Plantation, FL, US", "Pune, MH, IN"))
+    assert not adp.us_only_board(meta("Jerome Avenue")) and not adp.us_only_board({})

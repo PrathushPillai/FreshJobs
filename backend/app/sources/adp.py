@@ -126,6 +126,29 @@ def _locations(req: dict) -> list[str]:
     return out
 
 
+def us_only_board(meta: dict) -> bool:
+    """The career center's location list (meta.links LOCATION, "Site, City, ST, US") names only US places."""
+    countries = set()
+    for link in meta.get("links") or []:
+        if link.get("schema") != "LOCATION":
+            continue
+        for arg in link.get("payLoadArguments") or []:
+            parts = [p.strip() for p in (arg.get("argumentValue") or "").split(",")]
+            if len(parts) >= 3 and re.fullmatch(r"[A-Z]{2}", parts[-1]):
+                countries.add(parts[-1])
+    return countries == {"US"}
+
+
+def _in_us(locations: list[str]) -> list[str]:
+    """For a US-only career center: a job with no place, or only a site name ("Jerome Avenue", "Telecommute"),
+    is somewhere in the US. Found 2026-12-10: 1,204 of 29,285 open ADP jobs (284 IT) had no US place and left
+    the US feed; ADP leaves the address blank when the requisition's work site has none."""
+    if not locations:
+        return ["United States"]
+    return [loc if "," in loc or re.search(r"united states|\busa?\b", loc, re.I) else f"{loc}, United States"
+            for loc in locations]
+
+
 class ADPAdapter(Adapter):
     ats = "adp"
     min_interval_minutes = 30
@@ -140,10 +163,13 @@ class ADPAdapter(Adapter):
         headers = {"Accept": "application/json"}
         listed: dict[str, dict] = {}
         total = None
+        us_only = False
         for page in range(MAX_PAGES):
             resp = await _get(client, API, {**params, "$top": PAGE_SIZE, "$skip": 1 + page * PAGE_SIZE}, headers)
             data = resp.json()
             total = (data.get("meta") or {}).get("totalNumber", total)
+            if page == 0:
+                us_only = us_only_board(data.get("meta") or {})
             fresh = [r for r in data.get("jobRequisitions") or [] if r.get("itemID") and r["itemID"] not in listed]
             if not fresh:
                 break
@@ -157,6 +183,8 @@ class ADPAdapter(Adapter):
         async def build(req: dict) -> NormalizedJob:
             item = req["itemID"]
             locations = _locations(req)
+            if us_only:
+                locations = _in_us(locations)
             job_id = _field(req, "stringFields", "ExternalJobID", "stringValue") or item
             job = NormalizedJob(
                 external_id=item,
