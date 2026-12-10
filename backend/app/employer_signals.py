@@ -83,10 +83,54 @@ _filter_keys: dict = {"at": 0.0, "keys": frozenset()}
 
 
 def cap_exempt_keys(session: Session) -> frozenset:
-    """Every likely cap-exempt company_key that has jobs, for the filter; refreshed hourly. One pass over the
-    company_key index (index-only)."""
-    if _filter_keys["at"] and time.monotonic() - _filter_keys["at"] < 3600:
+    """Every likely cap-exempt company_key that has jobs, for the filter. One pass over the company_key index
+    (index-only, ~10 s on the server), so it is built at startup and kept fresh by `keep_cap_exempt_keys_fresh`;
+    a request waits only if nothing was built yet, and an hour-old list is served while it is rebuilt."""
+    if _filter_keys["at"]:
+        if time.monotonic() - _filter_keys["at"] >= 3600 and _refreshing.acquire(blocking=False):
+            threading.Thread(target=_rebuild_in_background, daemon=True).start()
         return _filter_keys["keys"]
+    return _build_cap_exempt_keys(session)
+
+
+_refreshing = threading.Lock()
+
+
+def _rebuild_in_background() -> None:
+    try:
+        from app.db import SessionLocal
+
+        with SessionLocal() as s:
+            _build_cap_exempt_keys(s)
+    except Exception:  # noqa: BLE001 - the old list stays; the next request tries again
+        pass
+    finally:
+        _refreshing.release()
+
+
+def keep_cap_exempt_keys_fresh(every_seconds: int = 3000) -> None:
+    """Build the cap-exempt list at startup and rebuild it before it is an hour old (a thread in main.lifespan)."""
+    from app.db import SessionLocal
+
+    while True:
+        try:
+            with SessionLocal() as s:
+                _build_cap_exempt_keys(s)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(every_seconds)
+
+
+def _build_cap_exempt_keys(session: Session) -> frozenset:
+    uni = _university_keys(session)
+    hint = "INDEXED BY ix_jobs_company_key " if session.get_bind().dialect.name == "sqlite" else ""
+    keys = set()
+    for (key,) in session.execute(text(f"SELECT DISTINCT company_key FROM jobs {hint}WHERE company_key IS NOT NULL")):
+        if key and (cap_exempt_by_name(key) or (key in uni and key not in _NOT_BY_NAICS
+                                                 and not _NOT_CAP_EXEMPT.search(key))):
+            keys.add(key)
+    _filter_keys.update(at=time.monotonic(), keys=frozenset(keys))
+    return _filter_keys["keys"]
     uni = _university_keys(session)
     hint = "INDEXED BY ix_jobs_company_key " if session.get_bind().dialect.name == "sqlite" else ""
     keys = set()

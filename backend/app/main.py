@@ -188,6 +188,7 @@ async def lifespan(app: FastAPI):
         from app.db import keep_indexes_warm
 
         threading.Thread(target=keep_indexes_warm, daemon=True).start()  # first searches fast, not cold disk reads
+        threading.Thread(target=employer_signals.keep_cap_exempt_keys_fresh, daemon=True).start()  # cap-exempt filter never waits
         threading.Thread(target=_place_counts, daemon=True).start()  # location picker counts, off the startup path
         with SessionLocal() as s:
             p = get_prefs(s)
