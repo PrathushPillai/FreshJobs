@@ -171,3 +171,29 @@ def test_everify_first_look_takes_only_never_looked_employers_of_the_size_asked(
     session.add(ProbeCache(company_key=f"site:{ad.company_key('Looked Small Co')}", probed_at=now))
     session.commit()
     assert ad.startup_domain_names(session, 10, marker="site", source="everify", sizes=("100 to 499",)) == ["New Small Co"]
+
+
+@pytest.mark.asyncio
+async def test_first_look_probes_greenhouse_lever_ashby_by_name_and_adds_only_with_us_it_jobs(session, monkeypatch):
+    from sqlalchemy import select
+
+    from app.models import Company
+    from app.pipeline import board_lists, discovery
+
+    monkeypatch.setattr(ad, "startup_domain_names", lambda s, limit, **kw: ["Small Robotics Co", "Small Bakery Co"])
+
+    async def no_board(self, name, **kw):
+        return None
+
+    async def by_name(client, name):
+        return ("ashby", "smallrobotics") if "Robotics" in name else ("lever", "smallbakery")
+
+    async def vet(client, ats, slug):
+        return (5, 4, 2) if slug == "smallrobotics" else (5, 4, 0)
+
+    monkeypatch.setattr(ad.Finder, "board_for", no_board)
+    monkeypatch.setattr(discovery, "find_board", by_name)
+    monkeypatch.setattr(board_lists, "vet", vet)
+    out = await ad.startup_domains_pass(5, marker="site", source="everify", by_name=True)
+    assert out["added"] == 1
+    assert [c.slug for c in session.scalars(select(Company))] == ["smallrobotics"]

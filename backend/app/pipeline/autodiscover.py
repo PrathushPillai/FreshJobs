@@ -448,13 +448,15 @@ def startup_domain_names(session, limit: int, marker: str = "site2", source: str
 
 async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str = "site2", com: bool = False,
                                startup: bool = True, only_ats: tuple[str, ...] | None = None,
-                               source: str = "h1b", sizes: tuple[str, ...] | None = None) -> dict:
+                               source: str = "h1b", sizes: tuple[str, ...] | None = None,
+                               by_name: bool = False) -> dict:
     """One-time pass (2026-12-02) over the employers the .com search missed: their startup domains only. A board
     found is added only if it lists a US IT job (board_lists.vet), or if vet can't read its platform.
 
     With marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS it is the pass for ADP and Paylocity
     boards, which the first look found but threw away (see OPAQUE_SLUG_ATS)."""
     from app.pipeline.board_lists import SUPPORTED, vet
+    from app.pipeline.discovery import find_board
 
     with SessionLocal() as session:
         todo = startup_domain_names(session, limit, marker=marker, source=source, sizes=sizes)
@@ -473,6 +475,13 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                     found = await asyncio.wait_for(finder.board_for(name, com=com, startup=startup), timeout=120)
                 except (asyncio.TimeoutError, Exception):
                     found = None
+                if found is None and by_name:
+                    # As the hourly run does for employers whose website shows no board: the name as a
+                    # Greenhouse, Lever or Ashby slug (Greenhouse checks the board's company name).
+                    try:
+                        found = await asyncio.wait_for(find_board(client, name), timeout=60)
+                    except (asyncio.TimeoutError, Exception):
+                        found = None
                 keep = False
                 if found and only_ats and found[0] not in only_ats:
                     found = None
@@ -639,7 +648,7 @@ def main() -> None:
     if args.everify_first_look:
         print(json.dumps(asyncio.run(startup_domains_pass(
             args.everify_first_look, marker="site", com=True, startup=False, source="everify",
-            sizes=tuple(args.size) if args.size else None, concurrency=args.concurrency)), indent=1))
+            sizes=tuple(args.size) if args.size else None, by_name=True, concurrency=args.concurrency)), indent=1))
         return
     if args.startup_domains:
         print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains, concurrency=args.concurrency)), indent=1))
