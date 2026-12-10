@@ -26,6 +26,7 @@ from app.db import SessionLocal, engine, get_session, init_db, is_sqlite
 from app.everify import lookup as everify_lookup
 from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
+from app import employer_signals
 from app.h1b import role_history, sponsor_index
 from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, User, UserProfile
 from app.notify.email import email_configured, email_mode, send_test
@@ -333,6 +334,13 @@ class JobOut(BaseModel):
     employer_kind: str | None = None  # "consultancy", "staffing" or empty (h1b.job_employer_kind): a badge
     listing_flag: str | None = None  # "scam" or "mlm" (pipeline/listing_quality): a red badge
     it_role: str | None = None  # "tech", "edge", "other" (hidden by default), "kept" (a person said it's IT)
+    # Employer signals (app/employer_signals.py, 2026-12-10): likely cap-exempt (no lottery), this week's new IT
+    # jobs against the usual week, whether this job looks stale from our history, and the usual H-1B wage level of
+    # the employer's filings for this occupation (the FY2027 lottery is weighted by it).
+    cap_exempt: bool = False
+    momentum: dict | None = None
+    stale: bool = False
+    wage_level: str | None = None
     application: TrackedOut | None
     # How likely the employer is to sponsor (pipeline/sponsorship.sponsor_likelihood): likely, possible,
     # unlikely or ruled_out. Derived from the fields above, so it never disagrees with them.
@@ -366,6 +374,13 @@ class OriginalOut(BaseModel):
     closed_at: datetime | None
 
 
+class WageLevelOut(BaseModel):
+    usual: str  # "I".."IV": the commonest prevailing-wage level of the employer's filings for this occupation
+    entries: int  # lottery entries a registration at that level gets (FY2027 weighted lottery: I=1 ... IV=4)
+    filings: int  # filings with a level
+    mix: dict[str, float]  # share of filings per level
+
+
 class H1BRoleOut(BaseModel):
     soc_code: str
     soc_title: str
@@ -375,6 +390,7 @@ class H1BRoleOut(BaseModel):
     high_wage: int | None
     top_titles: list[str]
     top_cities: list[str]
+    wage_level: WageLevelOut | None = None
 
 
 class H1BMatchOut(H1BRoleOut):
@@ -421,6 +437,7 @@ class JobDetailOut(JobOut):
     # The AI visa reader's verdict (pipeline/visa_reader.py): sponsorship, opt_cpt, us_persons_only,
     # clearance_required, evidence (the sentence it relied on) and model. None until the job has been read.
     visa_ai: dict | None = None
+    freshness: dict | None = None  # employer_signals.freshness: verdict, reasons, open days, usual time to close
 
 
 class JobPage(BaseModel):
@@ -558,7 +575,8 @@ def _match_brief(m: JobMatch | None) -> dict | None:
 
 
 def _job_out(job: Job, repeat_kind: str | None = None, application: Application | None = None) -> dict:
-    skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely")
+    skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely",
+            "cap_exempt", "momentum", "stale", "wage_level")
     data = {k: getattr(job, k) for k in JobOut.model_fields if k not in skip}
     if job.is_repost:  # jobs flagged before kinds were recorded: no original means resurfaced
         data["repost_kind"] = repeat_kind or ("repost" if job.repost_of_id else "resurfaced")
@@ -646,6 +664,50 @@ def _title_search(q: str, related: list[str]):
     return _title_matches(q.strip().lower()), typed, or_(*(_title_matches(t) for t in related)) if related else None, None
 
 
+_level_cache: dict[tuple, tuple[float, str | None]] = {}
+
+
+def _usual_level(session: Session, job: Job) -> str | None:
+    """The usual H-1B wage level (I-IV) of the employer's filings for this job's occupation, cached an hour."""
+    if not job.h1b_filings:
+        return None
+    key = (job.company_key, job.title)
+    hit = _level_cache.get(key)
+    if hit and time.monotonic() - hit[0] < 3600:
+        return hit[1]
+    hist = role_history(session, job.company_name or job.company.name, job.title)
+    match = (hist or {}).get("match") or {}
+    level = (match.get("wage_level") or {}).get("usual")
+    if len(_level_cache) > 50_000:
+        _level_cache.clear()
+    _level_cache[key] = (time.monotonic(), level)
+    return level
+
+
+def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
+    """Card badges for a page of jobs: likely cap-exempt, hiring momentum, stale, usual wage level. Never fails
+    the page: a signal that errors is left out."""
+    out: dict[int, dict] = {j.id: {} for j in jobs}
+    try:
+        surge = employer_signals.momentum(session, [j.company_key for j in jobs])
+        for j in jobs:
+            m = surge.get(j.company_key or "")
+            out[j.id]["momentum"] = m if m and m["week"] else None
+            out[j.id]["cap_exempt"] = employer_signals.cap_exempt(session, j.company_key or "")
+    except Exception:
+        log.warning("Employer signals failed for a page", exc_info=True)
+    for j in jobs:
+        try:
+            out[j.id]["wage_level"] = _usual_level(session, j)
+            # Stale needs the employer's history; only jobs open a while are worth the two index-only lookups.
+            start = j.listed_at or j.first_seen_at
+            if start and (datetime.now(timezone.utc) - start).days >= 30:
+                out[j.id]["stale"] = employer_signals.freshness(session, j)["verdict"] == "stale"
+        except Exception:
+            log.warning("Job signals failed for job %s", j.id, exc_info=True)
+    return out
+
+
 # ---------- jobs ----------
 
 @app.get("/api/jobs", response_model=JobPage)
@@ -669,6 +731,7 @@ def list_jobs(
     sponsor_likely: str | None = None,  # "likely": likely only; "possible": likely or possible (sponsor_likelihood)
     everify_only: bool = False,  # employers in USCIS's E-Verify list, or whose posting says they use it
     hide_consultancies: bool = False,  # opt-in: leave out consultancies and staffing firms (Job.employer_kind)
+    cap_exempt_only: bool = False,  # opt-in: only likely cap-exempt employers (no lottery; employer_signals)
     hide_flagged: bool = False,  # opt-in: leave out possible scams and MLM recruiting (Job.listing_flag)
     it_only: bool = True,  # FreshJobs is an IT job feed: leave out clearly non-IT jobs (Job.it_role "other")
     hide_no_sponsor: bool = True,
@@ -773,6 +836,11 @@ def list_jobs(
             stmt = stmt.where(or_(Job.employer_kind.is_(None), Job.employer_kind == ""))
         if hide_flagged:
             stmt = stmt.where(Job.listing_flag.is_(None))
+        if cap_exempt_only:
+            # "+jobs.id": walk the sort index and check each job against the employers' ids (index-only on
+            # ix_jobs_company_key), never look those jobs up by id (it reads each row past its description).
+            keys = sorted(employer_signals.cap_exempt_keys(session))
+            stmt = stmt.where(literal_column("+jobs.id").in_(select(Job.id).where(Job.company_key.in_(keys or [""]))))
         if sponsors_only:
             # "+jobs.h1b_filings" except when sorting by filings: as a plain range SQLite started from
             # ix_jobs_by_sponsor, read every sponsored open job and sorted them all by date (5 s warm,
@@ -934,7 +1002,9 @@ def list_jobs(
     # Saved scores only: jobs outside "For you" (searches, All jobs) may have none yet, and scoring them here meant
     # embedding up to 50 descriptions before the list could show (3-7 s). The Feed asks /api/matches for those.
     matches = stored_scores(session, [i for i in page_ids if i in loaded], user.id)
-    items = [{**_job_out(loaded[i], kinds.get(i), tracked_apps.get(i)), "match": _match_brief(matches.get(i))}
+    signals = _page_signals(session, list(loaded.values()))
+    items = [{**_job_out(loaded[i], kinds.get(i), tracked_apps.get(i)), "match": _match_brief(matches.get(i)),
+              **signals.get(i, {})}
              for i in page_ids if i in loaded]
     return {"total": min(total, COUNT_CAP), "total_capped": total > COUNT_CAP, "related_terms": related_terms, "items": items}
 
@@ -954,6 +1024,8 @@ def get_job(job_id: int, session: Session = Depends(get_session), user: User = D
     } if original else None
     data["sponsor"] = _sponsor_info(session, job.company_name or job.company.name)
     data["h1b_roles"] = role_history(session, job.company_name or job.company.name, job.title)
+    data.update(_page_signals(session, [job]).get(job.id, {}))
+    data["freshness"] = employer_signals.freshness(session, job)
     data["everify_info"] = everify_lookup(session, job.company_name or job.company.name)
     data["uscis"] = uscis_lookup(session, job.company_name or job.company.name)
     data["hiring_posts_url"] = hiring_posts_url(job.company_name or job.company.name, job.title)

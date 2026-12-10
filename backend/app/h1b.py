@@ -167,10 +167,12 @@ def role_history(session: Session, company_name: str, job_title: str, limit: int
             merged[r.soc_code] = {
                 "soc_code": r.soc_code, "soc_title": r.soc_title, "filings": r.filings, "median_wage": r.median_wage,
                 "low_wage": r.low_wage, "high_wage": r.high_wage, "top_titles": list(r.top_titles),
-                "top_cities": list(r.top_cities),
+                "top_cities": list(r.top_cities), "wage_levels": dict(r.wage_levels or {}),
             }
         else:
             m["filings"] += r.filings
+            for k, v in (r.wage_levels or {}).items():
+                m["wage_levels"][k] = m["wage_levels"].get(k, 0) + v
             m["top_titles"] += [t for t in r.top_titles if t not in m["top_titles"]]
     if not merged:
         return None
@@ -197,6 +199,8 @@ def role_history(session: Session, company_name: str, job_title: str, limit: int
                 match = next((merged[s] for s in socs if s in merged), None)
                 how = "occupation" if match else None
                 break
+    for m in roles:
+        m["wage_level"] = level_summary(m.pop("wage_levels", None))
     return {
         "total": sum(m["filings"] for m in roles),
         "match": {**match, "matched_by": how, "top_titles": match["top_titles"][:5]} if match else None,
@@ -327,6 +331,22 @@ def classify_file(session: Session, paths: list[Path]) -> int:
     return sum(1 for r in rows if r["kind"])
 
 
+# DOL prevailing-wage levels. From the FY2027 cap season the H-1B lottery is weighted by the offered wage's level:
+# level IV gets 4 entries, III 3, II 2, I 1 (DHS final rule, effective 2026-02-27).
+WAGE_LEVELS = ("I", "II", "III", "IV")
+
+
+def level_summary(levels: dict | None) -> dict | None:
+    """The usual wage level of an employer's filings for an occupation, its lottery entries, and the mix."""
+    levels = {k: int(v) for k, v in (levels or {}).items() if k in WAGE_LEVELS and v}
+    total = sum(levels.values())
+    if not total:
+        return None
+    usual = max(WAGE_LEVELS, key=lambda k: (levels.get(k, 0), WAGE_LEVELS.index(k)))
+    return {"usual": usual, "entries": WAGE_LEVELS.index(usual) + 1, "filings": total,
+            "mix": {k: round(levels.get(k, 0) / total, 3) for k in WAGE_LEVELS}}
+
+
 def aggregate(paths: Path | list[Path]) -> tuple[list[dict], list[dict]]:
     """Certified H-1B LCAs per employer (with their commonest titles and states), and per employer and occupation."""
     filings: Counter = Counter()
@@ -336,6 +356,7 @@ def aggregate(paths: Path | list[Path]) -> tuple[list[dict], list[dict]]:
     role_titles: dict[tuple, Counter] = defaultdict(Counter)  # (employer key, soc code) -> job titles
     role_cities: dict[tuple, Counter] = defaultdict(Counter)
     role_wages: dict[tuple, list[int]] = defaultdict(list)
+    role_levels: dict[tuple, Counter] = defaultdict(Counter)  # prevailing-wage level I-IV of each filing
     soc_names: dict[str, Counter] = defaultdict(Counter)
     naics: dict[tuple, Counter] = defaultdict(Counter)
     client_site: Counter = Counter()  # filings placing the worker at another company's site
@@ -381,6 +402,9 @@ def aggregate(paths: Path | list[Path]) -> tuple[list[dict], list[dict]]:
         wage = annual_wage(r.get("WAGE_RATE_OF_PAY_FROM"), r.get("WAGE_UNIT_OF_PAY"))
         if wage:
             role_wages[role].append(wage)
+        level = str(r.get("PW_WAGE_LEVEL") or "").strip().upper()
+        if level in WAGE_LEVELS:  # blank or "N/A" when the prevailing wage came from a survey
+            role_levels[role][level] += 1
     log.info("read %d rows, %d sponsoring employers, %d employer occupations", seen, len(filings), len(role_titles))
     roles = [
         {
@@ -393,6 +417,7 @@ def aggregate(paths: Path | list[Path]) -> tuple[list[dict], list[dict]]:
             "high_wage": _percentile(role_wages[(key, soc)], 0.75),
             "top_titles": [t for t, _ in role_titles[(key, soc)].most_common(12)],
             "top_cities": [c for c, _ in role_cities[(key, soc)].most_common(5)],
+            "wage_levels": dict(role_levels[(key, soc)]),
         }
         for key, soc in set(role_titles) | set(role_wages)
     ]
@@ -454,6 +479,21 @@ async def discover_top(session: Session, top: int) -> list:
     return found
 
 
+def fill_wage_levels(session: Session, paths: list[Path]) -> int:
+    """Fill h1b_roles.wage_levels on the existing rows from the LCA files, without re-importing (2026-12-10)."""
+    import json
+
+    from sqlalchemy import text
+
+    _, roles = aggregate(paths)
+    rows = [{"k": r["name_key"], "s": r["soc_code"], "w": json.dumps(r["wage_levels"])} for r in roles if r["wage_levels"]]
+    for i in range(0, len(rows), 5000):
+        session.execute(text("UPDATE h1b_roles SET wage_levels = :w WHERE name_key = :k AND soc_code = :s"),
+                        rows[i:i + 5000])
+        session.commit()
+    return len(rows)
+
+
 def main() -> None:
     from app.db import SessionLocal, init_db
 
@@ -463,6 +503,8 @@ def main() -> None:
     imp.add_argument("paths", type=Path, nargs="+")
     cls = sub.add_parser("classify", help="fill employer kind (consultancy/staffing) from the LCA files")
     cls.add_argument("paths", type=Path, nargs="*")
+    lev = sub.add_parser("levels", help="fill each employer occupation's wage levels (I-IV) from the LCA files")
+    lev.add_argument("paths", type=Path, nargs="+")
     disc = sub.add_parser("discover")
     disc.add_argument("--top", type=int, default=2000)
     args = parser.parse_args()
@@ -480,6 +522,8 @@ def main() -> None:
                 print(f"{n} employers are consultancies or staffing firms")
             else:
                 print(f"{reclassify(session)} employers changed kind")
+        elif args.cmd == "levels":
+            print(f"{fill_wage_levels(session, args.paths)} employer occupations have wage levels")
         else:
             found = asyncio.run(discover_top(session, args.top))
             print(f"Added {len(found)} job boards: " + ", ".join(f"{c.name} ({c.ats})" for c in found))

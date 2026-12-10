@@ -455,6 +455,17 @@ class EVerifyAccount(Base):
     workforce: Mapped[str] = mapped_column(String(40), default="")  # "10,000 and over"
 
 
+class EmployerActivity(Base):
+    """New IT jobs found per employer (company_key) and day, counted as they're saved (app/employer_signals.py):
+    the hiring-momentum badge compares this week with the 4 before."""
+
+    __tablename__ = "employer_activity"
+
+    company_key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True, index=True)
+    new_it: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class H1BRole(Base):
     """One employer's certified H-1B LCAs for one occupation (SOC code), from the same DOL file."""
 
@@ -470,3 +481,5 @@ class H1BRole(Base):
     high_wage: Mapped[int | None] = mapped_column(Integer)  # 75th percentile
     top_titles: Mapped[list] = mapped_column(JSON, default=list)  # the employer's own job titles, commonest first
     top_cities: Mapped[list] = mapped_column(JSON, default=list)  # "Seattle, WA"
+    # Filings per prevailing-wage level, {"I": 3, "II": 10, ...} (h1b.level_summary; the FY2027 lottery weighs them)
+    wage_levels: Mapped[dict | None] = mapped_column(JSON)

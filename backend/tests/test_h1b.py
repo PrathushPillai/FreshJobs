@@ -91,3 +91,29 @@ def test_role_history_matches_job_to_occupation(session, tmp_path):
     mech = next(r for r in hist["roles"] if r["soc_code"] == "17-2141")
     assert mech["median_wage"] is None  # its only wage was implausible
     h1b._index = None
+
+
+LEVELS_CSV = """CASE_STATUS,VISA_CLASS,EMPLOYER_NAME,JOB_TITLE,SOC_CODE,SOC_TITLE,WORKSITE_CITY,WORKSITE_STATE,WAGE_RATE_OF_PAY_FROM,WAGE_UNIT_OF_PAY,PW_WAGE_LEVEL
+Certified,H-1B,ACME INC,Data Engineer,15-1252.00,Software Developers,SEATTLE,WA,150000,Year,III
+Certified,H-1B,ACME INC,Data Engineer,15-1252.00,Software Developers,SEATTLE,WA,160000,Year,III
+Certified,H-1B,ACME INC,Data Engineer,15-1252.00,Software Developers,SEATTLE,WA,120000,Year,II
+Certified,H-1B,ACME INC,Data Engineer,15-1252.00,Software Developers,SEATTLE,WA,120000,Year,N/A
+"""
+
+
+def test_wage_levels_give_the_usual_level_and_its_lottery_entries(session, tmp_path):
+    """FY2027 lottery: a registration at level IV gets 4 entries ... level I gets 1 (2026-12-10)."""
+    path = tmp_path / "lca.csv"
+    path.write_text(LEVELS_CSV, encoding="utf-8")
+    h1b.import_file(session, path, "lca.csv")
+    level = role_history(session, "Acme", "Data Engineer")["match"]["wage_level"]
+    assert level["usual"] == "III" and level["entries"] == 3 and level["filings"] == 3  # "N/A" isn't a level
+    assert level["mix"] == {"I": 0.0, "II": 0.333, "III": 0.667, "IV": 0.0}
+    assert h1b.level_summary({}) is None and h1b.level_summary(None) is None
+    # The levels command fills them on rows imported before levels were counted.
+    session.execute(h1b.H1BRole.__table__.update().values(wage_levels=None))
+    session.commit()
+    assert h1b.fill_wage_levels(session, [path]) == 1
+    session.expire_all()
+    assert role_history(session, "Acme", "Data Engineer")["match"]["wage_level"]["usual"] == "III"
+    h1b._index = None

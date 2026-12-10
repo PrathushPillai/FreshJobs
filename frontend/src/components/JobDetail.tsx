@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
-import { api, formatDateTime, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
-import { Badge, CompanyAvatar, EmployerKindBadge, ExperienceBadge, ListingFlagBadge, MatchRing, RepeatBadge, SponsorBadge, SponsorLikelyBadge, TrackControl, VisaSignalBadges } from './ui'
+import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
+import { Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ExperienceBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 /** Apply a Hunter.io pattern like "{first}.{last}" to a name. */
 function guessEmail(pattern: string, domain: string, name: string): string | null {
@@ -222,8 +222,12 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           <SponsorLikelyBadge job={j} />
           <SponsorBadge filings={j.h1b_filings} />
           <VisaSignalBadges job={j} />
+          <CapExemptBadge on={j.cap_exempt} />
+          <WageLevelBadge level={j.wage_level} />
+          <MomentumBadge m={j.momentum} />
           <EmployerKindBadge kind={j.employer_kind} />
           <ListingFlagBadge flag={j.listing_flag} />
+          <StaleBadge on={j.freshness?.verdict === 'stale'} />
           {j.remote && <Badge tone="slate">Remote</Badge>}
           {j.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
           <RepeatBadge job={j} />
@@ -314,6 +318,31 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           <>
             <dt className="text-slate-500">H-1B for this role</dt>
             <dd><RoleHistory history={j.h1b_roles} /></dd>
+          </>
+        )}
+        {j.cap_exempt && (
+          <>
+            <dt className="text-slate-500">H-1B lottery</dt>
+            <dd>
+              <span className="font-medium text-emerald-700">Likely cap-exempt</span>: a university, college or nonprofit research institute can file an H-1B any time of year, with no lottery.
+              <span className="block text-xs text-slate-500">Decided from the employer's name and its Department of Labor industry code. Exemption depends on nonprofit status and university ties, so confirm with the employer.</span>
+            </dd>
+          </>
+        )}
+        {j.momentum && j.momentum.week > 0 && (
+          <>
+            <dt className="text-slate-500">Hiring now</dt>
+            <dd>
+              <span className="font-semibold">{j.momentum.week}</span> new IT {j.momentum.week === 1 ? 'job' : 'jobs'} found at this employer in the last 7 days
+              <span className="text-slate-500"> (usually about {j.momentum.usual} a week)</span>
+              {j.momentum.surge && <span className="font-medium text-blue-700"> · hiring more than usual</span>}
+            </dd>
+          </>
+        )}
+        {j.freshness && j.freshness.verdict !== 'closed' && (
+          <>
+            <dt className="text-slate-500">Still real?</dt>
+            <dd><FreshnessInfo f={j.freshness} /></dd>
           </>
         )}
         <dt className="text-slate-500">Source</dt>
@@ -408,6 +437,7 @@ function RoleHistory({ history }: { history: H1BHistory }) {
               </>
             )}
           </p>
+          {m.wage_level && <WageLevelLine w={m.wage_level} />}
           <p className="text-xs text-slate-500">
             {m.top_cities.length > 0 && <>Mostly in {m.top_cities.slice(0, 3).join(' · ')}. </>}
             {m.matched_by === 'title'
@@ -424,6 +454,38 @@ function RoleHistory({ history }: { history: H1BHistory }) {
         </p>
       )}
     </div>
+  )
+}
+
+/** The usual wage level of the employer's filings for this occupation, and what it means in the weighted lottery. */
+function WageLevelLine({ w }: { w: NonNullable<H1BHistory['roles'][number]['wage_level']> }) {
+  const total = Object.values(w.mix).reduce((a, b) => a + b, 0)
+  const mix = (['I', 'II', 'III', 'IV'] as const)
+    .filter((l) => w.mix[l])
+    .map((l) => `${l} ${Math.round((100 * w.mix[l]) / total)}%`)
+    .join(' · ')
+  return (
+    <p>
+      Usually filed at <span className="font-semibold">wage level {w.usual}</span>: {w.entries} of 4 lottery {w.entries === 1 ? 'entry' : 'entries'}
+      <span className="block text-xs text-slate-500">
+        Levels across {w.filings.toLocaleString()} filings: {mix}. Since FY2027 the H-1B lottery weights each registration by its offered wage level (I = 1 entry … IV = 4); your own offer's level decides yours.
+      </span>
+    </p>
+  )
+}
+
+/** Does the job still look real, from our history of this employer's jobs? */
+function FreshnessInfo({ f }: { f: Freshness }) {
+  const tone = f.verdict === 'stale' ? 'text-amber-800' : f.verdict === 'active' ? 'text-emerald-700' : 'text-slate-600'
+  const label = f.verdict === 'stale' ? 'Possibly stale' : f.verdict === 'active' ? 'Looks active' : 'Not enough history to tell'
+  return (
+    <span>
+      <span className={`font-medium ${tone}`}>{label}</span>
+      {f.open_days !== null && <> · open {f.open_days} {f.open_days === 1 ? 'day' : 'days'}</>}
+      {f.usual_close_days !== null && <span className="text-slate-500"> (this employer's jobs usually close in about {Math.round(f.usual_close_days)} days)</span>}
+      {f.times_listed >= 2 && <span className="block text-xs text-slate-500">The same title was listed {f.times_listed} times here in 6 months.</span>}
+      <span className="block text-xs text-slate-500">From our own record of when this employer's jobs open and close; shown, never hidden.</span>
+    </span>
   )
 }
 

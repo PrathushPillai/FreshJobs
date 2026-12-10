@@ -654,6 +654,14 @@ async def _fetch(client: httpx.AsyncClient, sem: asyncio.Semaphore, company: Com
 
 def _save(session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime, complete: bool) -> list[Job]:
     new_jobs = process_company(session, company, fetched, prefs, now, complete=complete, commit_every=200)
+    if new_jobs:
+        try:
+            from app.employer_signals import record_new_jobs
+
+            with session.begin_nested():  # a savepoint: a failed count rolls back alone
+                record_new_jobs(session, new_jobs, now.date())  # hiring momentum: new IT jobs per employer and day
+        except Exception:  # a count must never lose the save
+            log.warning("Counting new jobs for hiring momentum failed", exc_info=True)
     session.commit()  # per source, so the write lock is held only briefly
     return new_jobs
 

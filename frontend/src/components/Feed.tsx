@@ -5,7 +5,7 @@ import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { Badge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, RepeatBadge, SponsorBadge, SponsorLikelyBadge, Toggle, TrackControl, VisaSignalBadges } from './ui'
+import { Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -42,7 +42,7 @@ const SPONSOR_CHOICES = [
   { value: 'possible', label: 'Likely or may sponsor', hint: 'Also employers with a few H-1Bs, or E-Verify (STEM OPT)' },
 ] as const
 
-type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'hide_consultancies' | 'hide_flagged' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
+type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'cap_exempt_only' | 'hide_consultancies' | 'hide_flagged' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
   Pick<JobQuery, 'max_years' | 'since_hours' | 'posted_within_hours'> & { include_unstated: boolean; for_you: boolean }
 
 const DEFAULT_FILTERS: Filters = {
@@ -58,6 +58,7 @@ const DEFAULT_FILTERS: Filters = {
   sponsors_only: false,
   sponsor_likely: 'any',  // 'likely' / 'possible': the Visa pill's sponsorship choice
   everify_only: false,
+  cap_exempt_only: false,
   hide_consultancies: false,  // shown with a badge by default; More can hide them
   hide_flagged: false,  // possible scams and MLM recruiting: a red badge; More can hide them
   it_only: true,  // FreshJobs is an IT job feed: clearly non-IT jobs hidden; More → "Show non-IT jobs" shows them
@@ -257,8 +258,12 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
             <SponsorLikelyBadge job={job} />
             <SponsorBadge filings={job.h1b_filings} />
             <VisaSignalBadges job={job} />
+            <CapExemptBadge on={job.cap_exempt} />
+            <WageLevelBadge level={job.wage_level} />
+            <MomentumBadge m={job.momentum} />
             <EmployerKindBadge kind={job.employer_kind} />
             <ListingFlagBadge flag={job.listing_flag} />
+            <StaleBadge on={job.stale} />
             {isNew(job) && <Badge tone="green" dot>Found {timeAgo(job.first_seen_at)}</Badge>}
             <RepeatBadge job={job} />
             {job.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
@@ -715,8 +720,8 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
 
           <FilterPill {...staging}
             label={filters.sponsor_likely === 'likely' ? 'Likely sponsors' : filters.sponsor_likely === 'possible' ? 'Likely or may sponsor' : filters.sponsors_only ? 'H-1B sponsors' : 'Visa'}
-            active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.hide_no_sponsor}
-            onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, hide_no_sponsor: false })}
+            active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.cap_exempt_only || filters.hide_no_sponsor}
+            onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, cap_exempt_only: false, hide_no_sponsor: false })}
           >
             <div className="space-y-2">
               <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">Will they sponsor?</p>
@@ -734,6 +739,11 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 label="Only E-Verify employers (needed for STEM OPT)"
                 checked={f.everify_only}
                 onChange={(v) => stage({ everify_only: v })}
+              />
+              <Toggle
+                label="Only cap-exempt employers (universities, research: no lottery)"
+                checked={f.cap_exempt_only}
+                onChange={(v) => stage({ cap_exempt_only: v })}
               />
               <Toggle
                 label="Hide jobs that rule out sponsorship or OPT/CPT"

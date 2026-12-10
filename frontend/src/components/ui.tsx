@@ -129,6 +129,34 @@ export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | null }) {
   return null
 }
 
+/** A university, college or nonprofit research institute: it can file an H-1B any time of year, with no
+ * lottery. "Likely": the law looks at nonprofit status and university ties, which no public file records. */
+export function CapExemptBadge({ on }: { on?: boolean }) {
+  if (!on) return null
+  return <Badge tone="green" dot title="Likely cap-exempt: universities, colleges and nonprofit research institutes can file H-1Bs all year, outside the lottery. Decided from the employer's name and its US Department of Labor industry code; confirm with the employer.">No lottery (likely)</Badge>
+}
+
+/** The employer found clearly more IT jobs this week than in its usual week: it's hiring now. */
+export function MomentumBadge({ m }: { m?: Job['momentum'] }) {
+  if (!m?.surge) return null
+  return <Badge tone="blue" title={`${m.week} new IT jobs found at this employer in the last 7 days; usually about ${m.usual} a week.`}>↑ Hiring: {m.week} new IT jobs this week</Badge>
+}
+
+/** Our history says this job may no longer be filled: open far longer than the employer's jobs usually stay, or the
+ * same title listed again and again. Shown, never hidden. */
+export function StaleBadge({ on }: { on?: boolean }) {
+  if (!on) return null
+  return <Badge tone="amber" dot title="Possibly stale: this job has been open much longer than this employer's jobs usually stay open, or the same title keeps being re-listed. Open it to see why.">Possibly stale</Badge>
+}
+
+/** The usual H-1B wage level of the employer's filings for this kind of role. The FY2027 lottery gives a
+ * registration 1 entry at level I up to 4 at level IV. */
+export function WageLevelBadge({ level }: { level?: Job['wage_level'] }) {
+  if (!level) return null
+  const entries = { I: 1, II: 2, III: 3, IV: 4 }[level]
+  return <Badge tone="violet" title={`This employer usually files this kind of role at wage level ${level}: ${entries} lottery ${entries === 1 ? 'entry' : 'entries'} (of 4) in the wage-weighted H-1B lottery. From its past filings (US Department of Labor); your own offer's level decides your entries.`}>Level {level} · {entries}× lottery</Badge>
+}
+
 export function SponsorBadge({ filings }: { filings: number | null }) {
   if (!filings) return null
   const label = filings >= 1000 ? `${(filings / 1000).toFixed(filings >= 10_000 ? 0 : 1)}k` : String(filings)

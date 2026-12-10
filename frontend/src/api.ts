@@ -54,7 +54,42 @@ export interface Job {
   it_role?: 'tech' | 'edge' | 'other' | 'kept' | null
   /** How likely the employer is to sponsor (backend sponsorship.sponsor_likelihood). */
   sponsor_likely: SponsorLikely
+  /** Employer signals (backend app/employer_signals.py): a university or nonprofit research body that can file
+   * H-1Bs outside the lottery; this week's new IT jobs against the usual week; the job looks stale from our history;
+   * the usual H-1B wage level (I-IV) of the employer's filings for this kind of role. */
+  cap_exempt?: boolean
+  momentum?: Momentum | null
+  stale?: boolean
+  wage_level?: WageLevelName | null
   application: { id: number; status: AppStatus } | null
+}
+
+export type WageLevelName = 'I' | 'II' | 'III' | 'IV'
+
+/** New IT jobs found at the employer in the last 7 days, and its usual week (the 4 weeks before). */
+export interface Momentum {
+  week: number
+  usual: number
+  surge: boolean
+}
+
+/** The usual prevailing-wage level of an employer's H-1B filings for an occupation: the FY2027 lottery gives a
+ * registration 1 entry at level I up to 4 at level IV. */
+export interface WageLevel {
+  usual: WageLevelName
+  entries: number
+  filings: number
+  mix: Record<WageLevelName, number>
+}
+
+/** Does the job still look real (backend employer_signals.freshness)? From our own history of the employer. */
+export interface Freshness {
+  verdict: 'active' | 'stale' | 'unknown' | 'closed'
+  reasons: string[]
+  open_days: number | null
+  usual_close_days: number | null
+  closed_sample: number
+  times_listed: number
 }
 
 /** One occupation (SOC code) an employer filed H-1B LCAs for, with the offered yearly wages. */
@@ -67,6 +102,7 @@ export interface H1BRole {
   high_wage: number | null
   top_titles: string[]
   top_cities: string[]
+  wage_level?: WageLevel | null
 }
 
 export interface H1BHistory {
@@ -113,6 +149,7 @@ export interface JobDetail extends Job {
   } | null
   everify_info: { status: 'yes' | 'ended'; since: string | null; ended: string | null; name: string; workforce: string; accounts: number } | null
   events: { kind: string; at: string; detail: string }[]
+  freshness?: Freshness | null
   sponsor: { filings: number; employers: string[]; top_titles: string[]; source: string } | null
 }
 
@@ -379,6 +416,8 @@ export interface JobQuery {
   /** Leave out consultancies and staffing firms (off by default: they get a badge instead). */
   hide_consultancies?: boolean
   hide_flagged?: boolean
+  /** Only likely cap-exempt employers (universities, nonprofit research): H-1B all year, no lottery. */
+  cap_exempt_only?: boolean
   /** FreshJobs is an IT job feed: leave out clearly non-IT jobs (on by default; More can show them). */
   it_only?: boolean
   /** Instead of a page: how many matches were posted in the last 1, 6 and 24 hours (JobPage.fresh). */
