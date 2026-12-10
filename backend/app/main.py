@@ -184,6 +184,9 @@ async def lifespan(app: FastAPI):
     scheduler = BackgroundScheduler()
     workers = settings.scheduler_enabled and settings.poll_workers
     if settings.scheduler_enabled:
+        from app.db import keep_indexes_warm
+
+        threading.Thread(target=keep_indexes_warm, daemon=True).start()  # first searches fast, not cold disk reads
         threading.Thread(target=_place_counts, daemon=True).start()  # location picker counts, off the startup path
         with SessionLocal() as s:
             p = get_prefs(s)
@@ -1285,6 +1288,14 @@ def list_companies(q: str = "", limit: int = Query(200, ge=1, le=50_000), sessio
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Company.name.ilike(like), Company.slug.ilike(like), Company.ats == q.strip().lower()))
+    else:
+        # Load only the sources that can make the page: every source with at least the limit-th biggest count
+        # (ties included, so the name order among them stays right). Loading all ~50k sources to show 50 took
+        # 1.7-2.8 s (2026-12-10). With fewer busy sources than the limit, everything is loaded as before.
+        ranked = sorted(counts.values(), reverse=True)
+        if len(ranked) >= limit and ranked[limit - 1] > 0:
+            floor = ranked[limit - 1]
+            stmt = stmt.where(Company.id.in_([cid for cid, n in counts.items() if n >= floor]))
     rows = sorted(session.scalars(stmt), key=lambda c: (-counts.get(c.id, 0), c.name.lower()))
     return [_company_out(c, counts.get(c.id, 0)) for c in rows[:limit]]
 

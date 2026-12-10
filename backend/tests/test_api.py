@@ -395,7 +395,7 @@ def test_companies_list_busiest_first_and_searchable(client, session):
 
     assert [c["name"] for c in client.get("/api/companies", params={"q": "zqglob"}).json()] == ["Zqglobex"]
     assert "Zqglobex" in [c["name"] for c in client.get("/api/companies", params={"q": "lever", "limit": 50_000}).json()]
-    assert len(client.get("/api/companies", params={"limit": 1}).json()) == 1
+    assert [c["name"] for c in client.get("/api/companies", params={"limit": 1}).json()] == ["Acme"]  # busiest only
 
 
 def test_a_job_found_closed_leaves_cached_feed_pages_at_once(client, monkeypatch):
