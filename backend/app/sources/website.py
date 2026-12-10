@@ -144,12 +144,41 @@ def job_links(page: str, page_url: str) -> dict[str, str]:
     return links
 
 
+# Pages that build their JobPosting data in the browser from script variables (Parsons' Webflow site, 2026-12-10:
+# `var jobTitle = "..."; var postedDate = "Nov 19, 2026"; var addressLocality = "Aberdeen"; ...`), so the HTML has no
+# JSON-LD and its <h1> is a menu heading ("Where we work").
+_SCRIPT_VAR = re.compile(r"""\bvar\s+(jobTitle|jobDescriptionHtml|postedDate|addressLocality|addressRegion|addressCountry)\s*=\s*("(?:[^"\\]|\\.)*")\s*;""")
+
+
+def _script_job(page: str, url: str) -> NormalizedJob | None:
+    import json
+
+    found = {}
+    for name, literal in _SCRIPT_VAR.findall(page):
+        try:
+            found.setdefault(name, json.loads(literal))
+        except ValueError:
+            continue
+    title = _text(found.get("jobTitle") or "")
+    if not title or len(title) > 300:
+        return None
+    place = ", ".join(p.strip() for p in (found.get(k) or "" for k in ("addressLocality", "addressRegion", "addressCountry")) if p.strip())
+    description = html_to_text(htmllib.unescape(found.get("jobDescriptionHtml") or ""))
+    return NormalizedJob(
+        external_id=url, title=title, url=url, locations=[place] if place else [],
+        remote="remote" in (title + " " + place).lower(), description=description[:20_000],
+        posted_at=_posted(found.get("postedDate") or ""),
+    )
+
+
 def _page_job(page: str, url: str, link_text: str) -> NormalizedJob | None:
     ld = json_ld_jobs(page)
     if ld:
         job = _from_ld(ld[0], url)
         if job:
             job.external_id = url
+        return job
+    if job := _script_job(page, url):
         return job
     h1 = _H1.search(page)
     # The page's <h1>, or the link text, whichever names a role; navigation or team pages name none.
@@ -260,6 +289,8 @@ class WebsiteAdapter(Adapter):
                     return None  # tried again next poll
             if r.status_code in (403, 429):
                 refused.append(r.status_code)
+            if r.status_code in (404, 410):  # taken down but still in the sitemap (Parsons): not asked again
+                _not_jobs.add(link)
             if r.status_code != 200:
                 return None
             job = _page_job(r.text, link, "")

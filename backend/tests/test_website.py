@@ -128,3 +128,35 @@ async def test_website_sitemap_stops_reading_pages_once_refused():
     finally:
         website.DETAIL_CONCURRENCY = old
     assert pages.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_website_sitemap_reads_a_job_built_from_script_variables():
+    """Parsons' Webflow site: no JSON-LD in the HTML (a script builds it), and the <h1> is a menu heading."""
+    from app.sources import website
+
+    website._not_jobs.clear()
+    page = r"""<html><head><script>(function(){
+  var jobTitle = "Cyber Security Analyst \"Secret Required\"";
+  var jobDescriptionHtml = "<p>&lt;p&gt;Responsibilities: monitor SIEM alerts with Splunk.&lt;/p&gt;&lt;p&gt;Secret Clearance is required&lt;/p&gt;</p>";
+  var requisitionId = "R184117";
+  var postedDate = "Nov 19, 2026";
+  var addressLocality = "Aberdeen";
+  var addressRegion = "Maryland";
+  var addressCountry = "United States of America";
+})();</script></head><body><h1>Where we work</h1></body></html>"""
+    respx.get("https://jobs.parsons.com/sitemap.xml").mock(return_value=httpx.Response(
+        200, text="<urlset><url><loc>https://jobs.parsons.com/jobs/cyber-security-analyst-r-184117</loc></url>"
+             "<url><loc>https://jobs.parsons.com/jobs/ai-developer-r-189033</loc></url></urlset>"))
+    gone = respx.get("https://jobs.parsons.com/jobs/ai-developer-r-189033").mock(return_value=httpx.Response(404))
+    respx.get("https://jobs.parsons.com/jobs/cyber-security-analyst-r-184117").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        [job] = await ADAPTERS["website"].fetch(client, "https://jobs.parsons.com/sitemap.xml")
+        # A page taken down but still in the sitemap answers 404 and isn't asked for again.
+        await ADAPTERS["website"].fetch(client, "https://jobs.parsons.com/sitemap.xml", known_ids={job.external_id})
+    assert gone.call_count == 1
+    assert job.title == 'Cyber Security Analyst "Secret Required"'
+    assert job.locations == ["Aberdeen, Maryland, United States of America"]
+    assert "Splunk" in job.description and "<p>" not in job.description and "&lt;" not in job.description
+    assert (job.posted_at.year, job.posted_at.month, job.posted_at.day) == (2026, 11, 19)
