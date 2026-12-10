@@ -373,7 +373,10 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                 session.merge(ProbeCache(company_key=f"site:{company_key(name)}",
                                          probed_at=datetime.now(timezone.utc),
                                          found=f"{found[0]}/{found[1]}"[:200] if found else None))
-                if found and auto_addable(found[0]) and board_key(*found) not in tracked:
+                # Workday answers a Cloudflare challenge: a check would save "no" for 30 days, so a Workday find
+                # is only recorded.
+                if (found and found[0] != "workday" and auto_addable(found[0])
+                        and board_key(*found) not in tracked):
                     tracked.add(board_key(*found))
                     session.add(Company(name=name, ats=found[0], slug=found[1]))
                     added.append(f"{name} ({found[0]})")
@@ -398,11 +401,16 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
     return summary
 
 
-def startup_domain_names(session, limit: int, marker: str = "site2", source: str = "h1b") -> list[str]:
+def startup_domain_names(session, limit: int, marker: str = "site2", source: str = "h1b",
+                         sizes: tuple[str, ...] | None = None) -> list[str]:
     """Employers the .com search looked for and found nothing, not tracked, not yet tried in this pass
     (probe_cache <marker>:<key>), not services firms. source="h1b": those filing H-1Bs for computer and data
     jobs (not consultancies), most filings first; source="everify": open E-Verify accounts of 100+ people, biggest
-    workforce first (the user asked for them too, 2026-12-02)."""
+    workforce first (the user asked for them too, 2026-12-02).
+
+    marker="site" is the first look itself (the hourly discovery's marker): employers never looked for, so a pass
+    over a whole E-Verify size class (`sizes`) can run ahead of the hourly 150 (2026-12-10: 38,970 of the 100-499
+    class were still waiting)."""
     tracked = {company_key(n) for n in session.scalars(select(Company.name))}
     looked, tried = set(), set()
     for (key,) in session.execute(select(ProbeCache.company_key).where(ProbeCache.company_key.like("site%:%"))):
@@ -411,11 +419,14 @@ def startup_domain_names(session, limit: int, marker: str = "site2", source: str
             looked.add(rest)
         elif prefix == marker:
             tried.add(rest)
+    first_look = marker == "site"
+    if first_look:
+        tried = looked  # the first look's own marker: never looked for means not tried
     out: dict[str, str] = {}
 
     def rows():
         if source == "everify":
-            for size in EVERIFY_SIZES:
+            for size in sizes or EVERIFY_SIZES:
                 for r in session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
                                          {"w": size}):
                     yield (clean_name(r[0]),)
@@ -427,7 +438,7 @@ def startup_domain_names(session, limit: int, marker: str = "site2", source: str
 
     for (name,) in rows():
         key = company_key(name or "")
-        if (key and key in looked and key not in tried and key not in tracked and key not in out
+        if (key and (first_look or key in looked) and key not in tried and key not in tracked and key not in out
                 and not SERVICES_NAME.search(name or "")):
             out[key] = name
             if len(out) >= limit:
@@ -437,7 +448,7 @@ def startup_domain_names(session, limit: int, marker: str = "site2", source: str
 
 async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str = "site2", com: bool = False,
                                startup: bool = True, only_ats: tuple[str, ...] | None = None,
-                               source: str = "h1b") -> dict:
+                               source: str = "h1b", sizes: tuple[str, ...] | None = None) -> dict:
     """One-time pass (2026-12-02) over the employers the .com search missed: their startup domains only. A board
     found is added only if it lists a US IT job (board_lists.vet), or if vet can't read its platform.
 
@@ -446,7 +457,7 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
     from app.pipeline.board_lists import SUPPORTED, vet
 
     with SessionLocal() as session:
-        todo = startup_domain_names(session, limit, marker=marker, source=source)
+        todo = startup_domain_names(session, limit, marker=marker, source=source, sizes=sizes)
         tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}
     sem = asyncio.Semaphore(concurrency)
     headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
@@ -465,7 +476,10 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                 keep = False
                 if found and only_ats and found[0] not in only_ats:
                     found = None
-                if found and auto_addable(found[0]) and board_key(*found) not in tracked:
+                # Workday answers a Cloudflare challenge: a check would save "no" for 30 days, so a Workday find
+                # is only recorded.
+                if (found and found[0] != "workday" and auto_addable(found[0])
+                        and board_key(*found) not in tracked):
                     result = await vet(client, *found) if found[0] in SUPPORTED else (1, 1, 1)
                     keep = bool(result and len(result) > 2 and result[2])
                     skipped += not keep
@@ -601,6 +615,10 @@ def main() -> None:
                         help="with --opaque-boards: E-Verify employers (100+ people) instead of H-1B tech filers")
     parser.add_argument("--opaque-boards", type=int, default=None, metavar="N",
                         help="look again for N H-1B tech filers' ADP/Paylocity boards (thrown away before 2026-12-02)")
+    parser.add_argument("--everify-first-look", type=int, default=None, metavar="N",
+                        help="first look (the hourly discovery's) for N E-Verify employers never looked for")
+    parser.add_argument("--size", action="append", default=None,
+                        help="with --everify-first-look: E-Verify size class(es), e.g. '100 to 499'")
     parser.add_argument("--concurrency", type=int, default=8,
                         help="with --opaque-boards/--startup-domains: employers looked for at once")
     args = parser.parse_args()
@@ -617,6 +635,11 @@ def main() -> None:
         print(json.dumps(asyncio.run(startup_domains_pass(
             args.opaque_boards, marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS,
             source="everify" if args.from_everify else "h1b", concurrency=args.concurrency)), indent=1))
+        return
+    if args.everify_first_look:
+        print(json.dumps(asyncio.run(startup_domains_pass(
+            args.everify_first_look, marker="site", com=True, startup=False, source="everify",
+            sizes=tuple(args.size) if args.size else None, concurrency=args.concurrency)), indent=1))
         return
     if args.startup_domains:
         print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains, concurrency=args.concurrency)), indent=1))

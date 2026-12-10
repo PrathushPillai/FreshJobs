@@ -156,3 +156,18 @@ async def test_pass_skips_a_board_another_pass_just_added(session, monkeypatch):
     session.expire_all()
     assert out["added"] == 0
     assert session.get(ProbeCache, f"site3:{ad.company_key('Twice Co')}") is not None
+
+
+def test_everify_first_look_takes_only_never_looked_employers_of_the_size_asked(session):
+    from datetime import datetime, timezone
+
+    from app.models import EVerifyAccount, ProbeCache
+
+    now = datetime.now(timezone.utc)
+    accounts = [("Looked Small Co", "looked small", "100 to 499", True), ("New Small Co", "new small", "100 to 499", True),
+                ("New Big Co", "new big", "10,000 and over", True), ("Acme Staffing", "acme staffing", "100 to 499", True)]
+    for name, key, size, open_ in accounts:
+        session.add(EVerifyAccount(first_token=key.split()[0], name_key=key, name=name, open=open_, workforce=size))
+    session.add(ProbeCache(company_key=f"site:{ad.company_key('Looked Small Co')}", probed_at=now))
+    session.commit()
+    assert ad.startup_domain_names(session, 10, marker="site", source="everify", sizes=("100 to 499",)) == ["New Small Co"]
