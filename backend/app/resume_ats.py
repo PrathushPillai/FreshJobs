@@ -449,6 +449,96 @@ def tailor_skills(skills: list[dict], title: str, description: str) -> list[dict
     return [g for _, _, g in sorted((-sum(item_rank(i) < never for i in g["items"]), n, g) for n, g in enumerate(groups))]
 
 
+# --- fixing repeated terms ------------------------------------------------------------------------------------
+
+FIX_TARGET = 5  # mentions a repeated skill is brought down to: the skills line plus its strongest few bullets
+FIX_SCHEMA = _obj({"edits": {"type": "array", "items": _obj({"id": _STR, "text": _STR})}})
+FIX_PROMPT = """These resume lines repeat a skill too often, which recruiters read as keyword stuffing. For each term, take out mentions until it appears at most the number of times given in "keep_at_most" across the whole resume (its skills list already counts as one).
+
+Rules (an edit that breaks one is thrown away):
+1. Only remove words. Never add a word, never reword anything else, never change a number. Remove just the term, or a short phrase that only repeats it ("on Snowflake", "in Snowflake"), and keep the sentence grammatical.
+2. Keep the term once in the summary if it is there (remove its other mentions in the summary), and in the one bullet per job that shows the most substantial work with it; take it out of the others first.
+3. Never remove another skill or tool.
+4. Change as few lines as possible. Answer only the lines you changed, with their ids."""
+
+
+def _editable_lines(r: dict) -> dict[str, str]:
+    """The lines a fix may change, by id: the summary and every bullet."""
+    out = {"summary": r.get("summary") or ""}
+    for section in ("experience", "projects"):
+        for i, item in enumerate(r.get(section) or []):
+            for k, b in enumerate(item.get("bullets") or []):
+                out[f"{section}:{i}:{k}"] = b
+    return out
+
+
+def _label(r: dict, key: str) -> str:
+    if key == "summary":
+        return "Summary"
+    section, i, _ = key.split(":")
+    item = r[section][int(i)]
+    return f"{item.get('title')}, {item.get('company')}" if section == "experience" else item.get("name") or "Project"
+
+
+def removal_problems(new: str, old: str, terms: set[str]) -> list[str]:
+    """Why an edit isn't a pure removal of repeated terms: a word added, a number changed, another skill dropped,
+    or no repeated term taken out."""
+    why = []
+    if not new.strip():
+        why.append("empty")
+    words = lambda t: set(re.findall(r"[a-z0-9+#]+", (t or "").lower()))  # noqa: E731
+    added = words(new) - words(old)  # a removal adds no word at all, not even a joining one
+    if added:
+        why.append("added words: " + ", ".join(sorted(added)[:5]))
+    if numbers(new) != numbers(old):
+        why.append("a number changed")
+    lost = {s for s in set(extract_skills(old)) - set(extract_skills(new)) if s not in terms}
+    if lost:
+        why.append("removed " + ", ".join(sorted(lost)))
+    if not any(mentions(t, new) < mentions(t, old) for t in terms):
+        why.append("no repeated term taken out")
+    return why
+
+
+def fix_repeats(r: dict, text: str, http=None) -> tuple[list[dict], list[dict], dict[str, int], int]:
+    """Proposed edits that take repeated skills out of the lines where they are least needed, each checked to be
+    a pure removal. Returns (edits [{key, label, before, after}], rejected, counts after the edits, tokens)."""
+    counts = repeated_terms(text, r)
+    if not counts:
+        return [], [], {}, 0
+    lines = {k: v for k, v in _editable_lines(r).items() if any(mentions(t, v) for t in counts)}
+    ask = {"terms": [{"term": t, "mentions": n, "keep_at_most": FIX_TARGET} for t, n in counts.items()],
+           "lines": [{"id": k, "where": _label(r, k), "text": v} for k, v in lines.items()]}
+    out, tokens = _groq([{"role": "system", "content": FIX_PROMPT},
+                         {"role": "user", "content": json.dumps(ask, ensure_ascii=False)}],
+                        FIX_SCHEMA, "remove_repeats", max_tokens=3000, http=http)
+    terms = set(counts)
+    edits, rejected = [], []
+    for e in (out or {}).get("edits") or []:
+        key, new = e.get("id"), _squeeze(e.get("text") or "")
+        if key in lines and not lines[key].rstrip().endswith(".") and new.endswith("."):
+            new = new[:-1]  # keep the line's own style: no full stop it didn't have
+        if key not in lines or new == lines[key].strip():
+            continue
+        why = removal_problems(new, lines[key], terms)
+        if why:
+            rejected.append({"where": _label(r, key), "text": new, "why": why})
+        else:
+            edits.append({"key": key, "label": _label(r, key), "before": lines[key], "after": new})
+    after = text
+    for e in edits:
+        after = after.replace(e["before"], e["after"], 1)
+    return edits, rejected, {t: mentions(t, after) for t in counts}, tokens
+
+
+def _squeeze(t: str) -> str:
+    """Tidies what a removal leaves behind: doubled spaces, a space before punctuation, a dangling "and"."""
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    t = re.sub(r"\s+([,.;:)])", r"\1", t)
+    t = re.sub(r"(?<![A-Za-z])(and|or|with|on|in|using),?\s*([.,;]|$)", r"\2", t)
+    return t.strip(" ,;")
+
+
 # --- the ATS readiness check ----------------------------------------------------------------------------------
 # What a parser needs (research 2026-12-10, parser vendors' own docs: Textkernel/Sovren, RChilli; Workday,
 # Greenhouse, Taleo, Ashby docs): a real text layer, a linear reading order, no tables/text boxes/headers or
@@ -554,14 +644,25 @@ def text_checks(text: str, r: dict | None) -> list[dict]:
         skills = [i for g in r.get("skills") or [] for i in g.get("items") or []]
         if not skills:
             out.append({"id": "no_skills", "level": "warn", "text": "No skills section; recruiters search skills in almost every search."})
-        counts: dict[str, int] = {}
-        for s in extract_skills(resume_text_of(r)):
-            counts[s] = len(re.findall(re.escape(s), text or "", re.I))
-        stuffed = [s for s, n in counts.items() if n >= 8]
+        stuffed = list(repeated_terms(text, r))
         if stuffed:
             out.append({"id": "stuffing", "level": "warn",
                         "text": f"{', '.join(stuffed)} repeated 8+ times; repeating a term adds nothing to AI matching and looks like stuffing."})
     return out
+
+
+STUFFED_AT = 8  # mentions of one skill that read as keyword stuffing
+
+
+def mentions(term: str, text: str) -> int:
+    """How often a skill is named, as a whole word ("SQL" not inside "PostgreSQL")."""
+    return len(re.findall(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", text or "", re.I))
+
+
+def repeated_terms(text: str, r: dict, at: int = STUFFED_AT) -> dict[str, int]:
+    """The resume's skills named at least `at` times in its text, most first."""
+    counts = {s: mentions(s, text) for s in extract_skills(resume_text_of(r))}
+    return dict(sorted(((s, n) for s, n in counts.items() if n >= at), key=lambda x: -x[1]))
 
 
 _WEIGHTS = {"fail": 25, "warn": 8}

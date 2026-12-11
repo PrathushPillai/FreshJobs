@@ -3,6 +3,8 @@
 GET  /api/resume/ats            the readiness check of the user's own resume (reads it into sections once, by AI)
 PUT  /api/resume/structured     the user's edits to the sections; answers with the edited version's own check
 DELETE /api/resume/structured   drop the edits: the sections are read from the uploaded resume again
+POST /api/resume/fix            "Fix it for me": AI takes repeated skills out of the lines that need them least,
+                                every edit checked to remove words only; nothing is saved until the user applies it
 POST /api/resume/docx           an ATS-friendly .docx of the sections given (their resume, or a tailored version),
                                 read back before it is sent; X-Roundtrip-Lost says what a parser would lose
 GET  /api/jobs/{id}/resume-fit  the posting's skills against the resume, and the knockout questions it implies
@@ -34,6 +36,7 @@ from app.resume_docx import build_docx
 log = logging.getLogger(__name__)
 router = APIRouter()
 
+FIXES_PER_DAY = 10  # "Fix it for me" runs per user a day (small requests; the admin: no limit)
 TAILORINGS_PER_DAY = 5  # per user (the admin: no limit); the free AI plan has about 45 a day for everyone
 DEGREE_RANK = {"": 0, "bachelors": 1, "masters": 2, "phd": 3}
 
@@ -159,6 +162,34 @@ def _clean_resume(r: dict) -> dict:
         "skills": [{"group": s(g.get("group")), "items": strs(g.get("items"))} for g in (r.get("skills") or [])[:20] if isinstance(g, dict)],
         "certifications": strs(r.get("certifications")),
     }
+
+
+@router.post("/api/resume/fix")
+def fix_resume(request: Request, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    """Proposed removals of repeated skills, checked to add nothing; the user picks which to keep and saves them
+    through PUT /api/resume/structured."""
+    _no_admin_peek(request)
+    profile = _profile(session, user)
+    r, _problems = structured(session, profile)
+    if not r:
+        raise HTTPException(502, "The resume couldn't be read into sections. Try again shortly.")
+    if not user.is_admin:
+        since = datetime.now(timezone.utc) - timedelta(days=1)
+        used = session.scalar(select(func.count()).select_from(Activity).where(
+            Activity.user_id == user.id, Activity.kind == "resume_fixed", Activity.at >= since)) or 0
+        if used >= FIXES_PER_DAY:
+            raise HTTPException(429, f"You've used today's {FIXES_PER_DAY} fixes. Edit the lines by hand, or try tomorrow.")
+    text = matching.resume_text("resume.docx", build_docx(r))
+    before = resume_ats.repeated_terms(text, r)
+    if not before:
+        return {"edits": [], "rejected": [], "before": {}, "after": {}}
+    _ai_ready()
+    try:
+        edits, rejected, after, tokens = resume_ats.fix_repeats(r, text)
+    except httpx.HTTPStatusError as e:
+        raise _busy(e)
+    record("resume_fixed", user.id, f"{len(edits)} edits, {len(rejected)} rejected, {tokens} tokens")
+    return {"edits": edits, "rejected": rejected, "before": before, "after": after}
 
 
 class DocxIn(BaseModel):

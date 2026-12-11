@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { ResumeEditor } from './ResumeEditor'
-import { api, downloadResumeDocx, type AtsCheckItem, type JobFit, type ResumeSections, type Tailoring } from '../api'
+import { api, downloadResumeDocx, type AtsCheck, type ResumeFix, type AtsCheckItem, type JobFit, type ResumeSections, type Tailoring } from '../api'
 
 /** What the readiness check looks at, and which check ids fail each part. */
 const PARTS: { label: string; ids: string[] }[] = [
@@ -107,6 +107,7 @@ export function AtsCheckCard() {
           {d.version && d.version.checks.length > 0 && (
             <ul className="mt-2 space-y-1">{d.version.checks.map((c) => <CheckLine key={c.id + c.text} c={c} />)}</ul>
           )}
+          {!editing && d.version?.checks.some((c) => c.id === 'stuffing') && <FixRepeats sections={d.structured} />}
           {d.version && d.version.checks.length === 0 && score < 100 && (
             <p className="mt-1 text-sm text-emerald-700">Every check passes for this version. Apply with it (or save it as PDF) instead of your original file.</p>
           )}
@@ -129,6 +130,93 @@ export function AtsCheckCard() {
         </div>
       )}
     </Section>
+  )
+}
+
+/** "Fix it for me": AI proposes removals of a repeated skill; each is checked to remove words only, and the
+ * user keeps the ones they want. Nothing changes until "Apply". */
+function FixRepeats({ sections }: { sections: ResumeSections }) {
+  const qc = useQueryClient()
+  const [off, setOff] = useState<Set<string>>(new Set())
+  const fix = useMutation({ mutationFn: api.fixResume, onSuccess: () => setOff(new Set()) })
+  const apply = useMutation({
+    mutationFn: (f: ResumeFix) => {
+      const r: ResumeSections = JSON.parse(JSON.stringify(sections))
+      for (const e of f.edits) {
+        if (off.has(e.key)) continue
+        if (e.key === 'summary') r.summary = e.after
+        else {
+          const [section, i, k] = e.key.split(':')
+          r[section as 'experience' | 'projects'][Number(i)].bullets[Number(k)] = e.after
+        }
+      }
+      return api.saveSections(r)
+    },
+    onSuccess: (res) => {
+      qc.setQueryData<AtsCheck>(['resumeAts'], (old) => old && { ...old, structured: res.structured, version: res.version, our_file_lost: res.version?.lost ?? [] })
+      qc.invalidateQueries({ queryKey: ['resumeFit'] })
+      fix.reset()
+    },
+  })
+  const toggle = (k: string) => setOff((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n })
+  const f = fix.data
+  if (!f) {
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button onClick={() => fix.mutate()} disabled={fix.isPending} className="rounded-full bg-amber-500 px-4 py-1.5 text-sm font-bold text-white shadow-sm hover:bg-amber-600 disabled:opacity-60">
+          {fix.isPending ? (
+            <span className="inline-flex items-center gap-2"><span className="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" /> Finding the lines to trim…</span>
+          ) : '✨ Fix it for me'}
+        </button>
+        <span className="text-xs text-slate-500">AI suggests where to take the repeated term out. It only removes words, and you choose what to keep.</span>
+        {fix.isError && <p className="w-full text-sm text-rose-700">{(fix.error as Error).message}</p>}
+      </div>
+    )
+  }
+  const terms = Object.keys(f.before)
+  const kept = f.edits.filter((e) => !off.has(e.key)).length
+  return (
+    <div className="mt-3 space-y-2 rounded-xl bg-white p-3 ring-1 ring-amber-200">
+      {f.edits.length === 0 ? (
+        <p className="text-sm text-slate-600">The AI found no safe line to trim. Use “Edit lines” to remove a few mentions yourself.</p>
+      ) : (
+        <>
+          <p className="text-sm text-slate-700">
+            {terms.map((t) => <span key={t}><span className="font-semibold">{t}</span>: {f.before[t]} → {f.after[t]} mentions with every edit. </span>)}
+            Untick any line you want to keep as it is.
+          </p>
+          <ul className="space-y-2">
+            {f.edits.map((e) => (
+              <li key={e.key} className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
+                <label className="flex cursor-pointer gap-2">
+                  <input type="checkbox" checked={!off.has(e.key)} onChange={() => toggle(e.key)} className="mt-1 accent-brand-600" />
+                  <span className="min-w-0 text-sm">
+                    <span className="block text-xs font-semibold text-slate-500">{e.label}</span>
+                    <span className="block text-slate-400 line-through decoration-slate-300">{e.before}</span>
+                    <span className="block text-slate-900">{e.after}</span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {f.rejected.length > 0 && (
+        <details className="text-xs text-slate-500">
+          <summary className="cursor-pointer">{f.rejected.length} AI {f.rejected.length === 1 ? 'suggestion was' : 'suggestions were'} thrown out: {f.rejected.length === 1 ? 'it' : 'they'} changed more than the repeated term</summary>
+          <ul className="mt-1 space-y-1">{f.rejected.map((r) => <li key={r.where + r.text}>{r.where}: "{r.text}" ({r.why.join(', ')})</li>)}</ul>
+        </details>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {f.edits.length > 0 && (
+          <button onClick={() => apply.mutate(f)} disabled={!kept || apply.isPending} className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-1.5 text-sm font-bold text-white shadow-md shadow-brand-600/25 hover:brightness-110 disabled:opacity-50">
+            {apply.isPending ? 'Saving and checking…' : `Apply ${kept} ${kept === 1 ? 'edit' : 'edits'} and check again`}
+          </button>
+        )}
+        <button onClick={() => fix.reset()} className="text-sm font-medium text-slate-500 hover:text-slate-800">Cancel</button>
+      </div>
+      {apply.isError && <p className="text-sm text-rose-700">{(apply.error as Error).message}</p>}
+    </div>
   )
 }
 

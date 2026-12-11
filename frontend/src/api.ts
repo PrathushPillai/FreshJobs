@@ -471,6 +471,13 @@ export interface AtsCheck {
   version: VersionCheck | null
 }
 
+export interface ResumeFix {
+  edits: { key: string; label: string; before: string; after: string }[]
+  rejected: { where: string; text: string; why: string[] }[]
+  before: Record<string, number>
+  after: Record<string, number>
+}
+
 export interface VersionCheck {
   score: number
   checks: AtsCheckItem[]
@@ -596,6 +603,7 @@ export const api = {
   resumeAts: () => request<AtsCheck>('/api/resume/ats'),
   saveSections: (resume: ResumeSections) => request<{ structured: ResumeSections; version: VersionCheck | null }>('/api/resume/structured', { method: 'PUT', body: JSON.stringify({ resume }) }),
   resetSections: () => request<{ ok: boolean }>('/api/resume/structured', { method: 'DELETE' }),
+  fixResume: () => request<ResumeFix>('/api/resume/fix', { method: 'POST' }),
   resumeFit: (jobId: number) => request<ResumeFit>(`/api/jobs/${jobId}/resume-fit`),
   tailor: (jobId: number) => request<Tailoring>(`/api/jobs/${jobId}/tailor`, { method: 'POST' }),
   savePrefs: (prefs: Prefs) => request<Prefs>('/api/prefs', { method: 'PUT', body: JSON.stringify(prefs) }),

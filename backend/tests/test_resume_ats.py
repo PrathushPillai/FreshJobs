@@ -298,3 +298,47 @@ def test_editing_the_sections_rescores_our_file_and_reset_reads_the_resume_again
     assert again["structured"]["experience"][0]["bullets"][0] == "Loaded data into Snowflake" and calls == ["structure"]
     assert client.delete("/api/resume/structured").json() == {"ok": True}
     assert client.get("/api/resume/ats").json()["version"]["score"] == 100 and calls == ["structure", "structure"]
+
+
+def _stuffed():
+    """RESUME with Snowflake named 10 times."""
+    r = json.loads(json.dumps(RESUME))
+    r["summary"] = "Data engineer building Snowflake pipelines and Snowflake models on Snowflake."
+    r["experience"][0]["bullets"] += ["Tuned Snowflake warehouses on Snowflake", "Wrote Snowflake SQL for Snowflake reports"]
+    r["experience"][1]["bullets"].append("Loaded CSV files into Snowflake with Python")
+    return r
+
+
+def test_fix_keeps_pure_removals_and_throws_out_anything_else(monkeypatch):
+    from app.resume_docx import build_docx
+
+    r = _stuffed()
+    text = matching.resume_text("resume.docx", build_docx(r))
+    assert resume_ats.repeated_terms(text, r) == {"Snowflake": 10}
+    fake, asked = _fake_groq([{"edits": [
+        {"id": "summary", "text": "Data engineer building Snowflake pipelines and models."},       # pure removal: kept
+        {"id": "experience:0:3", "text": "Tuned warehouses."},                                       # kept, no new full stop
+        {"id": "experience:0:4", "text": "Wrote SQL for financial reports"},                         # adds "financial"
+        {"id": "experience:1:1", "text": "Loaded CSV files"},                                        # drops Python
+        {"id": "experience:0:0", "text": "Built Airflow DAGs that load 3M rows/day from Kafka"},     # changes a number
+    ]}])
+    monkeypatch.setattr(resume_ats, "_groq", fake)
+    edits, rejected, after, _ = resume_ats.fix_repeats(r, text)
+    assert [(e["key"], e["after"]) for e in edits] == [("summary", "Data engineer building Snowflake pipelines and models."),
+                                                        ("experience:0:3", "Tuned warehouses")]
+    assert edits[1]["label"] == "Data Engineer, Brightwave Analytics" and after == {"Snowflake": 6}
+    assert rejected[0]["why"] == ["added words: financial"] and rejected[1]["why"] == ["removed Python"]
+    assert "a number changed" in rejected[2]["why"]
+    lines = json.loads(asked[0][1][1]["content"])["lines"]
+    assert {x["id"] for x in lines} == {"summary", "experience:0:0", "experience:0:3", "experience:0:4", "experience:1:1"}
+
+
+def test_api_fix_proposes_edits_only_when_a_term_repeats(client, monkeypatch):
+    monkeypatch.setattr(resume_ats, "structure", lambda text, http=None: (json.loads(json.dumps(RESUME)), [], 100))
+    client.post("/api/profile/resume", json={"filename": "cv.txt", "data_base64": base64.b64encode(TEXT.encode()).decode()})
+    client.get("/api/resume/ats")
+    assert client.post("/api/resume/fix").json()["edits"] == []  # nothing repeats: no AI call
+    client.put("/api/resume/structured", json={"resume": _stuffed()})
+    monkeypatch.setattr(resume_ats, "_groq", _fake_groq([{"edits": [{"id": "experience:0:3", "text": "Tuned warehouses"}]}])[0])
+    out = client.post("/api/resume/fix").json()
+    assert out["before"] == {"Snowflake": 10} and out["after"] == {"Snowflake": 8} and out["edits"][0]["after"] == "Tuned warehouses"
