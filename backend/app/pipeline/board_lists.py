@@ -177,8 +177,10 @@ async def _workday_jobs(client: httpx.AsyncClient, slug: str) -> list[tuple[str,
 async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int, int] | None:
     """(jobs seen, US jobs, US IT jobs) on the board, or None if it can't be read (dead, wrong slug, blocked).
 
-    An IT job is one whose title `tech_roles.classify` doesn't call "other" (clearly IT or could be IT), the
-    same rule the feed's IT-only view uses before it reads descriptions."""
+    An IT job here is one whose title `tech_roles.classify` calls clearly IT ("tech"). The feed also keeps "could
+    be IT" titles ("edge") so no IT job is lost, but that is too loose to add a whole employer on: the E-Verify
+    pass (2026-12-11) added a fruit-bouquet chain on "Fruit Expert and Designer", a hospital cleaning firm on
+    "Floor Tech" and hotels on "Engineer"."""
     from app.pipeline.tech_roles import classify
     from app.sources import ADAPTERS
 
@@ -191,7 +193,7 @@ async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int,
     except Exception:  # noqa: BLE001 - any failure means "not a board we can use"
         return None
     us = [title for text, remote, title in places if is_us_location(text, remote)]
-    return len(places), len(us), sum(1 for title in us if classify(title) != "other")
+    return len(places), len(us), sum(1 for title in us if classify(title) == "tech")
 
 
 def _verdict(found: str | None) -> tuple[int, int | None]:

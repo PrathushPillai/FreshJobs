@@ -51,7 +51,9 @@ _NOT_TECH = _words(
     r"rehab|rehabilitation|physical therapy|occupational therapy|histology|phlebotomy|neuro|endoscopy|"
     r"radiologic|imaging|nuclear medicine|interventional|mental|or|hvac|automotive|auto|diesel|lube|tire|"
     r"maintenance|pest|pool|appliance|plumbing|electrical|install|installation|fiber|solar|wind|elevator|"
-    r"engineering) techs?",
+    r"engineering|"
+    # 2026-12-11: hospital cleaning and care jobs from the E-Verify pass ("Floor Tech", "Trash Tech", "Med-Tech")
+    r"floor|trash|linen|housekeeping|environmental services|evs|janitorial|custodial|kitchen|dietary|med)[ -]techs?",
 )
 
 _TECH = _words(

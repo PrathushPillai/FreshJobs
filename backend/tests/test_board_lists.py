@@ -38,7 +38,9 @@ def test_all_known_skips_details_but_is_truthy():
 @respx.mock
 def test_vet_counts_us_jobs_from_one_list_request():
     respx.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs").mock(return_value=httpx.Response(200, json={
-        "jobs": [{"id": 1, "title": "Engineer", "absolute_url": "https://x/1", "location": {"name": "Austin, TX"},
+        "jobs": [{"id": 1, "title": "Software Engineer", "absolute_url": "https://x/1", "location": {"name": "Austin, TX"},
+                  "updated_at": "2026-11-01T00:00:00Z"},
+                 {"id": 3, "title": "Engineer", "absolute_url": "https://x/3", "location": {"name": "Dallas, TX"},
                   "updated_at": "2026-11-01T00:00:00Z"},
                  {"id": 2, "title": "Engineer", "absolute_url": "https://x/2", "location": {"name": "Berlin, Germany"},
                   "updated_at": "2026-11-01T00:00:00Z"}]}))
@@ -49,7 +51,8 @@ def test_vet_counts_us_jobs_from_one_list_request():
         async with httpx.AsyncClient() as client:
             return await vet(client, "greenhouse", "acme")
 
-    assert asyncio.run(run()) == (2, 1, 1)  # "Engineer" could be IT
+    # only clearly IT titles count: a bare "Engineer" (a hotel's maintenance engineer) doesn't add an employer
+    assert asyncio.run(run()) == (3, 2, 1)
     assert not detail.called
 
 

@@ -69,6 +69,9 @@ def test_the_description_rescues_a_vague_title_but_not_a_lone_tool():
     "Mammography Tech - PRN, Woodlands & Spring CCC", "Respiratory Tech Graduate", "Nurse Tech Emergency Department",
     "Central Monitoring Tech", "Lab Tech", "Sterile Processing Tech", "EKG Tech", "Ultrasound Tech", "HVAC Tech",
     "OR Tech", "Dialysis Tech II",
+    # 2026-12-11, from boards the E-Verify pass added
+    "PT Floor Tech | Bellflower Behavioral Health Hospital", "PM Trash Tech | Glenwood Regional Medical Center",
+    "Part Time Trash & Linen Tech | The Med. Center of SE Texas", "Med-Tech", "Housekeeping Tech", "EVS Tech",
 ])
 def test_care_and_trade_techs_are_not_it(title):
     """2026-12-02: "Tech" short for technician kept these in the IT feed (Corewell Health, Memorial Hermann)."""
