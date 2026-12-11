@@ -192,7 +192,12 @@ async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int,
             places = [(" | ".join(j.locations), j.remote, j.title) for j in jobs]
     except Exception:  # noqa: BLE001 - any failure means "not a board we can use"
         return None
-    us = [title for text, remote, title in places if is_us_location(text, remote)]
+    if places and not any(text for text, _remote, _title in places):
+        # A list with no places at all (Avature's search pages: places are on the job pages, which a check never
+        # reads) can't say which jobs are in the US; judge it by its titles alone (St. Jude's 219 read "0 US").
+        us = [title for _text, _remote, title in places]
+    else:
+        us = [title for text, remote, title in places if is_us_location(text, remote)]
     return len(places), len(us), sum(1 for title in us if classify(title) == "tech")
 
 

@@ -4,6 +4,7 @@ import httpx
 import pytest
 import respx
 
+from app.pipeline.normalize import company_key
 from app.models import Company, EVerifyAccount, H1BRole, H1BSponsor, ProbeCache
 from app.pipeline import autodiscover
 from app.pipeline.autodiscover import Finder, brand_variants, career_links, names_employer, next_names
@@ -96,6 +97,10 @@ def test_next_names_order_and_skips(session):
     assert next_names(session, 2) == ["Big IT Sponsor Inc", "Small IT Shop LLC"]
 
 
+async def it_jobs_everywhere(client, ats, slug):
+    return (3, 3, 1)  # jobs, US jobs, US jobs with a clearly IT title
+
+
 @pytest.mark.asyncio
 async def test_run_once_adds_found_boards_and_caches(session, monkeypatch, tmp_path):
     session.add(H1BSponsor(name="Acme Robotics Inc", name_key="acme robotics", filings=10))
@@ -115,6 +120,7 @@ async def test_run_once_adds_found_boards_and_caches(session, monkeypatch, tmp_p
     monkeypatch.setattr(Finder, "board_for", fake_board_for)
     monkeypatch.setattr("app.pipeline.discovery.discover", no_discover)
     monkeypatch.setattr("app.pipeline.bulk_discovery._workday_for", no_workday)
+    monkeypatch.setattr("app.pipeline.board_lists.vet", it_jobs_everywhere)
     monkeypatch.setattr(autodiscover, "_status_path", lambda: tmp_path / "autodiscover.json")
     summary = await autodiscover.run_once(10)
     assert summary["looked_for"] == 2 and summary["added_from_websites"] == 1
@@ -150,6 +156,7 @@ async def test_run_once_skips_a_board_added_meanwhile(session, monkeypatch, tmp_
     monkeypatch.setattr(Finder, "board_for", fake_board_for)
     monkeypatch.setattr("app.pipeline.discovery.discover", no_discover)
     monkeypatch.setattr("app.pipeline.bulk_discovery._workday_for", no_workday)
+    monkeypatch.setattr("app.pipeline.board_lists.vet", it_jobs_everywhere)
     monkeypatch.setattr(autodiscover, "_status_path", lambda: tmp_path / "autodiscover.json")
     summary = await autodiscover.run_once(10)
     assert summary["added_from_websites"] == 1
@@ -252,3 +259,38 @@ def test_board_urls_from_page_scripts(url, hit):
     from app.pipeline.detect import detect_board
 
     assert detect_board(url) == hit
+
+
+@pytest.mark.asyncio
+async def test_run_once_adds_only_boards_with_a_us_it_job(session, monkeypatch, tmp_path):
+    """2026-12-11: hourly runs added a construction firm (no IT job) and a board that can't be read, unchecked."""
+    for name, key in (("Acme Robotics Inc", "acme robotics"), ("Build Co Inc", "build co"),
+                      ("Gone Health Inc", "gone health")):
+        session.add(H1BSponsor(name=name, name_key=key, filings=10))
+        session.add(H1BRole(name_key=key, soc_code="15-1252", soc_title="x", filings=10))
+    session.commit()
+    boards = {"Acme": ("greenhouse", "acmerobotics"), "Build": ("adp", "build-guid"),
+              "Gone": ("radancy", "jobs.gone.org")}
+
+    async def fake_board_for(self, name):
+        return boards[name.split()[0]]
+
+    async def fake_vet(client, ats, slug):
+        return {"acmerobotics": (5, 5, 2), "build-guid": (9, 9, 0)}.get(slug)  # None: can't be read
+
+    async def no_discover(session, client, names, limit):
+        return []
+
+    async def no_workday(client, names):
+        return 0
+
+    monkeypatch.setattr(Finder, "board_for", fake_board_for)
+    monkeypatch.setattr("app.pipeline.discovery.discover", no_discover)
+    monkeypatch.setattr("app.pipeline.bulk_discovery._workday_for", no_workday)
+    monkeypatch.setattr("app.pipeline.board_lists.vet", fake_vet)
+    monkeypatch.setattr(autodiscover, "_status_path", lambda: tmp_path / "autodiscover.json")
+    summary = await autodiscover.run_once(10)
+    assert summary["added_from_websites"] == 1
+    session.expire_all()
+    assert [c.slug for c in session.query(Company)] == ["acmerobotics"]
+    assert session.get(ProbeCache, "site:" + company_key("Build Co Inc")).found == "adp/build-guid"  # looked for, so not asked again

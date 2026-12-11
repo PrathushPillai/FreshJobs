@@ -229,10 +229,10 @@ _CAREERS_WORD = re.compile(r"career|job|talent|recruit|apply|hiring|work|join|op
 # mid-size US employers (found when the user sent two ADP jobs we didn't have). Found on the employer's own
 # verified site (Finder only reads pages reached from a home page that names the employer), they are accepted.
 OPAQUE_SLUG_ATS = ("adp", "paylocity")
-# The one-time passes also check career pages and ADP boards for a US IT job (2026-12-11): the E-Verify first
-# look added restaurants, salons and cleaning firms through them unchecked (Lola 41, Bijin Salon, Greens
-# Commercial Cleaning: 0 US IT jobs each). vet() reads both with one list fetch (every id "known").
-EXTRA_CHECKED = ("website", "adp")
+# Every board discovery adds must list a US job with a clearly IT title (board_lists.vet, 2026-12-11): the
+# E-Verify first look added restaurants, salons and cleaning firms through unchecked career pages and ADP
+# boards (Lola 41, Bijin Salon, Greens Commercial Cleaning: 0 US IT jobs each), and hourly runs a construction
+# firm. vet() reads any platform's list with one fetch (every id "known"); Workday is never checked or added.
 WRITE_TRIES = 6  # one-time passes: retries of a write that met "database is locked"
 
 
@@ -339,9 +339,9 @@ def _write_status(update: dict) -> None:
 
 async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
     """Look for the boards of the next `names` employers; add the ones found. Returns a summary."""
+    from app.pipeline.board_lists import vet
     from app.pipeline.bulk_discovery import _workday_for
     from app.pipeline.discovery import discover
-
     from app.pipeline.poller import is_offline
 
     names = names or settings.autodiscover_per_run
@@ -370,6 +370,21 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                     return name, None
 
         results = await asyncio.gather(*(one(n) for n in todo))
+
+        # A board is added only if it lists a US job with a clearly IT title (2026-12-11: hourly runs added a
+        # construction firm and a children's hospital under another employer's name with no check at all). One
+        # list read each, every id "known"; a board that can't be read isn't added either.
+        async def it_board(found):
+            async with sem:
+                try:
+                    result = await asyncio.wait_for(vet(client, *found), timeout=120)
+                except (asyncio.TimeoutError, Exception):
+                    result = None
+            return bool(result and result[2])
+
+        candidates = [f for _n, f in results if f and f[0] != "workday" and auto_addable(f[0])
+                      and board_key(*f) not in tracked]
+        keep = dict(zip(candidates, await asyncio.gather(*(it_board(f) for f in candidates))))
         added: list[str] = []
         by_ats: dict[str, int] = {}
         with SessionLocal() as session:
@@ -379,8 +394,7 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                                          found=f"{found[0]}/{found[1]}"[:200] if found else None))
                 # Workday answers a Cloudflare challenge: a check would save "no" for 30 days, so a Workday find
                 # is only recorded.
-                if (found and found[0] != "workday" and auto_addable(found[0])
-                        and board_key(*found) not in tracked):
+                if keep.get(found) and board_key(*found) not in tracked:
                     tracked.add(board_key(*found))
                     # Each board in its own savepoint: `tracked` was read before minutes of lookups, and a one-time
                     # pass running beside this run may have added the same board meanwhile. Its UNIQUE (ats, slug)
@@ -467,9 +481,7 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
 
     With marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS it is the pass for ADP and Paylocity
     boards, which the first look found but threw away (see OPAQUE_SLUG_ATS)."""
-    from app.pipeline.board_lists import SUPPORTED, vet
-
-    PASS_CHECKED = (*SUPPORTED, *EXTRA_CHECKED)
+    from app.pipeline.board_lists import vet
     from app.pipeline.discovery import find_board
 
     with SessionLocal() as session:
@@ -503,7 +515,12 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                 # is only recorded.
                 if (found and found[0] != "workday" and auto_addable(found[0])
                         and board_key(*found) not in tracked):
-                    result = await vet(client, *found) if found[0] in PASS_CHECKED else (1, 1, 1)
+                    # Every platform is checked (2026-12-11): Phenom, SuccessFactors, Radancy, Avature and Oracle
+                    # read their lists in seconds too, and unchecked ones let non-IT employers in.
+                    try:
+                        result = await asyncio.wait_for(vet(client, *found), timeout=120)
+                    except (asyncio.TimeoutError, Exception):
+                        result = None
                     keep = bool(result and len(result) > 2 and result[2])
                     skipped += not keep
             # A write waits out a busy database instead of ending the pass: on 2026-12-03 00:18 UTC both passes

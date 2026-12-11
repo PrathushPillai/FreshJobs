@@ -217,3 +217,19 @@ def test_common_crawl_boards_are_checked_not_added_blind(session, monkeypatch):
     assert sorted(checked) == [("ashby", "aico"), ("ashby", "stores")]  # each board once; tracked and Jibe never
     session.expire_all()
     assert sorted(c.slug for c in session.query(Company)) == ["aico", "tracked"]
+
+
+def test_vet_judges_a_list_with_no_places_by_its_titles(monkeypatch):
+    """Avature's search pages carry no places (they're on the job pages a check never reads): St. Jude's 219 jobs
+    read "0 in the US" (2026-12-11)."""
+    from types import SimpleNamespace
+
+    from app import sources
+
+    class NoPlaces:
+        async def fetch(self, client, slug, **kw):
+            return [SimpleNamespace(locations=[], remote=False, title=t)
+                    for t in ("Software Engineer", "Registered Nurse")]
+
+    monkeypatch.setitem(sources.ADAPTERS, "avature", NoPlaces())
+    assert asyncio.run(vet(None, "avature", "talent.example.org/careers")) == (2, 2, 1)
