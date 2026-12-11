@@ -180,7 +180,7 @@ def fix_resume(request: Request, session: Session = Depends(get_session), user: 
         if used >= FIXES_PER_DAY:
             raise HTTPException(429, f"You've used today's {FIXES_PER_DAY} fixes. Edit the lines by hand, or try tomorrow.")
     text = matching.resume_text("resume.docx", build_docx(r))
-    before = resume_ats.repeated_terms(text, r)
+    before = resume_ats.repeated_terms(text, r, at=1)
     if not before:
         return {"edits": [], "rejected": [], "before": {}, "after": {}}
     _ai_ready()

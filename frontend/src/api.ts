@@ -456,7 +456,7 @@ export interface ResumeSections {
 
 export interface AtsCheckItem {
   id: string
-  level: 'fail' | 'warn'
+  level: 'fail' | 'warn' | 'info'
   text: string
 }
 
@@ -496,7 +496,7 @@ export interface JobFit {
 export interface Tailoring {
   original: ResumeSections
   tailored: ResumeSections
-  report: { rejected: { where: string; text: string; why: string[] }[]; suggestions: string[]; changed: number; origin: Record<string, number[]> }
+  report: { rejected: { where: string; text: string; why: string[] }[]; suggestions: string[]; changed: number; origin: Record<string, number[]>; steering_lines?: number }
   fit_before: JobFit
   fit_after: JobFit
   our_file_lost: string[]

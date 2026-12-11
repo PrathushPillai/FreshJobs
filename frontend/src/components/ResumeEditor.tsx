@@ -53,16 +53,9 @@ function Card({ onRemove, children }: { onRemove: () => void; children: React.Re
   )
 }
 
-/** Every word of the draft, for counting repeated terms as the user types. */
-function allText(r: ResumeSections): string {
-  return [
-    r.summary,
-    ...r.experience.flatMap((e) => [e.title, e.company, ...e.bullets]),
-    ...r.projects.flatMap((p) => [p.name, p.detail, ...p.bullets]),
-    ...r.education.flatMap((e) => [e.degree, e.school, e.detail]),
-    ...r.skills.flatMap((g) => g.items),
-    ...r.certifications,
-  ].join('\n')
+/** The lines where skills show in use: the summary, bullets and project details (not the skills list). */
+function usedLines(r: ResumeSections): string[] {
+  return [r.summary, ...r.experience.flatMap((e) => e.bullets), ...r.projects.flatMap((p) => [p.detail, ...p.bullets])]
 }
 
 function mentions(text: string, term: string): number {
@@ -79,9 +72,13 @@ export function ResumeEditor({ start, onClose }: { start: ResumeSections; onClos
   const dirty = JSON.stringify(draft) !== JSON.stringify(start)
 
   const repeated = useMemo(() => {
-    const text = allText(draft)
+    const lines = usedLines(draft)
     const terms = [...new Set(draft.skills.flatMap((g) => g.items).map((s) => s.trim()).filter((s) => s.length > 1))]
-    return terms.map((t) => ({ term: t, n: mentions(text, t) })).filter((x) => x.n >= 6).sort((a, b) => b.n - a.n)
+    // Extra mentions: a term named again in a line that already names it. One per line is the skill in use.
+    return terms
+      .map((t) => ({ term: t, n: lines.reduce((sum, l) => sum + Math.max(0, mentions(l, t) - 1), 0) }))
+      .filter((x) => x.n >= 1)
+      .sort((a, b) => b.n - a.n)
   }, [draft])
 
   const save = useMutation({
@@ -111,12 +108,12 @@ export function ResumeEditor({ start, onClose }: { start: ResumeSections; onClos
 
       {repeated.length > 0 && (
         <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
-          <p className="font-semibold">Repeated terms, counted as you type</p>
-          <p className="mt-0.5 text-xs">8 or more mentions reads as keyword stuffing. Keep a term in your skills and where you used it most.</p>
+          <p className="font-semibold">Named twice in one line, counted as you type</p>
+          <p className="mt-0.5 text-xs">Once per line shows the skill in use. A second mention in the same line reads as keyword stuffing (2 or more extra is flagged).</p>
           <p className="mt-1.5 flex flex-wrap gap-1.5">
             {repeated.map((x) => (
-              <span key={x.term} className={`rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ${x.n >= 8 ? 'bg-rose-100 text-rose-800 ring-rose-200' : 'bg-white text-amber-900 ring-amber-200'}`}>
-                {x.term}: {x.n}
+              <span key={x.term} className={`rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ${x.n >= 2 ? 'bg-rose-100 text-rose-800 ring-rose-200' : 'bg-white text-amber-900 ring-amber-200'}`}>
+                {x.term}: {x.n} extra
               </span>
             ))}
           </p>

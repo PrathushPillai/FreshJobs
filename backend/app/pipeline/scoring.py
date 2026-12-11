@@ -314,6 +314,30 @@ def repair_resume(session: Session, profile: UserProfile | None = None) -> bool:
     return True
 
 
+EMBED_MARKER = "resume-embed:name-blind-v1"  # probe_cache key: saved resumes re-embedded name-blind once
+
+
+def reembed_resumes(session: Session) -> int:
+    """Re-embed every saved resume with the current matching.resume_for_embedding (name-blind since 2026-12-11),
+    once per database, bumping each profile's version so its jobs are rescored. Returns how many."""
+    from app.models import ProbeCache
+
+    if session.get(ProbeCache, EMBED_MARKER):
+        return 0
+    done = 0
+    for p in list(session.scalars(select(UserProfile).where(UserProfile.resume_text.is_not(None)))):
+        if not (p.resume_text or "").strip():
+            continue
+        p.vector = matching.embed([matching.resume_for_embedding(p.resume_text)])[0].tobytes()
+        p.version = (p.version or 0) + 1
+        done += 1
+    session.add(ProbeCache(company_key=EMBED_MARKER))
+    session.commit()
+    if done:
+        log.info("Re-embedded %d saved resumes name-blind; rescoring", done)
+    return done
+
+
 SCORING_NICE = 19  # the lowest CPU priority (Unix); on Windows the parent starts it BELOW_NORMAL
 
 
@@ -342,6 +366,7 @@ def main() -> None:
     try:
         with SessionLocal() as session:
             repair_resumes(session)  # resumes saved before re-spacing existed
+            reembed_resumes(session)  # resumes embedded with their name and contact lines
         while refresh() > 0:  # again, for jobs found or a profile changed while scoring
             pass
     finally:

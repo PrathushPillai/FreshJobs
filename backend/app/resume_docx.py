@@ -14,7 +14,9 @@ The structured resume is a dict (see app/resume_ats.py RESUME_SCHEMA):
 from __future__ import annotations
 
 import io
+import re
 import zipfile
+from datetime import date
 from xml.sax.saxutils import escape
 
 FONT = "Calibri"
@@ -78,8 +80,13 @@ def _para(runs: str, style: str | None = None, align: str | None = None, after: 
     return f"<w:p>{f'<w:pPr>{ppr}</w:pPr>' if ppr else ''}{runs}</w:p>"
 
 
+# Icons, emoji, icon-font glyphs (private use) and replacement characters: parsers drop them or show junk, so the
+# ATS-friendly file leaves them out (resume_ats.symbol_checks flags them in an uploaded file).
+SYMBOLS = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uE000-\uF8FF\uFFFD\uFE0F]")
+
+
 def _clean(s) -> str:
-    return " ".join(str(s or "").split())
+    return " ".join(SYMBOLS.sub(" ", str(s or "")).split())
 
 
 def _dates(start, end) -> str:
@@ -91,6 +98,21 @@ def _dates(start, end) -> str:
 
 def _join(*parts, sep: str = ", ") -> str:
     return sep.join(p for p in (_clean(x) for x in parts) if p)
+
+
+def is_student_or_new_grad(r: dict, today: date | None = None) -> bool:
+    """Still studying, or graduated in the last year or so: an education entry that ends this year or later,
+    last year, or says Present/Expected."""
+    year = (today or date.today()).year
+    for e in r.get("education") or []:
+        end = str(e.get("end") or "")
+        if (re.search(r"(?<![a-z])(present|current|expected|now|anticipated)(?![a-z])", end, re.I)
+                or re.search(r"(?<![a-z])(expected|anticipated) (graduation|completion|\w+ (19|20)\d\d)", str(e.get("detail") or ""), re.I)):
+            return True
+        m = re.search(r"(19|20)\d\d", end)
+        if m and int(m.group(0)) >= year - 1:
+            return True
+    return False
 
 
 def body_paragraphs(r: dict) -> list[str]:
@@ -109,6 +131,20 @@ def body_paragraphs(r: dict) -> list[str]:
     if _clean(r.get("summary")):
         heading("Summary")
         out.append(_para(_run(_clean(r["summary"]))))
+
+    def education() -> None:
+        heading("Education")
+        for e in r["education"]:
+            out.append(_para(_run(_join(e.get("degree"), e.get("school"), e.get("location")), bold=True), after=0))
+            d = _dates(e.get("start"), e.get("end"))
+            if d or _clean(e.get("detail")):
+                out.append(_para(_run(_join(d, e.get("detail"), sep=" | ")), after=40))
+
+    # A student or new graduate leads with education (career-centre guidance: Harvard, MIT, NACE); everyone
+    # else with experience.
+    early = bool(r.get("education")) and is_student_or_new_grad(r)
+    if early:
+        education()
     skills = [g for g in (r.get("skills") or []) if [i for i in g.get("items") or [] if _clean(i)]]
     if skills:
         heading("Skills")
@@ -128,13 +164,8 @@ def body_paragraphs(r: dict) -> list[str]:
         for p in r["projects"]:
             out.append(_para(_run(_clean(p.get("name")), bold=True) + (_run(" – " + _clean(p["detail"])) if _clean(p.get("detail")) else ""), after=20))
             out.extend(_para(_run(_clean(b)), style="ListBullet") for b in p.get("bullets") or [] if _clean(b))
-    if r.get("education"):
-        heading("Education")
-        for e in r["education"]:
-            out.append(_para(_run(_join(e.get("degree"), e.get("school"), e.get("location")), bold=True), after=0))
-            d = _dates(e.get("start"), e.get("end"))
-            if d or _clean(e.get("detail")):
-                out.append(_para(_run(_join(d, e.get("detail"), sep=" | ")), after=40))
+    if r.get("education") and not early:
+        education()
     certs = [_clean(x) for x in r.get("certifications") or [] if _clean(x)]
     if certs:
         heading("Certifications")
@@ -143,9 +174,9 @@ def body_paragraphs(r: dict) -> list[str]:
 
 
 def build_docx(r: dict) -> bytes:
-    """The .docx file's bytes. US Letter, 0.6-inch margins, no header or footer."""
+    """The .docx file's bytes. US Letter, 0.75-inch margins, no header or footer."""
     body = "".join(body_paragraphs(r))
-    sect = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="864" w:right="864" w:bottom="864" w:left="864" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>'
+    sect = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>'
     document = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document {_W}><w:body>{body}{sect}</w:body></w:document>'
     name = escape(_clean((r.get("contact") or {}).get("name")) or "Resume")
     core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties '

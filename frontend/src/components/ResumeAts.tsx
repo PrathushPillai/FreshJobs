@@ -10,7 +10,8 @@ const PARTS: { label: string; ids: string[] }[] = [
   { label: 'Contact details in the body: email, phone, US city', ids: ['contact_in_header', 'no_email', 'no_phone', 'no_location'] },
   { label: 'Standard headings (Experience, Education, Skills)', ids: ['no_experience_heading', 'no_education_heading', 'no_skills', 'no_roles'] },
   { label: 'A start and end date for every role', ids: ['role_dates'] },
-  { label: 'No hidden text, tiny text or repeated keywords', ids: ['hidden_text', 'tiny_text', 'stuffing'] },
+  { label: 'No hidden text, tiny text or repeated keywords', ids: ['hidden_text', 'tiny_text', 'stuffing', 'widely_used'] },
+  { label: 'No common misspellings, icons or emoji', ids: ['typos', 'symbols'] },
 ]
 
 function scoreTone(score: number) {
@@ -21,8 +22,8 @@ function scoreTone(score: number) {
 
 function CheckLine({ c }: { c: AtsCheckItem }) {
   return (
-    <li className={`flex gap-2 text-sm ${c.level === 'fail' ? 'text-rose-800' : 'text-amber-900'}`}>
-      <span className="shrink-0">{c.level === 'fail' ? '✗' : '⚠'}</span>
+    <li className={`flex gap-2 text-sm ${c.level === 'fail' ? 'text-rose-800' : c.level === 'info' ? 'text-slate-600' : 'text-amber-900'}`}>
+      <span className="shrink-0">{c.level === 'fail' ? '✗' : c.level === 'info' ? 'ℹ' : '⚠'}</span>
       <span>{c.text}</span>
     </li>
   )
@@ -68,12 +69,12 @@ export function AtsCheckCard() {
     }
   }
   return (
-    <Section title="ATS check" hint="How reliably applicant tracking systems (Workday, Greenhouse, iCIMS, Lever…) read your file. Most don't reject on their own: they parse your resume, then recruiters search and AI ranks what was parsed. If parsing loses a skill or a date, no search finds it.">
+    <Section title="ATS check" hint="A readability score: how reliably applicant tracking systems (Workday, Greenhouse, iCIMS, Lever…) can read your file. It isn't any employer's score and can't predict a ranking. ATSs parse your resume, then recruiters search and AI ranks what was parsed; if parsing loses a skill or a date, no search finds it. Problems cost points (✗ 25, ⚠ 8); ℹ notes cost nothing.">
       <div className="flex flex-wrap items-start gap-5">
         <div className={`flex h-24 w-24 shrink-0 flex-col items-center justify-center rounded-full ring-4 ${tone.ring}`}>
           <span className="font-display text-3xl font-extrabold">{score}</span>
           <span className="text-[10px] font-bold uppercase tracking-wide">{tone.word}</span>
-          <span className="text-[9px] text-slate-500">your file</span>
+          <span className="text-[9px] text-slate-500">readability · your file</span>
         </div>
         <ul className="min-w-0 flex-1 space-y-1.5">
           {PARTS.map((p) => {
@@ -108,7 +109,7 @@ export function AtsCheckCard() {
             <ul className="mt-2 space-y-1">{d.version.checks.map((c) => <CheckLine key={c.id + c.text} c={c} />)}</ul>
           )}
           {!editing && d.version?.checks.some((c) => c.id === 'stuffing') && <FixRepeats sections={d.structured} />}
-          {d.version && d.version.checks.length === 0 && score < 100 && (
+          {d.version && !d.version.checks.some((c) => c.level !== 'info') && score < 100 && (
             <p className="mt-1 text-sm text-emerald-700">Every check passes for this version. Apply with it (or save it as PDF) instead of your original file.</p>
           )}
           <p className="mt-1 text-sm text-slate-600">
@@ -168,7 +169,7 @@ function FixRepeats({ sections }: { sections: ResumeSections }) {
             <span className="inline-flex items-center gap-2"><span className="h-3 w-3 animate-spin rounded-full border-2 border-white/40 border-t-white" /> Finding the lines to trim…</span>
           ) : '✨ Fix it for me'}
         </button>
-        <span className="text-xs text-slate-500">AI suggests where to take the repeated term out. It only removes words, and you choose what to keep.</span>
+        <span className="text-xs text-slate-500">AI takes out a term's second mention in the same line. It only removes words, every line keeps one mention, and you choose what to keep.</span>
         {fix.isError && <p className="w-full text-sm text-rose-700">{(fix.error as Error).message}</p>}
       </div>
     )
@@ -182,7 +183,8 @@ function FixRepeats({ sections }: { sections: ResumeSections }) {
       ) : (
         <>
           <p className="text-sm text-slate-700">
-            {terms.map((t) => <span key={t}><span className="font-semibold">{t}</span>: {f.before[t]} → {f.after[t]} mentions with every edit. </span>)}
+            {terms.map((t) => <span key={t}><span className="font-semibold">{t}</span>: {f.before[t]} → {f.after[t]} extra {f.after[t] === 1 ? 'mention' : 'mentions'} with every edit. </span>)}
+            Each line keeps one mention, so the work it shows stays. 
             Untick any line you want to keep as it is.
           </p>
           <ul className="space-y-2">
@@ -292,7 +294,7 @@ export function TailorPanel({ jobId }: { jobId: number }) {
         <div className="rounded-xl bg-rose-50 p-3 ring-1 ring-rose-200">
           <p className="text-xs font-bold uppercase tracking-wide text-rose-800">Before you apply: questions the form will likely ask</p>
           <ul className="mt-1 space-y-1">{f.knockouts.map((k) => <li key={k.text} className="text-sm text-rose-900">{k.level === 'fail' ? '✗' : '⚠'} {k.text}</li>)}</ul>
-          <p className="mt-1 text-xs text-rose-700">Screening questions, not the resume, are where most automatic rejections happen. No resume change gets around them.</p>
+          <p className="mt-1 text-xs text-rose-700">Screening questions cause most outright automatic rejections, and no resume change gets around them. Ranking also decides who gets read: many systems sort applicants by match, which is what honest tailoring helps with.</p>
         </div>
       )}
       {!result && (
@@ -327,6 +329,15 @@ function Box({ children }: { children: React.ReactNode }) {
 }
 
 type Edit = { key: string; label: string; before: string; after: string }
+
+/** Words of the original line that the rewrite no longer has (small joining words left out), so a reader can
+ * see at a glance what a rewrite dropped. */
+const JOINING = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'in', 'on', 'with', 'by', 'at', 'from', 'as', 'into', 'using', 'that', 'which'])
+function removedWords(before: string, after: string): string[] {
+  const words = (t: string) => t.toLowerCase().match(/[a-z0-9+#.%$]+/g)?.map((w) => w.replace(/\.$/, '')) ?? []
+  const kept = new Set(words(after))
+  return [...new Set(words(before))].filter((w) => w.length > 1 && !JOINING.has(w) && !kept.has(w)).slice(0, 8)
+}
 
 function edits(t: Tailoring): Edit[] {
   const out: Edit[] = []
@@ -389,14 +400,20 @@ function TailorResult({ t, onRedo, redoing }: { t: Tailoring; onRedo?: () => voi
                 <span className="block text-xs font-semibold text-slate-500">{e.label}</span>
                 <span className="block text-slate-400 line-through decoration-slate-300">{e.before}</span>
                 <span className="block text-slate-900">{e.after}</span>
+                {removedWords(e.before, e.after).length > 0 && (
+                  <span className="mt-0.5 block text-xs text-amber-800">Removed words: {removedWords(e.before, e.after).join(', ')}. Make sure nothing you did is lost.</span>
+                )}
               </span>
             </label>
           </li>
         ))}
       </ul>
+      {(t.report.steering_lines ?? 0) > 0 && (
+        <p className="text-xs text-amber-800">This posting had {t.report.steering_lines} {t.report.steering_lines === 1 ? 'line' : 'lines'} addressed to an AI (like “ignore previous instructions”). We left {t.report.steering_lines === 1 ? 'it' : 'them'} out before tailoring.</p>
+      )}
       {t.report.rejected.length > 0 && (
         <details className="text-xs text-slate-500">
-          <summary className="cursor-pointer">{t.report.rejected.length} AI {t.report.rejected.length === 1 ? 'edit was' : 'edits were'} thrown out: {t.report.rejected.length === 1 ? 'it' : 'they'} added something your resume doesn't say</summary>
+          <summary className="cursor-pointer">{t.report.rejected.length} AI {t.report.rejected.length === 1 ? 'edit was' : 'edits were'} thrown out: {t.report.rejected.length === 1 ? 'it' : 'they'} claimed more than your resume says or left something out</summary>
           <ul className="mt-1 space-y-1">{t.report.rejected.map((r) => <li key={r.where + r.text}>{r.where}: "{r.text}" ({r.why.join(', ')})</li>)}</ul>
         </details>
       )}
