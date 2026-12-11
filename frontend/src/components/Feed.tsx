@@ -922,10 +922,18 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             {items?.length === 0 && (
               <li className="rounded-3xl border-2 border-dashed border-slate-200 bg-white/70 px-6 py-14 text-center">
                 <p className="text-3xl" aria-hidden>🔍</p>
-                <p className="mt-2 font-display text-lg font-bold text-slate-800">No jobs match these filters</p>
+                <p className="mt-2 font-display text-lg font-bold text-slate-800">
+                  {filters.posted_within_hours !== undefined ? `Nothing posted in the ${postedLabel?.toLowerCase() ?? 'chosen time'} yet` : 'No jobs match these filters'}
+                </p>
                 <p className="mt-1 text-sm text-slate-500">
                   {forYou ? 'Try "All jobs", widen the date, or add roles in Settings.' : 'Try a wider date range, another location, or Reset all.'}
                 </p>
+                {filters.posted_within_hours !== undefined && (
+                  <button onClick={() => set({ posted_within_hours: undefined })}
+                          className="mt-4 rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90">
+                    Show jobs from any time
+                  </button>
+                )}
               </li>
             )}
           </ul>
