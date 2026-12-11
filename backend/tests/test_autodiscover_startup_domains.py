@@ -197,3 +197,29 @@ async def test_first_look_probes_greenhouse_lever_ashby_by_name_and_adds_only_wi
     out = await ad.startup_domains_pass(5, marker="site", source="everify", by_name=True)
     assert out["added"] == 1
     assert [c.slug for c in session.scalars(select(Company))] == ["smallrobotics"]
+
+
+@pytest.mark.asyncio
+async def test_first_look_checks_career_pages_and_adp_boards_for_it_jobs(session, monkeypatch):
+    """The E-Verify first look added restaurants and salons through their own career pages and ADP boards, which
+    went in unchecked (2026-12-11). Both are now checked for a US IT job like any list board."""
+    from sqlalchemy import select
+
+    from app.models import Company
+    from app.pipeline import board_lists
+
+    sites = {"Lola Restaurant": ("website", "https://lola.example/jobs/"), "Greens Cleaning": ("adp", "guid-1"),
+             "Data Shop": ("website", "https://datashop.example/careers")}
+    monkeypatch.setattr(ad, "startup_domain_names", lambda s, limit, **kw: list(sites))
+
+    async def board_for(self, name, **kw):
+        return sites[name]
+
+    async def vet(client, ats, slug):
+        return (3, 3, 1) if "datashop" in slug else (3, 3, 0)
+
+    monkeypatch.setattr(ad.Finder, "board_for", board_for)
+    monkeypatch.setattr(board_lists, "vet", vet)
+    out = await ad.startup_domains_pass(5, marker="site", source="everify")
+    assert out["added"] == 1
+    assert [c.name for c in session.scalars(select(Company))] == ["Data Shop"]

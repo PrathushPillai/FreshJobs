@@ -229,6 +229,10 @@ _CAREERS_WORD = re.compile(r"career|job|talent|recruit|apply|hiring|work|join|op
 # mid-size US employers (found when the user sent two ADP jobs we didn't have). Found on the employer's own
 # verified site (Finder only reads pages reached from a home page that names the employer), they are accepted.
 OPAQUE_SLUG_ATS = ("adp", "paylocity")
+# The one-time passes also check career pages and ADP boards for a US IT job (2026-12-11): the E-Verify first
+# look added restaurants, salons and cleaning firms through them unchecked (Lola 41, Bijin Salon, Greens
+# Commercial Cleaning: 0 US IT jobs each). vet() reads both with one list fetch (every id "known").
+EXTRA_CHECKED = ("website", "adp")
 WRITE_TRIES = 6  # one-time passes: retries of a write that met "database is locked"
 
 
@@ -464,6 +468,8 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
     With marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS it is the pass for ADP and Paylocity
     boards, which the first look found but threw away (see OPAQUE_SLUG_ATS)."""
     from app.pipeline.board_lists import SUPPORTED, vet
+
+    PASS_CHECKED = (*SUPPORTED, *EXTRA_CHECKED)
     from app.pipeline.discovery import find_board
 
     with SessionLocal() as session:
@@ -497,7 +503,7 @@ async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str 
                 # is only recorded.
                 if (found and found[0] != "workday" and auto_addable(found[0])
                         and board_key(*found) not in tracked):
-                    result = await vet(client, *found) if found[0] in SUPPORTED else (1, 1, 1)
+                    result = await vet(client, *found) if found[0] in PASS_CHECKED else (1, 1, 1)
                     keep = bool(result and len(result) > 2 and result[2])
                     skipped += not keep
             # A write waits out a busy database instead of ending the pass: on 2026-12-03 00:18 UTC both passes
