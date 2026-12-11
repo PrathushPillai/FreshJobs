@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
+import { ResumeEditor } from './ResumeEditor'
 import { api, downloadResumeDocx, type AtsCheckItem, type JobFit, type ResumeSections, type Tailoring } from '../api'
 
 /** What the readiness check looks at, and which check ids fail each part. */
@@ -32,6 +33,7 @@ export function AtsCheckCard() {
   const q = useQuery({ queryKey: ['resumeAts'], queryFn: api.resumeAts, staleTime: 10 * 60_000, retry: false })
   const [downloading, setDownloading] = useState(false)
   const [note, setNote] = useState('')
+  const [editing, setEditing] = useState(false)
   if (q.isPending) {
     return (
       <Section title="ATS check">
@@ -71,6 +73,7 @@ export function AtsCheckCard() {
         <div className={`flex h-24 w-24 shrink-0 flex-col items-center justify-center rounded-full ring-4 ${tone.ring}`}>
           <span className="font-display text-3xl font-extrabold">{score}</span>
           <span className="text-[10px] font-bold uppercase tracking-wide">{tone.word}</span>
+          <span className="text-[9px] text-slate-500">your file</span>
         </div>
         <ul className="min-w-0 flex-1 space-y-1.5">
           {PARTS.map((p) => {
@@ -92,7 +95,21 @@ export function AtsCheckCard() {
       </div>
       {d.structured && (
         <div className="rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200">
-          <p className="font-semibold text-slate-900">Your ATS-friendly version</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="font-semibold text-slate-900">Your ATS-friendly version</p>
+            {d.version && <VersionScore score={d.version.score} />}
+            {!editing && (
+              <button onClick={() => setEditing(true)} className="ml-auto rounded-full bg-white px-4 py-1.5 text-sm font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50">
+                ✏️ Edit lines
+              </button>
+            )}
+          </div>
+          {d.version && d.version.checks.length > 0 && (
+            <ul className="mt-2 space-y-1">{d.version.checks.map((c) => <CheckLine key={c.id + c.text} c={c} />)}</ul>
+          )}
+          {d.version && d.version.checks.length === 0 && score < 100 && (
+            <p className="mt-1 text-sm text-emerald-700">Every check passes for this version. Apply with it (or save it as PDF) instead of your original file.</p>
+          )}
           <p className="mt-1 text-sm text-slate-600">
             The same words, laid out the way parsers read best: one column, standard headings, contact details in the body, plain fonts, each date range on one line. Before you get it we read it back like a parser{' '}
             {d.our_file_lost.length === 0 ? <span className="font-semibold text-emerald-700">and every name, title, date, school and skill came back.</span> : <span className="font-semibold text-amber-800">and {d.our_file_lost.length} item(s) didn't: {d.our_file_lost.slice(0, 3).join('; ')}.</span>}
@@ -108,10 +125,16 @@ export function AtsCheckCard() {
             <span className="text-xs text-slate-500">Need a PDF? Open it in Word or Google Docs and save as PDF. To tailor it to a job, open the job and use "Tailor my resume".</span>
           </div>
           {note && <p className="mt-2 text-sm text-slate-700">{note}</p>}
+          {editing && <ResumeEditor start={d.structured} onClose={() => setEditing(false)} />}
         </div>
       )}
     </Section>
   )
+}
+
+function VersionScore({ score }: { score: number }) {
+  const t = scoreTone(score)
+  return <span className={`rounded-full px-2.5 py-0.5 text-sm font-bold ring-2 ${t.ring}`}>{score} · {t.word.toLowerCase()}</span>
 }
 
 function SectionsPreview({ r }: { r: ResumeSections }) {

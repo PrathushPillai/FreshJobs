@@ -1,7 +1,8 @@
 """The ATS resume builder's API (app/resume_ats.py does the work, app/resume_docx.py writes the file).
 
 GET  /api/resume/ats            the readiness check of the user's own resume (reads it into sections once, by AI)
-PUT  /api/resume/structured     the user's corrections to the sections
+PUT  /api/resume/structured     the user's edits to the sections; answers with the edited version's own check
+DELETE /api/resume/structured   drop the edits: the sections are read from the uploaded resume again
 POST /api/resume/docx           an ATS-friendly .docx of the sections given (their resume, or a tailored version),
                                 read back before it is sent; X-Roundtrip-Lost says what a parser would lose
 GET  /api/jobs/{id}/resume-fit  the posting's skills against the resume, and the knockout questions it implies
@@ -84,6 +85,17 @@ def structured(session: Session, profile: UserProfile) -> tuple[dict | None, lis
     return r, problems
 
 
+def version_check(r: dict | None) -> dict | None:
+    """The ATS check of our own file of these sections, scored like any upload: the .docx is built, read back
+    the way a parser reads it, and run through the same checks. lost: what the read-back missed."""
+    if not r:
+        return None
+    data = build_docx(r)
+    text = matching.resume_text("resume.docx", data)
+    check = resume_ats.readiness("resume.docx", data, text, r)
+    return check | {"lost": resume_ats.roundtrip(r, data)}
+
+
 @router.get("/api/resume/ats")
 def ats_check(request: Request, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """How reliably an applicant tracking system reads this resume, with each problem and the sections read."""
@@ -91,9 +103,10 @@ def ats_check(request: Request, session: Session = Depends(get_session), user: U
     profile = _profile(session, user)
     r, problems = structured(session, profile)
     check = resume_ats.readiness(profile.filename, profile.resume_file, profile.resume_text, r)
-    lost = resume_ats.roundtrip(r, build_docx(r)) if r else []
+    version = version_check(r)
     return {"readiness": check, "structured": r, "reader_problems": problems, "filename": profile.filename,
-            "has_file": bool(profile.resume_file), "our_file_lost": lost}
+            "has_file": bool(profile.resume_file), "our_file_lost": version["lost"] if version else [],
+            "version": version}
 
 
 class StructuredIn(BaseModel):
@@ -101,13 +114,27 @@ class StructuredIn(BaseModel):
 
 
 @router.put("/api/resume/structured")
-def save_structured(body: StructuredIn, session: Session = Depends(get_session), user: User = Depends(current_user)):
-    """The user's own corrections to the sections (it's their resume: any change they make is theirs)."""
+def save_structured(body: StructuredIn, request: Request, session: Session = Depends(get_session),
+                    user: User = Depends(current_user)):
+    """The user's own edits to the sections (it's their resume: any change they make is theirs). Tailoring and the
+    downloads use them from now on, until a new resume is uploaded."""
+    _no_admin_peek(request)
     profile = _profile(session, user)
     profile.resume_structured = _clean_resume(body.resume)
     profile.structured_hash = _hash(profile.resume_text)
     session.commit()
-    return {"structured": profile.resume_structured}
+    record("resume_sections_edited", user.id)
+    return {"structured": profile.resume_structured, "version": version_check(profile.resume_structured)}
+
+
+@router.delete("/api/resume/structured")
+def reset_structured(request: Request, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    """Drops the edits; the next check reads the sections from the uploaded resume again."""
+    _no_admin_peek(request)
+    profile = _profile(session, user)
+    profile.resume_structured, profile.structured_hash = None, ""
+    session.commit()
+    return {"ok": True}
 
 
 def _clean_resume(r: dict) -> dict:

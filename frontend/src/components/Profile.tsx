@@ -182,7 +182,8 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
     },
   })
   const save = useMutation({ mutationFn: (e: ProfileEdit) => api.updateProfile(e), onSuccess: (data) => (setEdit(null), refreshAll(data)) })
-  const remove = useMutation({ mutationFn: api.deleteResume, onSuccess: (data) => (setEdit(null), refreshAll(data)) })
+  const remove = useMutation({ mutationFn: api.deleteResume, onSuccess: (data) => (setEdit(null), setConfirmRemove(false), refreshAll(data)) })
+  const [confirmRemove, setConfirmRemove] = useState(false)
   const addRole = useMutation({
     mutationFn: async (role: string) => {
       const prefs = await api.prefs()
@@ -315,10 +316,12 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
             </div>
           </div>
           <button
-            onClick={() => window.confirm('Remove your resume and all match scores?') && remove.mutate()}
-            className="text-sm font-medium text-rose-600 hover:underline"
+            onClick={() => (confirmRemove ? remove.mutate() : setConfirmRemove(true))}
+            onBlur={() => setConfirmRemove(false)}
+            disabled={remove.isPending}
+            className="text-sm font-medium text-rose-600 hover:underline disabled:opacity-50"
           >
-            Remove my resume
+            {remove.isPending ? 'Removing…' : confirmRemove ? 'Click again to remove your resume and all match scores' : 'Remove my resume'}
           </button>
         </>
       )}

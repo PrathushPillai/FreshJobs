@@ -467,6 +467,14 @@ export interface AtsCheck {
   filename: string
   has_file: boolean
   our_file_lost: string[]
+  /** The check of our own .docx of these sections, read back like a parser reads it. */
+  version: VersionCheck | null
+}
+
+export interface VersionCheck {
+  score: number
+  checks: AtsCheckItem[]
+  lost: string[]
 }
 
 export interface JobFit {
@@ -586,7 +594,8 @@ export const api = {
   updateProfile: (edit: ProfileEdit) => request<Profile>('/api/profile', { method: 'PUT', body: JSON.stringify(edit) }),
   deleteResume: () => request<Profile>('/api/profile/resume', { method: 'DELETE' }),
   resumeAts: () => request<AtsCheck>('/api/resume/ats'),
-  saveSections: (resume: ResumeSections) => request<{ structured: ResumeSections }>('/api/resume/structured', { method: 'PUT', body: JSON.stringify({ resume }) }),
+  saveSections: (resume: ResumeSections) => request<{ structured: ResumeSections; version: VersionCheck | null }>('/api/resume/structured', { method: 'PUT', body: JSON.stringify({ resume }) }),
+  resetSections: () => request<{ ok: boolean }>('/api/resume/structured', { method: 'DELETE' }),
   resumeFit: (jobId: number) => request<ResumeFit>(`/api/jobs/${jobId}/resume-fit`),
   tailor: (jobId: number) => request<Tailoring>(`/api/jobs/${jobId}/tailor`, { method: 'POST' }),
   savePrefs: (prefs: Prefs) => request<Prefs>('/api/prefs', { method: 'PUT', body: JSON.stringify(prefs) }),

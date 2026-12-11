@@ -276,3 +276,25 @@ def test_respace_keeps_a_glued_acronym_whole():
     from app.matching import respace
     out = respace("•Trainedandservedtransformer-basedrankingmodelsinPyTorch,improvingNDCG@10by6%\nDeployedmodelsonAWS")
     assert "improving NDCG@10" in out and "on AWS" in out
+
+
+def test_editing_the_sections_rescores_our_file_and_reset_reads_the_resume_again(client, monkeypatch):
+    calls = []
+
+    def fake_structure(text, http=None):
+        calls.append("structure")
+        return json.loads(json.dumps(RESUME)), [], 100
+
+    monkeypatch.setattr(resume_ats, "structure", fake_structure)
+    client.post("/api/profile/resume", json={"filename": "cv.txt", "data_base64": base64.b64encode(TEXT.encode()).decode()})
+    ats = client.get("/api/resume/ats").json()
+    assert ats["version"]["score"] == 100 and ats["version"]["lost"] == []
+    edited = ats["structured"]
+    edited["experience"][0]["bullets"] = ["Loaded data into Snowflake"] * 9  # the user's own repetition
+    edited["experience"][1]["end"] = ""
+    out = client.put("/api/resume/structured", json={"resume": edited}).json()
+    assert {c["id"] for c in out["version"]["checks"]} == {"stuffing", "role_dates"} and out["version"]["score"] == 84
+    again = client.get("/api/resume/ats").json()  # the edits are kept, not read again
+    assert again["structured"]["experience"][0]["bullets"][0] == "Loaded data into Snowflake" and calls == ["structure"]
+    assert client.delete("/api/resume/structured").json() == {"ok": True}
+    assert client.get("/api/resume/ats").json()["version"]["score"] == 100 and calls == ["structure", "structure"]
