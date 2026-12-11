@@ -240,6 +240,24 @@ class UserProfile(Base):
     # The uploaded file itself, so a better reader can re-read it later without a new upload. Local only.
     resume_file: Mapped[bytes | None] = mapped_column(LargeBinary)
     version: Mapped[int] = mapped_column(Integer, default=0)
+    # The resume in sections (app/resume_ats.py RESUME_SCHEMA): read by the AI once, editable by the user, the
+    # source of the ATS-friendly file and of every tailoring. structured_hash is the resume text it was read from.
+    resume_structured: Mapped[dict | None] = mapped_column(JSON)
+    structured_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class ResumeTailoring(Base):
+    """A user's resume tailored to one job (the latest one per job), so reopening it costs no AI tokens."""
+
+    __tablename__ = "resume_tailorings"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    profile_hash: Mapped[str] = mapped_column(String(64), default="")
+    result: Mapped[dict] = mapped_column(JSON)
 
 
 class VisaRead(Base):

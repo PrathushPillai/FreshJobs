@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { api, type Profile as ProfileData, type ProfileEdit } from '../api'
+import { AtsCheckCard } from './ResumeAts'
 import { PageHeader, Toggle } from './ui'
 
 const DEGREES = [
@@ -171,7 +172,7 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
 
   const refreshAll = (data: ProfileData) => {
     queryClient.setQueryData(['profile'], data)
-    ;['jobs', 'fresh-counts', 'job', 'top-matches'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
+    ;['jobs', 'fresh-counts', 'job', 'top-matches', 'resumeAts', 'resumeFit'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
   }
   const upload = useMutation({
     mutationFn: async (file: File) => api.uploadResume(file.name, await toBase64(file)),
@@ -240,6 +241,8 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
               <span>{p.text_warning}</span>
             </p>
           )}
+
+          <AtsCheckCard />
 
           <Card title="What we read from your resume" hint="Correct anything that's off: scores update as soon as you save.">
             <Field label="Skills">

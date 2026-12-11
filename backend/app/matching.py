@@ -175,9 +175,11 @@ def respace(text: str) -> str:
         line = re.sub(r"(?<=[A-Za-z])(?=(?:19|20)\d\d\b)", " ", line)  # "Jan2024" -> "Jan 2024"
         line = re.sub(r"([,;:|])(?=[A-Za-z0-9(])", r"\1 ", line)  # "Python,SQL" -> "Python, SQL"
         line = re.sub(r"(?<=[a-z])\((?=[A-Za-z])", " (", line)  # "pipeline(AWS" -> "pipeline (AWS"
+        # An acronym glued to a word stays whole: "improvingNDCG@10" -> "improving NDCG@10", "onAWS" -> "on AWS".
+        line = re.sub(r"(?<=[a-z])(?=[A-Z]{2,}(?![a-z]))", " ", line)
         pieces = []
         for part in re.split(r"([A-Za-z]+)", line):
-            if len(part) >= 4 and part.isalpha() and part.lower() not in costs:
+            if len(part) >= 4 and part.isalpha() and not part.isupper() and part.lower() not in costs:
                 pieces.append(" ".join(_segment(part)))
             else:
                 pieces.append(part)

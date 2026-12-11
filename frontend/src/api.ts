@@ -442,6 +442,79 @@ export class BackendDown extends Error {
   }
 }
 
+
+/** A resume in sections (backend app/resume_ats.py RESUME_SCHEMA). */
+export interface ResumeSections {
+  contact: { name: string; email: string; phone: string; location: string; links: string[] }
+  summary: string
+  experience: { title: string; company: string; location: string; start: string; end: string; bullets: string[] }[]
+  projects: { name: string; detail: string; bullets: string[] }[]
+  education: { degree: string; school: string; location: string; start: string; end: string; detail: string }[]
+  skills: { group: string; items: string[] }[]
+  certifications: string[]
+}
+
+export interface AtsCheckItem {
+  id: string
+  level: 'fail' | 'warn'
+  text: string
+}
+
+export interface AtsCheck {
+  readiness: { score: number; checks: AtsCheckItem[] }
+  structured: ResumeSections | null
+  reader_problems: string[]
+  filename: string
+  has_file: boolean
+  our_file_lost: string[]
+}
+
+export interface JobFit {
+  present: string[]
+  respell: { skill: string; posting: string; resume: string }[]
+  missing: string[]
+  core_total: number
+  core_covered: number
+  title_on_resume: boolean
+}
+
+export interface Tailoring {
+  original: ResumeSections
+  tailored: ResumeSections
+  report: { rejected: { where: string; text: string; why: string[] }[]; suggestions: string[]; changed: number; origin: Record<string, number[]> }
+  fit_before: JobFit
+  fit_after: JobFit
+  our_file_lost: string[]
+  job: { id: number; title: string; company: string }
+  at: string
+  tailorings_left?: number | null
+}
+
+export interface ResumeFit {
+  fit: JobFit
+  knockouts: { level: 'fail' | 'warn'; text: string }[]
+  described: boolean
+  tailored: Tailoring | null
+  tailorings_left: number | null
+}
+
+/** Download an ATS-friendly .docx of the given sections; returns how many facts a parser would lose (0 = none). */
+export async function downloadResumeDocx(resume: ResumeSections, filename = ''): Promise<number> {
+  const res = await fetch('/api/resume/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resume, filename }) })
+  if (!res.ok) throw new Error('The file could not be made. Try again.')
+  const blob = await res.blob()
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'Resume.docx'
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return Number(res.headers.get('x-roundtrip-lost') ?? '0')
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -512,6 +585,10 @@ export const api = {
     request<Profile>('/api/profile/resume', { method: 'POST', body: JSON.stringify({ filename, data_base64 }) }),
   updateProfile: (edit: ProfileEdit) => request<Profile>('/api/profile', { method: 'PUT', body: JSON.stringify(edit) }),
   deleteResume: () => request<Profile>('/api/profile/resume', { method: 'DELETE' }),
+  resumeAts: () => request<AtsCheck>('/api/resume/ats'),
+  saveSections: (resume: ResumeSections) => request<{ structured: ResumeSections }>('/api/resume/structured', { method: 'PUT', body: JSON.stringify({ resume }) }),
+  resumeFit: (jobId: number) => request<ResumeFit>(`/api/jobs/${jobId}/resume-fit`),
+  tailor: (jobId: number) => request<Tailoring>(`/api/jobs/${jobId}/tailor`, { method: 'POST' }),
   savePrefs: (prefs: Prefs) => request<Prefs>('/api/prefs', { method: 'PUT', body: JSON.stringify(prefs) }),
   status: () => request<Status>('/api/status'),
   poll: () => request<{ started: boolean }>('/api/poll', { method: 'POST' }),

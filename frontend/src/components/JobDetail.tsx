@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
 import { Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ExperienceBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { TailorPanel } from './ResumeAts'
 
 /** Apply a Hunter.io pattern like "{first}.{last}" to a name. */
 function guessEmail(pattern: string, domain: string, name: string): string | null {
@@ -350,6 +351,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
         <dt className="text-slate-500">History</dt>
         <dd>{j.events.map((e) => `${e.kind} ${timeAgo(e.at)}`).join(' → ')}</dd>
       </dl>
+      <TailorPanel jobId={j.id} />
       <Recruiters jobId={j.id} />
       <div>
         <h3 className="mb-3 font-display text-sm font-bold uppercase tracking-wider text-slate-500">About the job</h3>

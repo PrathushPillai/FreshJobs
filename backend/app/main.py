@@ -40,6 +40,7 @@ from app.pipeline.scoring import ensure_scores, get_profile, stored_scores
 from app.activity import record
 from app.admin import router as admin_router
 from app.support import router as support_router
+from app.resume_api import router as resume_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -229,6 +230,7 @@ app = FastAPI(title="Job Portal", lifespan=lifespan, dependencies=[Depends(requi
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(support_router)
+app.include_router(resume_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -1634,8 +1636,10 @@ def delete_resume(session: Session = Depends(get_session), user: User = Depends(
     if profile:
         profile.resume_text, profile.filename, profile.vector, profile.resume_file = "", "", None, None
         profile.skills, profile.target_roles, profile.years, profile.degree = [], [], None, ""
+        profile.resume_structured, profile.structured_hash = None, ""
         profile.version += 1
         session.execute(text("DELETE FROM user_job_matches WHERE user_id = :u"), {"u": user.id})
+        session.execute(text("DELETE FROM resume_tailorings WHERE user_id = :u"), {"u": user.id})
         session.commit()
         record("resume_deleted", user.id)
     return _profile_out(session, profile, user)
