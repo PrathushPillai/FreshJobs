@@ -378,7 +378,15 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                 if (found and found[0] != "workday" and auto_addable(found[0])
                         and board_key(*found) not in tracked):
                     tracked.add(board_key(*found))
-                    session.add(Company(name=name, ats=found[0], slug=found[1]))
+                    # Each board in its own savepoint: `tracked` was read before minutes of lookups, and a one-time
+                    # pass running beside this run may have added the same board meanwhile. Its UNIQUE (ats, slug)
+                    # failed the whole run's save three times on 2026-12-11; now that board is just skipped.
+                    try:
+                        with session.begin_nested():
+                            session.add(Company(name=name, ats=found[0], slug=found[1]))
+                    except IntegrityError:
+                        log.info("autodiscover: %s/%s was added meanwhile; skipped", *found)
+                        continue
                     added.append(f"{name} ({found[0]})")
                     by_ats[found[0]] = by_ats.get(found[0], 0) + 1
             session.commit()

@@ -125,6 +125,40 @@ async def test_run_once_adds_found_boards_and_caches(session, monkeypatch, tmp_p
     assert autodiscover.status()["total_added"] == 1
 
 
+@pytest.mark.asyncio
+async def test_run_once_skips_a_board_added_meanwhile(session, monkeypatch, tmp_path):
+    """A one-time pass beside the hourly run added the same board after the run read what's tracked: the run's
+    save failed on UNIQUE (ats, slug) three times on 2026-12-11. Now that board is skipped and the rest saved."""
+    for name, key in (("Acme Robotics Inc", "acme robotics"), ("Beta Labs Inc", "beta labs")):
+        session.add(H1BSponsor(name=name, name_key=key, filings=10))
+        session.add(H1BRole(name_key=key, soc_code="15-1252", soc_title="x", filings=10))
+    session.commit()
+
+    async def fake_board_for(self, name):
+        if name.startswith("Acme"):
+            session.add(Company(name="Acme (from another pass)", ats="greenhouse", slug="acmerobotics"))
+            session.commit()
+            return ("greenhouse", "acmerobotics")
+        return ("ashby", "betalabs")
+
+    async def no_discover(session, client, names, limit):
+        return []
+
+    async def no_workday(client, names):
+        return 0
+
+    monkeypatch.setattr(Finder, "board_for", fake_board_for)
+    monkeypatch.setattr("app.pipeline.discovery.discover", no_discover)
+    monkeypatch.setattr("app.pipeline.bulk_discovery._workday_for", no_workday)
+    monkeypatch.setattr(autodiscover, "_status_path", lambda: tmp_path / "autodiscover.json")
+    summary = await autodiscover.run_once(10)
+    assert summary["added_from_websites"] == 1
+    session.expire_all()
+    assert session.query(Company).filter_by(ats="ashby", slug="betalabs").one().name == "Beta Labs Inc"
+    assert session.query(Company).filter_by(ats="greenhouse", slug="acmerobotics").one().name == "Acme (from another pass)"
+    assert session.get(ProbeCache, "site:acmerobotics").found == "greenhouse/acmerobotics"
+
+
 @pytest.mark.parametrize("name,hit,domain,want", [
     ("Deloitte Consulting LLP", ("avature", "apply.deloitte.com/careers"), "deloitte.com", True),
     ("Walmart Associates, Inc.", ("avature", "walmart.avature.net/militaryevents"), "walmart.com", True),
