@@ -742,6 +742,9 @@ def list_jobs(
     repeat_kinds: list[str] = Query([]),  # with show_reposts: which repeats to show (empty = all of REPEAT_KINDS)
     alert_roles_only: bool = False,
     tracked: Literal["any", "tracked", "untracked"] = "any",
+    # The Feed sends true (2026-12-11, the user's request): a job you've applied to (tracker status past "saved")
+    # leaves the feed, as on other job sites; More → "Show jobs I've applied to" brings them back.
+    hide_applied: bool = False,
     since_hours: float | None = None,
     posted_within_hours: float | None = None,
     company_id: int | None = None,
@@ -895,6 +898,11 @@ def list_jobs(
         if max_years is not None:
             stmt = stmt.where(or_(Job.min_years <= max_years, Job.min_years.is_(None)))
 
+        if hide_applied and user is not None:
+            # "+jobs.id": the sort-index walk checks each job against the user's few applied ids (index-only).
+            applied = select(Application.job_id).where(
+                Application.user_id == user.id, Application.job_id.is_not(None), Application.status != "saved")
+            stmt = stmt.where(literal_column("+jobs.id").not_in(applied))
         if tracked != "any":
             mine_tracked = select(Application.job_id).where(Application.user_id == user.id, Application.job_id.is_not(None))
             if tracked == "tracked":  # the tracker's few jobs: an IN, not an EXISTS on every open job (5.6 s)

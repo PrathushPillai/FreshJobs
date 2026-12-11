@@ -416,6 +416,8 @@ export interface JobQuery {
   /** Leave out consultancies and staffing firms (off by default: they get a badge instead). */
   hide_consultancies?: boolean
   hide_flagged?: boolean
+  /** Leave out jobs I've applied to (tracker status past "saved"); the Feed sends true by default. */
+  hide_applied?: boolean
   /** Only likely cap-exempt employers (universities, nonprofit research): H-1B all year, no lottery. */
   cap_exempt_only?: boolean
   /** FreshJobs is an IT job feed: leave out clearly non-IT jobs (on by default; More can show them). */

@@ -106,6 +106,18 @@ def test_tracker_flow(client):
     assert len(client.get("/api/applications").json()) == 1
 
 
+def test_applied_jobs_leave_the_feed_when_asked(client):
+    """The Feed sends hide_applied=true: a job you applied to (any status past "saved") leaves it; saved ones stay."""
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
+    app_id = client.post("/api/applications", json={"job_id": job["id"], "status": "saved"}).json()["id"]
+    assert titles(client.get("/api/jobs", params={"q": "mainframe", "hide_applied": True})) != []
+    client.patch(f"/api/applications/{app_id}", json={"status": "applied"})
+    assert titles(client.get("/api/jobs", params={"q": "mainframe", "hide_applied": True})) == []
+    assert titles(client.get("/api/jobs", params={"q": "mainframe"})) != []  # shown when not asked to hide
+    client.patch(f"/api/applications/{app_id}", json={"status": "interviewing"})
+    assert titles(client.get("/api/jobs", params={"q": "mainframe", "hide_applied": True, "sort": "posted"})) == []
+
+
 def test_recruiter_links_without_hunter(client, monkeypatch):
     monkeypatch.setattr("app.recruiters.settings.hunter_api_key", "")
     job = client.get("/api/jobs", params={"q": "data analyst", "related": False}).json()["items"][0]
