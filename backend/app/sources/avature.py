@@ -46,7 +46,7 @@ SEARCH_MAX_PAGES = 300
 # servers are shared, and after one live read of Deloitte's 150 pages 24 other Avature boards got 406 (2026-11-11).
 # Decided here, not through full_scan_every, which would make sitemap boards close jobs only on full scans.
 SEARCH_FULL_EVERY_SECONDS = 6 * 3600
-SEARCH_PAGE_DELAY = 1.5  # seconds between pages: back to back, Deloitte answered 406 (slow down) in a live poll
+SEARCH_PAGE_DELAY = 3.0  # seconds between pages: back to back, Deloitte answered 406 (slow down) in a live poll, and after 150 pages at 1.5 s it refused us for weeks (2026-11-11)
 MIN_DESCRIPTION_BLOCK = 150  # unlabeled blocks shorter than this are titles, buttons or notes
 
 _LOCALE = re.compile(r"^[a-z]{2}_[A-Z]{2}$")
