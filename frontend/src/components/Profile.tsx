@@ -204,7 +204,7 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
     <div className="space-y-5">
       <PageHeader icon="🎯" title="My profile">
         Upload your resume and every job gets a match score: your skills, experience, education and target roles against what it asks for,
-        plus your visa situation. Nothing leaves this server.
+        plus your visa situation. Match scores are worked out on this server; the ATS check, tailoring and “Fix it for me” send your resume text to Groq, the AI service that reads and rewords it.
       </PageHeader>
 
       {!p.has_resume ? (

@@ -113,6 +113,7 @@ export function PrivacyDialog({ onClose }: { onClose: () => void }) {
     <Modal title="Privacy" onClose={onClose}>
       <div className="space-y-3 text-sm leading-relaxed text-slate-600">
         <p><b className="text-slate-900">What we keep:</b> your name, email and a hashed password (never the password itself); your roles and settings; your tracker; and, if you upload one, your resume and what we read from it (skills, years, degree), used only to score jobs for you.</p>
+        <p><b className="text-slate-900">AI:</b> match scores are worked out on this server. When you use the ATS check, “Tailor my resume” or “Fix it for me”, your resume text (and, for tailoring, the job posting) is sent to Groq, the AI service that reads and rewords it. Its answers are checked by our code and shown to you before anything is saved; nothing is sent to employers.</p>
         <p><b className="text-slate-900">Who sees it:</b> only you. The portal’s admin sees account activity (sign-ups, logins, alerts sent) to keep the portal running. If they need to look at your account to fix a problem, that look is recorded. Your resume text is never shown to the admin.</p>
         <p><b className="text-slate-900">What we never do:</b> sell or share your data, or email you unless you switch alerts on. Every alert has a one-click unsubscribe.</p>
         <p><b className="text-slate-900">Your control:</b> remove your resume any time in My profile, or delete your whole account under My profile → Account.</p>
