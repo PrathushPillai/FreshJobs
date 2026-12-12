@@ -224,3 +224,23 @@ def test_page_patterns_stay_linear_on_long_runs():
     comeet.slug_from_page("https://x.com", page)
     comeet.slug_from_page("https://x.com", "token" * 60_000 + "company_uid" * 30_000)
     assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("loc, place, us", [
+    ({"name": "New York", "city": "New York", "state": "NY", "country": "US"}, "New York, NY, United States", True),
+    # only a label, no city or country (VAST Data, Reco)
+    ({"name": "Florida", "city": None, "state": None, "country": ""}, "Florida", True),
+    ({"name": "Philadelphia, Pennsylvania", "country": ""}, "Philadelphia, Pennsylvania", True),
+    ({"name": "East, US", "city": None, "country": ""}, "East, US", True),
+    ({"name": "Montreal, Canada", "city": None, "country": "CA"}, "Montreal, Canada", False),
+    ({"name": "Toronto", "city": "Toronto", "state": None, "country": "CA"}, "Toronto, Canada", False),
+    # VAST Data's garbled city: the state still places it
+    ({"name": "California", "city": "בשךןכםרמןש", "state": "CA", "country": "US"}, "California, United States", True),
+    # a country code that is also a US state's
+    ({"name": "Chisinau", "city": "Chisinau", "state": None, "country": "MD"}, "Chisinau, Moldova", False),
+    ({"name": "Tbilisi", "city": "Tbilisi", "country": "GE"}, "Tbilisi, GE", False),
+    ({"name": "United States", "city": None, "state": None, "country": "US"}, "United States", True),
+])
+def test_places(loc, place, us):
+    assert comeet._place(loc) == place
+    assert is_us_location(place, False) is us

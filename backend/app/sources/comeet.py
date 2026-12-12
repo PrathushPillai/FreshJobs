@@ -28,6 +28,7 @@ from collections.abc import Set
 
 import httpx
 
+from app.pipeline.filters import US_STATES
 from app.pipeline.locations import COUNTRY_CODES
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
@@ -45,6 +46,19 @@ _DETECT = re.compile(rf"^https?://(?:www\.)?comeet\.com?/careers-api/2\.0/compan
 _PAGE_UID = re.compile(rf"""["']?company[-_]uid["']?\s*[:=]\s*["']({_UID})["']""", re.I)
 _PAGE_TOKEN = re.compile(rf"""["']?token["']?\s*[:=]\s*["']({_TOKEN})["']""", re.I)
 _SLUG = re.compile(rf"^({_UID})\|({_TOKEN})$")
+
+# Country codes the shared table lacks, above all those that read as a US state ("Chisinau, MD" is Moldova).
+MORE_COUNTRIES = {
+    "AL": "Albania", "GA": "Gabon", "ID": "Indonesia", "LA": "Laos", "MA": "Morocco", "MD": "Moldova",
+    "ME": "Montenegro", "MN": "Mongolia", "MO": "Macao", "MS": "Montserrat", "MT": "Malta", "NC": "New Caledonia",
+    "NE": "Niger", "PA": "Panama", "SC": "Seychelles", "SD": "Sudan", "TN": "Tunisia", "VA": "Vatican City",
+    "KY": "Cayman Islands", "PR": "Puerto Rico", "GU": "Guam", "VI": "U.S. Virgin Islands", "IS": "Iceland",
+    "UA": "Ukraine", "GR": "Greece", "HU": "Hungary", "BG": "Bulgaria", "RS": "Serbia", "HR": "Croatia",
+    "EE": "Estonia", "LT": "Lithuania", "LV": "Latvia", "SK": "Slovakia", "SI": "Slovenia", "CY": "Cyprus",
+    "TR": "Turkey", "EG": "Egypt", "NG": "Nigeria", "KE": "Kenya", "VN": "Vietnam", "TH": "Thailand",
+    # GE (Georgia) stays a code: its name reads as the US state.
+    "HK": "Hong Kong", "PE": "Peru", "UY": "Uruguay", "LU": "Luxembourg", "AM": "Armenia", "AZ": "Azerbaijan",
+}
 
 PAGE_MARKER = re.compile(r"comeet\.com?/(?:careers-api|jobs/)|comeetInit\s*\(|comeet-careers", re.I)
 
@@ -78,24 +92,31 @@ def slug_from_page(url: str, html: str) -> str | None:
     return None
 
 
+def _text(value) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
 def _place(loc: dict) -> str:
-    """"New York, NY, United States" from Comeet's location (city, state, ISO country code)."""
+    """"New York, NY, United States" from Comeet's location: city, state and an ISO country code, often only some
+    of them, with `name` the location's label ("New York", "Florida", "Montreal, Canada", "US (Remote)")."""
     if not isinstance(loc, dict):
         return ""
-    code = (loc.get("country") or "").strip().upper()
-    country = COUNTRY_CODES.get(code) or code
-    if code and code not in COUNTRY_CODES:
-        name = (loc.get("name") or "").strip()  # an uncommon country: the location's own name is clearer than a code
-        country = name if name and name != (loc.get("city") or "").strip() else code
+    code = _text(loc.get("country")).upper()
+    country = COUNTRY_CODES.get(code) or MORE_COUNTRIES.get(code) or ("" if code in US_STATES else code)
+    city, state, name = _text(loc.get("city")), _text(loc.get("state")), _text(loc.get("name"))
+    if city and code == "US" and not re.search(r"[A-Za-z]", city):
+        city = ""  # a garbled city (VAST Data's "California" is "בשךןכםרמןש, CA, US"): the state still places it
+    if not city:
+        # Only a label ("Florida", "Philadelphia, Pennsylvania"): keep it, with the country when it doesn't say it.
+        if name and not (state and code == "US" and name.lower() in ("united states", "us", "usa")):
+            low = name.lower()
+            return name if not country or country.lower() in low or (code == "US" and "us" in low.split()) \
+                else f"{name}, {country}"
     parts: list[str] = []
-    for p in (loc.get("city"), loc.get("state"), country):
-        p = (p or "").strip() if isinstance(p, str) else ""
+    for p in (city, state, country):
         if p and p not in parts:
             parts.append(p)
-    if not parts:
-        name = (loc.get("name") or "").strip()
-        return name
-    return ", ".join(parts)
+    return ", ".join(parts) or name
 
 
 def description(details) -> str:
