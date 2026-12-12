@@ -1,7 +1,8 @@
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Set
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -21,6 +22,8 @@ class NormalizedJob:
     # The employer. Leave empty for single-company boards (the poller uses the source's name);
     # aggregators such as Adzuna must set it on every job.
     company_name: str = ""
+    # The posting's own "apply by" date (schema.org validThrough, an ATS's close date), from parse_deadline.
+    valid_through: datetime | None = None
 
     @property
     def location(self) -> str:
@@ -99,3 +102,53 @@ def from_epoch_ms(value: int | None) -> datetime | None:
     if value is None:
         return None
     return datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+
+
+_US_DATE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
+# A whole or half hour in UTC is usually midnight somewhere, written in UTC: 01:00-11:00 is a day starting west of
+# UTC (iCIMS and Jibe send "...T05:00:00.000Z" for US Eastern), 12:00-23:30 one starting east of it, i.e. the next
+# UTC date (SuccessFactors pages: "Mon Jan 04 23:00:00 UTC 2027" is Jan 5 in Europe, "18:30" Jan 5 in India). A
+# real deadline at such a time ("17:00Z") is read as a day too, so it closes up to a day late, never early.
+
+
+def parse_deadline(value) -> datetime | None:
+    """A posting's "apply by" date (schema.org validThrough, an ATS's close or expiry date), or None.
+
+    Most sources mean a calendar day ("2026-12-31", or that day at 00:00 or 23:59 in some time zone): that is
+    stored as noon UTC of the day, which is the same date in every US time zone, so "Apply by Dec 31" shows the
+    right day, and closing waits until that day is over in the US (poller.DEADLINE_GRACE). A deadline with a real
+    time of day ("2026-12-31T17:00:00-05:00") is kept as that moment. Accepts ISO strings, US "12/31/2026",
+    epoch milliseconds and datetimes."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            dt = datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip()
+        try:  # SuccessFactors' microdata: Java's Date.toString()
+            return parse_deadline(datetime.strptime(text, "%a %b %d %H:%M:%S UTC %Y").replace(tzinfo=timezone.utc))
+        except ValueError:
+            pass
+        if m := _US_DATE.match(text):
+            text = f"{m[3]}-{int(m[1]):02d}-{int(m[2]):02d}"
+        if len(text) == 10:  # a date alone
+            try:
+                d = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+            return datetime(d.year, d.month, d.day, 12, tzinfo=timezone.utc)
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
+        except ValueError:
+            return None
+    if (dt.hour, dt.minute) == (0, 0) or (dt.hour, dt.minute) >= (23, 59):
+        return datetime(dt.year, dt.month, dt.day, 12, tzinfo=timezone.utc)  # a day, in its own time zone
+    if dt.second == 0 and dt.microsecond == 0 and dt.minute in (0, 30) and not dt.utcoffset():
+        day = datetime(dt.year, dt.month, dt.day, 12, tzinfo=timezone.utc)
+        return day if dt.hour < 12 else day + timedelta(days=1)
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)

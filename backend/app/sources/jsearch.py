@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl
 import httpx
 
 from app.config import settings
-from app.sources.base import Adapter, NormalizedJob, from_epoch_ms, parse_iso
+from app.sources.base import Adapter, NormalizedJob, from_epoch_ms, parse_deadline, parse_iso
 
 API = "https://jsearch.p.rapidapi.com/search-v2"  # the old "/search" endpoint was retired
 
@@ -98,6 +98,10 @@ class JSearchAdapter(Adapter):
                         j["job_posted_at_timestamp"] * 1000 if j.get("job_posted_at_timestamp") else None
                     ),
                     company_name=(j.get("employer_name") or "").strip(),
+                    # Google for Jobs' expiry (the posting's validThrough); a search isn't a complete feed, so these
+                    # jobs close on it (poller.close_past_deadline). Not measured: the free plan is 200 calls a month.
+                    valid_through=parse_deadline(j.get("job_offer_expiration_datetime_utc") or (
+                        j["job_offer_expiration_timestamp"] * 1000 if j.get("job_offer_expiration_timestamp") else None)),
                 )
             )
         return jobs

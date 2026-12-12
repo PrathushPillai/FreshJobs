@@ -23,6 +23,8 @@ export interface Job {
   first_seen_at: string
   listed_at: string | null
   listed_until: string | null
+  /** The posting's own apply-by date (validThrough or the ATS's close date); a calendar day is noon UTC. */
+  valid_through?: string | null
   checked_at: string | null
   closed_at: string | null
   is_repost: boolean

@@ -28,7 +28,7 @@ import httpx
 
 from app.pipeline.detect import detect_board
 from app.pipeline.normalize import html_to_text
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 from app.pipeline.tech_roles import classify
 from app.sources import http_util
 from app.sources.http_util import json_ld_jobs, ld_locations
@@ -90,6 +90,7 @@ def _from_ld(p: dict, page_url: str) -> NormalizedJob | None:
         remote=remote or any("remote" in loc.lower() for loc in locations),
         description=html_to_text(htmllib.unescape(str(p.get("description") or ""))),
         posted_at=parse_iso(str(p.get("datePosted") or "")),
+        valid_through=parse_deadline(p.get("validThrough")),
     )
 
 

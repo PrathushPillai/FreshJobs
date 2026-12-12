@@ -7,7 +7,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
 
 def _place(loc: dict) -> str:
@@ -42,6 +42,7 @@ class RecruiteeAdapter(Adapter):
                     description=description.strip(),
                     department=j.get("department") or "",
                     posted_at=parse_iso(published),
+                    valid_through=parse_deadline(j.get("close_at")),
                 )
             )
         return jobs

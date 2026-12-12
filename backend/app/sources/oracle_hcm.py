@@ -25,7 +25,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
 API = "hcmRestApi/resources/latest"
 PAGE_SIZE = 200
@@ -116,6 +116,7 @@ class OracleHCMAdapter(Adapter):
                 remote="remote" in workplace or any("remote" in loc.lower() for loc in locations),
                 department=r.get("JobFamily") or r.get("JobFunction") or "",
                 posted_at=_date(r.get("PostedDate")),
+                valid_through=parse_deadline(r.get("PostingEndDate")),
             )
             if rid not in describe:
                 return job  # known, or past this fetch's description budget: enrichment describes it later
@@ -132,6 +133,7 @@ class OracleHCMAdapter(Adapter):
             d = items[0]
             job.description = _description(d)
             job.posted_at = _date(d.get("ExternalPostedStartDate")) or job.posted_at
+            job.valid_through = parse_deadline(d.get("ExternalPostedEndDate")) or job.valid_through
             job.department = d.get("Category") or job.department
             workplace = (d.get("WorkplaceType") or "").lower()
             job.remote = job.remote or "remote" in workplace

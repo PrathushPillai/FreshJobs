@@ -13,7 +13,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
 API = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"
 DETAIL_CONCURRENCY = 4
@@ -81,6 +81,7 @@ def _job(j: dict, content: dict | None = None) -> NormalizedJob:
         description=html_to_text(html.unescape(content.get("content") or "")),
         department=(departments[0].get("name") or "") if departments else "",
         posted_at=parse_iso(j.get("first_published") or j.get("updated_at")),
+        valid_through=parse_deadline(j.get("application_deadline")),
     )
 
 

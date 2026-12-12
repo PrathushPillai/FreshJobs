@@ -315,6 +315,80 @@ def is_blocked_employer(name: str | None) -> bool:
     return bool(key) and key.startswith(BLOCKED_EMPLOYERS)
 
 
+# Apply-by dates (Job.valid_through, from the posting's schema.org validThrough or its ATS's close date). A calendar
+# day is stored as noon UTC (sources.base.parse_deadline), so with DEADLINE_GRACE a job closes once that day is over
+# in Hawaii-to-Pacific time (08:00 UTC the next day); a deadline with a time of day gets the same 20 hours. Dates
+# no source means seriously are dropped: placeholders far ahead (2099, "+10 years", and iCIMS's posting date + 1 year,
+# on 28 of 63 sampled iCIMS pages on 2026-12-12) and dates months before we saw the job, or before it was posted.
+DEADLINE_GRACE = timedelta(hours=20)
+DEADLINE_MAX_AHEAD = timedelta(days=300)
+DEADLINE_MAX_BEHIND = timedelta(days=90)  # a company site listed a job "valid through" 2025-12-31 on 2026-12-12
+DEADLINE_MAX_AFTER_POSTING = timedelta(days=330)
+
+
+def sane_deadline(value: datetime | None, now: datetime, posted_at: datetime | None = None) -> datetime | None:
+    if value is None or value > now + DEADLINE_MAX_AHEAD or value < now - DEADLINE_MAX_BEHIND:
+        return None
+    if posted_at is not None and not (posted_at - timedelta(days=1) <= value < posted_at + DEADLINE_MAX_AFTER_POSTING):
+        return None
+    return value
+
+
+def deadline_passed(value: datetime | None, now: datetime) -> bool:
+    return value is not None and value + DEADLINE_GRACE < now
+
+
+def board_vouches(ats: str) -> bool:
+    """True if this platform's listing is complete, so a job it still lists is open whatever its apply-by date says.
+
+    Measured 2026-12-12 (see close_past_deadline): boards keep listing jobs whose validThrough has passed, and those
+    jobs still take applications, so a working complete board's word wins; the job then shows its passed date."""
+    adapter = ADAPTERS.get(ats)
+    return bool(adapter and adapter.complete_feed and not adapter.capped_ages_out)
+
+
+def close_past_deadline(session: Session, now: datetime, *, limit: int = 5000) -> dict:
+    """Close open jobs whose apply-by date has passed (with DEADLINE_GRACE), except jobs a complete board that
+    fetched fine in the last day still lists (board_vouches): those close when the board drops them. So this
+    closes aggregator jobs (Google Jobs, remote boards, Hacker News...) and jobs of boards we can't read any more
+    (Workday's refusals), which otherwise lingered for stale_days or until a liveness check. Commits.
+
+    Index-only through the partial index ix_jobs_open_deadline (valid_through, company_id, closed_at: open jobs
+    with a date; without closed_at as a column SQLite read each row to test it),
+    so the jobs kept for their boards cost nothing to read again each hour. At most `limit` close per run."""
+    cutoff = now - DEADLINE_GRACE
+    if is_sqlite:  # left alone, SQLite walks a feed index over every open job (closed_at IS NULL)
+        rows = session.execute(text(
+            "SELECT id, company_id, valid_through FROM jobs INDEXED BY ix_jobs_open_deadline WHERE closed_at IS NULL "
+            "AND valid_through IS NOT NULL AND valid_through < :cutoff ORDER BY valid_through")
+            .columns(Job.id, Job.company_id, Job.valid_through), {"cutoff": cutoff.strftime("%Y-%m-%d %H:%M:%S")}).all()
+    else:
+        rows = session.execute(
+            select(Job.id, Job.company_id, Job.valid_through)
+            .where(Job.closed_at.is_(None), Job.valid_through.is_not(None), Job.valid_through < cutoff)
+            .order_by(Job.valid_through)).all()
+    if not rows:
+        return {"closed": 0, "still_listed": 0}
+    companies = {c.id: c for c in session.scalars(select(Company).where(Company.id.in_({r.company_id for r in rows})))}
+    fresh = now - timedelta(hours=24)
+    to_close: list[tuple[int, datetime]] = []
+    kept = 0
+    for r in rows:
+        c = companies.get(r.company_id)
+        if c is not None and c.enabled and board_vouches(c.ats) and c.last_ok_at and c.last_ok_at >= fresh:
+            kept += 1
+        elif len(to_close) < limit:
+            to_close.append((r.id, r.valid_through))
+    for i in range(0, len(to_close), 500):
+        chunk = to_close[i:i + 500]
+        session.execute(update(Job).where(Job.id.in_([j for j, _ in chunk])).values(closed_at=now)
+                        .execution_options(synchronize_session=False))
+        session.add_all(JobEvent(job_id=j, kind="closed", at=now,
+                                 detail=f"its apply-by date ({vt:%b %d, %Y}) has passed") for j, vt in chunk)
+    session.commit()
+    return {"closed": len(to_close), "still_listed": kept}
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -347,18 +421,25 @@ def process_company(
     aggregator = _is_aggregator(company)
     flip_later: list[tuple[int, Job, str]] = []  # (aggregator copy's id, the board's new job, board name)
     pending: deque[Job] = deque()  # new jobs whose ids haven't been moved into same_poll_ids yet
+    deadlines: dict[datetime, list[int]] = {}  # apply-by date -> known jobs to give it (written with other changes)
+    vouches = board_vouches(company.ats)
 
     for nj in fetched:
         if nj.external_id in seen_ids:
             continue
         seen_ids.add(nj.external_id)
         row = existing.get(nj.external_id)
+        valid_through = sane_deadline(nj.valid_through, now, nj.posted_at)
         if row is not None:
+            if (row.closed_at is not None and not vouches and deadline_passed(valid_through, now)):
+                continue  # closed, and still listed only by a source whose listing doesn't vouch for it
             # Only write when something changed. Rewriting last_seen_at on every job every poll rewrote
             # ~900k rows (with their descriptions) per pass and held the write lock for tens of seconds.
             # last_seen_at only has to be accurate to the day (aggregators close after stale_days).
             if row.last_seen_at is None or now - row.last_seen_at > LAST_SEEN_RESOLUTION:
                 refresh_seen.append(row.id)
+                if valid_through is not None:  # rewritten with last_seen_at, so a moved date costs no extra write
+                    deadlines.setdefault(valid_through, []).append(row.id)
             if row.missed_polls:
                 reset_missed.append(row.id)
             if row.described is False and nj.description:  # NULL: dropped on purpose (drop_description_if_not_it)
@@ -366,6 +447,7 @@ def process_company(
                 job = session.get(Job, row.id)
                 job.description = nj.description
                 job.posted_at = job.posted_at or nj.posted_at
+                job.valid_through = valid_through or job.valid_through
                 job.location = nj.location[:400] or job.location
                 job.remote = job.remote or nj.remote
                 with session.no_autoflush:
@@ -374,6 +456,8 @@ def process_company(
             if row.closed_at is not None:
                 reopened.append(row.id)
                 session.add(JobEvent(job_id=row.id, kind="reopened", at=now))
+                if valid_through is not None and row.id not in deadlines.get(valid_through, ()):
+                    deadlines.setdefault(valid_through, []).append(row.id)  # a moved date reopens it
             continue
 
         job = Job(
@@ -387,6 +471,7 @@ def process_company(
             description=nj.description,
             department=nj.department[:200],
             posted_at=nj.posted_at,
+            valid_through=valid_through,
             # On a source's first scan we can't tell when jobs appeared, so fall back to the posted date.
             first_seen_at=min(nj.posted_at, now) if first_poll and nj.posted_at else now,
             last_seen_at=now,
@@ -467,12 +552,14 @@ def process_company(
     for misses, ids in missed.items():
         bulk(ids, missed_polls=misses)
     bulk(to_close, closed_at=now)
+    for valid_through, ids in deadlines.items():
+        bulk(ids, valid_through=valid_through)
     # Jobs this session already holds (added in an earlier poll of the same session, as in tests, or loaded
     # for enrichment) would keep their old values: let them reload on next access.
     for job_id in touched:
         obj = session.identity_map.get(identity_key(Job, job_id))
         if obj is not None:
-            session.expire(obj, ["last_seen_at", "missed_polls", "closed_at"])
+            session.expire(obj, ["last_seen_at", "missed_polls", "closed_at", "valid_through"])
 
     if flip_later:
         session.flush()  # the board's new jobs need their ids

@@ -1,6 +1,7 @@
 """Hourly work beside discovery: real names for boards still named after their slug (from aggregator jobs
 that link to them, then by asking the board), closing jobs of switched-off
-sources that nobody can check any more, the AI visa reader, location blasting (`blasting`, every 3 hours), and the next batch of Phenom careers sites
+sources that nobody can check any more, jobs past their own apply-by date, the AI visa reader, location blasting
+(`blasting`, every 3 hours), and the next batch of Phenom careers sites
 (`phenom_rollout`, only once the last batch loaded cleanly). Each part fails on its own.
 
 Run by the discovery worker after each discovery run (lanes.run_discovery_once) and by main.run_discovery in the
@@ -18,7 +19,7 @@ log = logging.getLogger(__name__)
 
 def run() -> dict:
     from app.pipeline import blasting, board_lists, icims_jibe, phenom_rollout, source_names, visa_reader
-    from app.pipeline.poller import close_stale_of_disabled
+    from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
 
     out: dict = {}
     # The AI visa reader first (about 6 minutes at most), naming last: a naming run asks each Workday board for
@@ -26,6 +27,8 @@ def run() -> dict:
     # limits, so it does 100 boards an hour.
     for key, fn in (("visa_reader", lambda s: visa_reader.run_once(s)),
                     ("closed_from_disabled", lambda s: close_stale_of_disabled(s, datetime.now(timezone.utc))),
+                    # jobs whose own apply-by date has passed, unless a working complete board still lists them
+                    ("closed_past_deadline", lambda s: close_past_deadline(s, datetime.now(timezone.utc))),
                     ("phenom_rollout", lambda s: phenom_rollout.step(s)),
                     ("radancy_rollout", lambda s: phenom_rollout.step(s, platform="radancy")),
                     ("icims_to_jibe", lambda s: icims_jibe.step(s)),
