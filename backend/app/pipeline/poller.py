@@ -585,7 +585,7 @@ def _due(company: Company, now: datetime) -> bool:
         return False
     if company.last_polled_at is None:
         return True
-    interval = adapter.min_interval_minutes
+    interval = adapter.interval_for(company.slug or "")
     factor = activity_factor(company)
     if factor > 1:  # boards with no interval of their own (Greenhouse, Lever...) go at the lane's poll pace
         interval = max(interval, settings.poll_minutes) * factor

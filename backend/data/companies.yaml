@@ -661,6 +661,11 @@
 - name: 'Google Jobs: entry-level software engineer'
   ats: jsearch
   slug: query=entry level software engineer jobs in USA&date_posted=today
+# Tesla's careers site refuses every reader (HTTP 403, robots.txt too), so its new IT jobs come from Google Jobs:
+# once a day, 10 results (2026-11 budget: 200 requests a month; the two searches above every 10 h).
+- name: 'Google Jobs: Tesla'
+  ats: jsearch
+  slug: query=Tesla jobs in USA&date_posted=today&every=1440&employer=Tesla
 
 # --- SimplifyJobs GitHub lists (new-grad + internships, refreshed many times a day). Their links also
 # reveal hundreds of company boards, which the poller starts tracking directly (pipeline/harvest.py).

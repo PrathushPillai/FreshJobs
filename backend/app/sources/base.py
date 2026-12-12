@@ -40,6 +40,10 @@ class Adapter(ABC):
     aggregator: bool = False
     # Minimum minutes between polls of one source (rate limits / provider etiquette). 0 = every poll.
     min_interval_minutes: int = 0
+
+    def interval_for(self, slug: str) -> int:
+        """Minimum minutes between polls of this source; a platform may let one source set its own (JSearch)."""
+        return self.min_interval_minutes
     # Minutes between checks of a board with no open jobs in the bulk lane (None = settings.idle_poll_minutes).
     empty_interval_minutes: int | None = None
     # True: this platform's interval grows with how long a board has been quiet (poller.QUIET_FACTORS: x1 if it

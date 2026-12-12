@@ -8,7 +8,10 @@ how LinkedIn-only jobs get into the feed without scraping LinkedIn. Each source 
       slug: "query=data analyst jobs in USA&date_posted=today"
 
 Any JSearch /search parameter can go in the slug (query, date_posted, employment_types, job_requirements,
-remote_jobs_only, country, num_pages...). Needs JSEARCH_API_KEY (free tier: 200 requests/month).
+remote_jobs_only, country, num_pages...), plus our own `every=MINUTES` (that search's own interval) and
+`employer=NAME` (keep only jobs whose employer name starts with it), neither sent to the API: a daily search for one
+employer whose site refuses readers (Tesla, 2026-12-11; "Tesla data OR software jobs" found only jobs mentioning
+Tesla, "Tesla jobs in USA" found Tesla's own). Needs JSEARCH_API_KEY (free tier: 200 requests/month).
 """
 
 from urllib.parse import parse_qsl
@@ -48,11 +51,18 @@ class JSearchAdapter(Adapter):
     def min_interval_minutes(self) -> int:  # type: ignore[override]
         return settings.jsearch_min_interval_minutes
 
+    def interval_for(self, slug: str) -> int:
+        every = dict(parse_qsl(slug)).get("every", "")
+        return int(every) if every.isdigit() else self.min_interval_minutes
+
     def is_configured(self) -> bool:
         return bool(settings.jsearch_api_key)
 
     async def fetch(self, client: httpx.AsyncClient, slug: str, **_) -> list[NormalizedJob]:
-        params = {"date_posted": "today", "num_pages": "1", "country": "us", **dict(parse_qsl(slug))}
+        ours = ("every", "employer")  # our own settings, never sent to the API
+        params = {"date_posted": "today", "num_pages": "1", "country": "us",
+                  **{k: v for k, v in parse_qsl(slug) if k not in ours}}
+        employer = dict(parse_qsl(slug)).get("employer", "").lower()
         resp = await client.get(
             API,
             params=params,
@@ -63,12 +73,16 @@ class JSearchAdapter(Adapter):
         data = body.get("data") if isinstance(body, dict) else None
         if isinstance(data, dict):  # some responses nest the list
             data = data.get("jobs") or data.get("data")
+        if data is None and isinstance(body, dict) and body.get("status") == "OK":
+            data = []  # no results: the answer carries no "data" at all
         if not isinstance(data, list):
             raise ValueError(f"unexpected JSearch response: {str(body)[:200]}")
         jobs = []
         for j in data:
             if not isinstance(j, dict) or not j.get("job_id"):
                 continue
+            if employer and not (j.get("employer_name") or "").lower().startswith(employer):
+                continue  # "Tesla jobs" also finds jobs that only mention Tesla
             place = ", ".join(x for x in (j.get("job_city"), j.get("job_state"), j.get("job_country")) if x)
             publisher = j.get("job_publisher") or ""
             jobs.append(
