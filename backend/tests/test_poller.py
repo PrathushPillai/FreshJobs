@@ -568,7 +568,7 @@ def test_pacing_is_off_by_default_so_every_board_keeps_its_pace(now, monkeypatch
     assert poller.settings.activity_pacing is False
     monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
     monkeypatch.setitem(poller._activity, "max_id", {3: 100})  # posted long ago
-    board = Company(id=3, name="B3", ats="greenhouse", slug="b3", last_status="ok (5 open)")
+    board = Company(id=3, name="B3", ats="lever", slug="b3", last_status="ok (5 open)")
     board.last_polled_at = now - timedelta(minutes=6)
     assert poller.activity_factor(board) == 1 and poller._due(board, now)
 
@@ -582,12 +582,28 @@ def test_paylocity_is_paced_by_activity_even_with_pacing_off(now, monkeypatch):
     monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
     monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100, 4: 100})
     boards = [Company(id=i, name=f"P{i}", ats="paylocity", slug=f"p{i}", last_status="ok (5 open)") for i in (1, 2, 3)]
-    other = Company(id=4, name="G", ats="greenhouse", slug="g", last_status="ok (5 open)")
+    other = Company(id=4, name="A", ats="ashby", slug="a", last_status="ok (5 open)")
     for b in boards + [other]:
         b.last_polled_at = now - timedelta(minutes=20)
     assert [poller.activity_factor(b) for b in boards + [other]] == [1, 2, 4, 1]
     assert [poller._due(b, now) for b in boards] == [True, False, False]  # 15, 30, 60 minutes
     assert poller._due(other, now)
+
+
+def test_greenhouse_is_paced_by_activity(now, monkeypatch):
+    """Greenhouse's accepted rate can't cover ~6,200 boards every 5 minutes (2026-12-11): a board that posted today
+    is due every poll, this week every 10 minutes, a quiet one every 20."""
+    from app.pipeline import poller
+
+    monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
+    monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100})
+    boards = [Company(id=i, name=f"G{i}", ats="greenhouse", slug=f"g{i}", last_status="ok (5 open)") for i in (1, 2, 3)]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=6)
+    assert [poller._due(b, now) for b in boards] == [True, False, False]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=12)
+    assert [poller._due(b, now) for b in boards] == [True, True, False]
 
 
 def test_boards_that_posted_lately_get_fetch_slots_first(now, monkeypatch):

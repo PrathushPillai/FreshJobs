@@ -74,6 +74,20 @@ def test_location_facets(client):
     assert {s["name"] for s in facets["states"]} == {"TX", "WA"}
 
 
+def test_location_counts_leave_out_non_it_jobs(client, session, now):
+    """The picker counts what the IT feed shows (2026-12-11): a line cook in Dallas adds no Dallas or TX count."""
+    from app import main
+
+    acme = session.query(Company).filter_by(slug="acme").one()
+    process_company(session, acme, [nj("1", "Data Analyst", "Austin, TX"), nj("6", "Line Cook", "Dallas, TX")],
+                    get_prefs(session), now)
+    session.commit()
+    main._facets.update(at=None, rows=[])
+    facets = client.get("/api/facets/locations", params={"country": "United States", "state": "TX"}).json()
+    assert {c["name"]: c["count"] for c in facets["states"]}["TX"] == 1
+    assert "Dallas" not in {c["name"] for c in facets["cities"]}
+
+
 def test_experience_filters(client):
     assert titles(client.get("/api/jobs", params={"exp_levels": "senior"})) == ["Senior Software Engineer"]
     assert titles(client.get("/api/jobs", params={"exp_levels": "entry"})) == ["Data Analyst"]

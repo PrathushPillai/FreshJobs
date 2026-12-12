@@ -1210,7 +1210,8 @@ def _place_counts(force: bool = False) -> list[tuple]:
                 _facets["rows"] = session.execute(
                     select(JobLocation.country, JobLocation.state, JobLocation.city, func.count())
                     .join(Job, Job.id == JobLocation.job_id)
-                    .where(Job.closed_at.is_(None), Job.is_repost.is_(False))
+                    # IT only, as the feed shows (2026-12-11): non-IT jobs made the counts look bigger
+                    .where(Job.closed_at.is_(None), Job.is_repost.is_(False), Job.it_role.is_distinct_from("other"))
                     .group_by(JobLocation.country, JobLocation.state, JobLocation.city)
                 ).all()
             _facets["at"] = datetime.now(timezone.utc)
@@ -1532,7 +1533,8 @@ def _compute_suggestions(session: Session, picked: set[str]) -> list[dict]:
             continue
         # Starts from the term's full-text matches (ix_jobs_id_feed) and stops at SUGGESTION_CAP ("2k+"):
         # 40 exact counts over the open-jobs index took 25 s.
-        ids = (select(Job.id).where(text("+jobs.closed_at IS NULL"), text("+jobs.is_repost IS 0"), _fts("fts_s", match),
+        ids = (select(Job.id).where(text("+jobs.closed_at IS NULL"), text("+jobs.is_repost IS 0"),
+                                    text("+jobs.it_role IS NOT 'other'"), _fts("fts_s", match),
                                     exists().where(JobLocation.job_id == Job.id, JobLocation.country == "United States"))
                .limit(SUGGESTION_CAP + 1))
         n = session.scalar(select(func.count()).select_from(ids.subquery())) or 0

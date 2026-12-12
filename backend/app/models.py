@@ -54,10 +54,9 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         UniqueConstraint("company_id", "external_id"),
-        # Covering index for the feed: filters and title search scan this instead of the wide rows
-        # (descriptions make the table ~1 GB), which makes a search ~10x faster.
-        Index("ix_jobs_feed_v2", "closed_at", "is_repost", "no_sponsor", "title", "company_name", "first_seen_at",
-              "listed_at", "posted_at", "remote", "exp_level", "min_years", "h1b_filings", "role_match"),
+        # ix_jobs_feed_v2 (closed_at, is_repost, no_sponsor, title, company_name, ...) was dropped on 2026-12-11
+        # (db._OBSOLETE_INDEXES): 804 MB written on every insert, and no Feed plan read it since titles are
+        # searched through jobs_fts and pages walk the sort indexes below.
         # The feed's two main sorts ("newest found", "most recently posted") read these in order and stop
         # after a page, instead of sorting every open job (~800k) on each request. no_sponsor comes after the
         # sort column: no-sponsorship jobs are shown by default, and with it before the sort column the

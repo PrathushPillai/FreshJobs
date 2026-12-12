@@ -105,7 +105,8 @@ def _add_missing_columns() -> None:
 
 
 # Indexes replaced by new versions in models.py: dropped at startup once the new one exists.
-_OBSOLETE_INDEXES = ["ix_jobs_by_found", "ix_jobs_by_listed"]
+_OBSOLETE_INDEXES = ["ix_jobs_by_found", "ix_jobs_by_listed",
+                     "ix_jobs_feed_v2"]  # unused by any Feed plan, 804 MB of write time (2026-12-11)
 
 
 # Full-text index over job titles and employer names, kept in sync with `jobs` by triggers.
@@ -142,7 +143,6 @@ def get_session():
 # (16 GB), and its disk reads ~10 MB/s, so a search whose pages were never read took 1-16 s the first time and
 # 0.2-0.5 s after. Together these are ~2.5 GB, which fit in the ~6 GB the server leaves free: reading them once
 # at startup (about 5 minutes) and touching them every WARM_EVERY_SECONDS keeps them in the OS file cache.
-# ix_jobs_feed_v2 (800 MB) is left out: no Feed query plan uses it.
 WARM_INDEXES = ["jobs_fts_data", "jobs_fts_idx", "ix_jobs_id_feed", "ix_jobs_by_listed_v2", "ix_jobs_by_found_v2",
                 "ix_job_locations_place_job", "ix_job_locations_job_place", "ix_jobs_by_company", "ix_jobs_by_sponsor"]
 WARM_EVERY_SECONDS = 1800

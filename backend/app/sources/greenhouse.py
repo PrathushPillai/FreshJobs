@@ -89,6 +89,10 @@ class GreenhouseAdapter(Adapter):
     # 10 at once made a pass over ~2,700 boards take ~30 min (2026-11); 25 drew rate limits once there were ~6,000
     # boards (2026-11-23). A pass over 6,000 at 12 is a couple of minutes.
     max_concurrency = 12
+    # Greenhouse accepts ~10 requests a second, so a 5-minute fast poll can't reach all ~6,200 boards: on
+    # 2026-12-11 3,821 waited over 15 minutes (mean 11.6, other platforms ~4). Boards that posted today stay at
+    # every poll, this week every 10 minutes, quiet ones every 20 (poller.QUIET_FACTORS).
+    paced_by_activity = True
 
     async def fetch(
         self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(), **_
