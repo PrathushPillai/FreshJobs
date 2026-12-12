@@ -438,6 +438,24 @@ export interface JobQuery {
 
 /** The backend isn't answering yet (still starting, or stopped): the dev server's proxy replies 500 with
  * an empty body, or the request fails outright. The page shows "starting up" and retries. */
+/** A note the server leaves while it's down on purpose: /maintenance.json, a static file the proxy serves even
+ * with the backend stopped (written and removed by maintenance scripts). */
+export interface Maintenance {
+  message: string
+  until?: string // ISO time it should be back
+}
+
+export async function maintenanceNote(): Promise<Maintenance | null> {
+  try {
+    const res = await fetch(`/maintenance.json?t=${Date.now()}`, { cache: 'no-store' })
+    if (!res.ok) return null
+    const body = await res.json()
+    return typeof body?.message === 'string' ? body : null
+  } catch {
+    return null
+  }
+}
+
 export class BackendDown extends Error {
   constructor() {
     super('FreshJobs is starting up. This can take a few minutes after a restart; the page loads by itself.')
@@ -545,7 +563,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    if (res.status >= 500 && !text.trim()) throw new BackendDown()
+    // The proxy answers 502/503/504 while the backend is stopped (maintenance) or starting: never "logged out".
+    if ((res.status >= 500 && !text.trim()) || [502, 503, 504].includes(res.status)) throw new BackendDown()
     let body: { detail?: unknown } = {}
     try {
       body = JSON.parse(text)

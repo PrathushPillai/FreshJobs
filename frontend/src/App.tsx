@@ -4,6 +4,7 @@ import { api, BackendDown, timeAgo, type User } from './api'
 import { AccountCard, AlertsCard, VerifyEmailBanner } from './components/AccountSettings'
 import Admin from './components/Admin'
 import AuthScreen from './components/AuthScreen'
+import DownScreen from './components/DownScreen'
 import Companies from './components/Companies'
 import Elsewhere from './components/Elsewhere'
 import Feed from './components/Feed'
@@ -113,7 +114,15 @@ export default function App() {
     setTab(t)
     window.scrollTo(0, 0)
   }
-  const me = useQuery({ queryKey: ['me'], queryFn: () => api.me().catch(() => null), retry: false, staleTime: 5 * 60_000 })
+  const me = useQuery({
+    queryKey: ['me'],
+    // Not logged in -> null (the login page). Backend down (maintenance, restart) -> an error: the "down" page,
+    // asked again every 10 s, instead of a login page that couldn't log anyone in (2026-12-12).
+    queryFn: () => api.me().catch((e) => { if (e instanceof BackendDown) throw e; return null }),
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchInterval: (q) => (q.state.status === 'error' ? 10_000 : false),
+  })
   const user = me.data ?? null
 
   // Any request answered 401 (session expired, logged out elsewhere): back to the login screen.
@@ -177,6 +186,7 @@ export default function App() {
       </div>
     )
   }
+  if (me.isError) return <DownScreen />
   if (!user || link.reset) {
     return (
       <AuthScreen
