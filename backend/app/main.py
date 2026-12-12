@@ -317,6 +317,7 @@ class JobOut(BaseModel):
     first_seen_at: datetime
     listed_at: datetime | None
     listed_until: datetime | None
+    valid_through: datetime | None = None  # the posting's own apply-by date (Job.valid_through)
     checked_at: datetime | None
     closed_at: datetime | None
     is_repost: bool

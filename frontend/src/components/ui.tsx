@@ -149,6 +149,20 @@ export function StaleBadge({ on }: { on?: boolean }) {
   return <Badge tone="amber" dot title="Possibly stale: this job has been open much longer than this employer's jobs usually stay open, or the same title keeps being re-listed. Open it to see why.">Possibly stale</Badge>
 }
 
+/** The posting's own apply-by date. Within a week it's amber; once passed, the job is still listed by its board
+ * (jobs whose date passed close unless a working board still lists them), so it says so instead of hiding it. */
+export function ApplyByBadge({ date, closed = false }: { date?: string | null; closed?: boolean }) {
+  if (!date) return null
+  const at = new Date(date)
+  const day = at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(at.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })
+  const left = (at.getTime() - Date.now()) / 86_400_000
+  if (left < -1) {
+    if (closed) return <Badge tone="slate" title="The posting's own apply-by date.">Apply by {day}</Badge>
+    return <Badge tone="amber" dot title={`The posting says to apply by ${day}, but its board still lists it, so it may still take applications. It leaves the feed when the board takes it down.`}>Apply-by date passed ({day})</Badge>
+  }
+  return <Badge tone={left < 7 ? 'amber' : 'slate'} title="The posting's own apply-by date: it leaves the feed after that day.">Apply by {day}</Badge>
+}
+
 /** The usual H-1B wage level of the employer's filings for this kind of role. The FY2027 lottery gives a
  * registration 1 entry at level I up to 4 at level IV. */
 export function WageLevelBadge({ level }: { level?: Job['wage_level'] }) {

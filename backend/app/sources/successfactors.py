@@ -30,7 +30,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob
+from app.sources.base import Adapter, NormalizedJob, parse_deadline
 
 CLASSIC_PAGE = 25
 UNIFY_PAGE = 10
@@ -43,6 +43,7 @@ _ROW_LOCATION = re.compile(r'<span class="jobLocation[^"]*">\s*(.*?)\s*</span>',
 _TOTAL = re.compile(r"Results\s*<b>[^<]*</b>\s*of\s*<b>([\d,]+)</b>")
 _MORE = re.compile(r"\s*\+\s*\d+\s+more\W*$")  # "New York, NY, US, 10001 +3 more…"
 _DATE_POSTED = re.compile(r'itemprop="datePosted"[^>]*content="([^"]+)"')
+_VALID_THROUGH = re.compile(r'itemprop="validThrough"[^>]*content="([^"]+)"')
 
 
 def parse_slug(slug: str) -> tuple[str, list[tuple[str, str]]]:
@@ -239,6 +240,8 @@ class SuccessFactorsAdapter(Adapter):
             job.description = page_description(resp.text)
             date = _DATE_POSTED.search(resp.text)
             job.posted_at = (parse_date(date.group(1)) if date else None) or job.posted_at
+            until = _VALID_THROUGH.search(resp.text)
+            job.valid_through = parse_deadline(until.group(1)) if until else None
             return job
 
         jobs = await asyncio.gather(*(build(j) for j in listed.values()))

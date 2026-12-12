@@ -6,7 +6,7 @@ slug: the subdomain, e.g. "wolve".
 import httpx
 
 from app.pipeline.normalize import html_to_text
-from app.sources.base import Adapter, NormalizedJob
+from app.sources.base import Adapter, NormalizedJob, parse_deadline
 
 SECTIONS = ("description", "key_responsibilities", "skills_knowledge_expertise", "benefits")
 
@@ -37,6 +37,7 @@ class PinpointAdapter(Adapter):
                     remote=(j.get("workplace_type") or "").lower() == "remote",
                     description="\n\n".join(html_to_text(j[s]) for s in SECTIONS if isinstance(j.get(s), str)),
                     department=department,
+                    valid_through=parse_deadline(j.get("deadline_at")),
                 )
             )
         return jobs

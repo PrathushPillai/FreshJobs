@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Date, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import (JSON, Boolean, Date, Float, ForeignKey, Index, Integer, LargeBinary, String, Text,
+                        UniqueConstraint, text)
 from sqlalchemy import DateTime as _DateTime
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -83,6 +84,10 @@ class Job(Base):
               "remote", "exp_level", "min_years", "role_match", "it_role"),
         Index("ix_jobs_by_listed_v2", "closed_at", "is_repost", "listed_at", "first_seen_at", "no_sponsor", "remote",
               "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text", "it_role"),
+        # Open jobs with an apply-by date, for the hourly deadline close (poller.close_past_deadline), index-only.
+        # Partial, so it holds only the jobs that carry one; building it still reads the table once at the first start.
+        Index("ix_jobs_open_deadline", "valid_through", "company_id", "closed_at",
+              sqlite_where=text("closed_at IS NULL AND valid_through IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -116,6 +121,10 @@ class Job(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     missed_polls: Mapped[int] = mapped_column(Integer, default=0)
+    # The posting's own apply-by date (schema.org validThrough, an ATS's close date; sources.base.parse_deadline:
+    # a calendar day is noon UTC of that day). Jobs past it close (poller.close_past_deadline) unless a complete,
+    # working board still lists them; those show "Apply by" with the date passed.
+    valid_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Derived flags
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)

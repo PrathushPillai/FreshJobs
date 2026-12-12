@@ -37,7 +37,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 from app.sources.http_util import bot_user_agent, robots_allows
 
 PAGE_SIZE = 100
@@ -222,6 +222,8 @@ class PhenomAdapter(Adapter):
             remote="remote" in text,
             department=j.get("category") or j.get("department") or "",
             posted_at=parse_iso(j.get("postedDate") or j.get("dateCreated")),
+            # Often already past on jobs the site still lists (27 of 49 dated, 2026-12-12): shown, never closed on.
+            valid_through=parse_deadline(j.get("postingEndDate")),
         )
 
     async def _page_locale(self, client, host: str, cc: str, lang: str) -> tuple[str, str]:
