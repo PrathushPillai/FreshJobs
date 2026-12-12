@@ -96,7 +96,9 @@ _TECH = _words(
     r"system(?:s)? (?:analyst|integrator)", r"database", r"dba", r"sql", r"storage engineer", r"virtualization",
     r"vmware", r"mainframe", r"telecom(?:munications)? engineer", r"linux", r"unix",
     # security
-    r"cyber ?security", r"cyber", r"information security", r"infosec", r"security (?:engineer|architect|analyst|"
+    r"cyber ?security", r"cyber", r"information security", r"infosec", r"information protection",
+    r"html", r"css",  # "HTML/CSS Fresher" (2026-12-11 sample of hidden jobs)
+    r"security (?:engineer|architect|analyst|"
     r"operations|researcher|consultant)", r"soc analyst", r"penetration tester", r"pen tester", r"appsec",
     r"identity (?:and|&) access", r"iam (?:engineer|analyst)", r"threat (?:intelligence|hunter)",
     # IT and enterprise systems

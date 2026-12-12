@@ -7,6 +7,7 @@ import pytest
 from app.pipeline.tech_roles import classify, keep
 
 TECH = [
+    "HTML/CSS Fresher", "Information Protection Advisor",  # missed in a 2026-12-11 sample of hidden jobs
     "Senior Software Engineer", "Data Analyst", "IT Support Specialist", "Machine Learning Engineer",
     "Cybersecurity Analyst", "Cloud Architect", "Python Developer", "Salesforce Administrator", "Help Desk Technician",
     "Network Engineer", "Forward Deployed Engineer", "Member of Technical Staff", "Founding Engineer",
