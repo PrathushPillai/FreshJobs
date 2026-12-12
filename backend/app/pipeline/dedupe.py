@@ -6,7 +6,7 @@ from functools import lru_cache
 from sqlalchemy import inspect, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import Job
+from app.models import Company, Job
 from app.pipeline.normalize import normalize_location, normalize_title
 
 SIMILARITY_THRESHOLD = 0.85
@@ -110,6 +110,8 @@ _REQ_IN_TITLE = re.compile(r"\b(?:req|r|jr)[-#]?(\d+)\b")
 @lru_cache(maxsize=1 << 16)
 def _title_parts(title: str) -> tuple[str, str]:
     t = (title or "").lower().replace("&", " and ")
+    # A level in brackets is part of the role: "Network Engineer (II)" and "(III)" are two openings (2026-12-12).
+    t = re.sub(r"\((i{1,3}|iv|v|vi{1,3}|[1-6])\)", r" \1 ", t)
     t = re.sub(r"\(.*?\)|\[.*?\]", " ", t)  # "(Remote)", "[R12345]", "(f/m/div)"
     t = re.sub(r"\s+", " ", t).strip(" .-–—|:,")
     codes: list[str] = []
@@ -195,11 +197,28 @@ def find_original(
     # By fingerprint alone (it already includes company_key), through ix_jobs_fingerprint, and ids first: with
     # company_key in the WHERE, SQLite walked the employer's index and read every recent job's row, and the full
     # rows of every match (up to 890 per fingerprint) were loaded to take the first (2026-11-11 profile).
-    same_fp_id = next((job_id for job_id in session.scalars(
-        select(Job.id).where(Job.fingerprint == fp, recent).order_by(Job.first_seen_at)
-    ) if job_id not in same_poll_ids), None)
-    if same_fp_id is not None:
-        return _loaded(session, same_fp_id)
+    my_code = title_code(title)
+    if not my_code:
+        same_fp_id = next((job_id for job_id in session.scalars(
+            select(Job.id).where(Job.fingerprint == fp, recent).order_by(Job.first_seen_at)
+        ) if job_id not in same_poll_ids), None)
+        if same_fp_id is not None:
+            return _loaded(session, same_fp_id)
+    else:
+        # The fingerprint ignores a requisition number ("| Req#4801"), so another open requisition on the same
+        # platform in the same place has the same one; those are skipped (`_other_requisition`).
+        for job_id, candidate_title, closed_at in session.execute(
+            select(Job.id, Job.title, Job.closed_at).where(Job.fingerprint == fp, recent).order_by(Job.first_seen_at)
+        ):
+            if job_id in same_poll_ids:
+                continue
+            candidate = _loaded(session, job_id)
+            if candidate is None:
+                continue
+            if closed_at is None and _other_requisition(session, my_code, title_code(candidate_title or ""),
+                                                        company_id, candidate):
+                continue
+            return candidate
 
     # Titles first (a narrow select), descriptions only for the few with the same title: loading every
     # recent job's description at a big employer for each new job was quadratic too.
@@ -221,18 +240,22 @@ def find_original(
             titles[company_key] = by_title
     from app.sources import ADAPTERS
 
-    key, my_code = _title_parts(title)
+    key = _title_parts(title)[0]
     if not description.strip():
         # Nothing to compare a description with: only another source's open copy with the same apply link or city
         # can match. Those are read once per save and title (link and place only, never the job row with its
         # description) and matched in memory: loading each candidate in full for each new job was quadratic,
         # and Dollar Tree's first Phenom scan (thousands of same-title store jobs also open on Workday) kept the
         # slow lane saving one board for hours (2026-11-17 profile: all its time in `_loaded`).
+        codes = {job_id: code for job_id, _, _, code in by_title.get(key, ())}
         for job_id in _same_posting_ids(session, titles, company_key, key, by_title, company_id,
                                         same_poll_ids, url, location):
             candidate = _loaded(session, job_id)
-            if candidate is not None:
-                return candidate
+            if candidate is None:
+                continue
+            if _other_requisition(session, my_code, codes.get(job_id), company_id, candidate):
+                continue
+            return candidate
         return None
 
     mine = shingles(description)  # once, not once per candidate
@@ -256,9 +279,11 @@ def find_original(
         def same_place() -> bool:  # also the same location text the place parser can't read ("United States, Remote")
             return at_same_place() or (normalize_location(location or "") or "-") == normalize_location(candidate.location or "")
 
+        if still_open and _other_requisition(session, my_code, code, company_id, candidate):
+            continue
         if my_code and code and my_code != code and not same_place():
-            # Two requisition numbers in another city ("12347 - Equip Repair Tech" in Alexandria, "05357 - Equip
-            # Repair Tech" in Fredericksburg): two openings, however alike the text.
+            # A closed one in the same place may be a repost under a new number. "12347 - Equip Repair Tech" in
+            # Alexandria, "05357 - Equip Repair Tech" in Fredericksburg: two openings, however alike the text.
             continue
         if (board_id == company_id and _normalized(candidate.title or "") != _normalized(title)
                 and not same_place()):
@@ -282,6 +307,16 @@ def find_original(
             if (aggregator or other_aggregator or short) and at_same_place():
                 return candidate
     return None
+
+
+def _other_requisition(session, my_code: str, code: str | None, company_id, candidate: Job) -> bool:
+    """Two different open requisition numbers on the same platform are two openings, even in one place: an
+    employer with two Jobvite boards lists "Req#4806" and "Req#4807" in Germantown under one title (2026-12-12).
+    Across platforms the numbers may come from different systems (Oracle's and Radancy's), so they don't decide."""
+    if not (my_code and code and my_code != code) or company_id is None:
+        return False
+    mine = session.get(Company, company_id)
+    return mine is not None and candidate.company is not None and mine.ats == candidate.company.ats
 
 
 def _same_posting_ids(session, titles, company_key, key, by_title, company_id, same_poll_ids, url, location):

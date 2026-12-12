@@ -69,6 +69,7 @@ def test_title_key_matches_one_role_written_two_ways(a, b):
     ("Senior Project Manager - Columbus, OH", "Senior Project Manager"),
     ("Software Engineer in Test", "Software Engineer"),
     ("Engineer - Search, ML", "Engineer"),
+    ("Network Engineer (II) | Req#4807", "Network Engineer (III) | Req#4806"),  # a level in brackets
 ])
 def test_title_key_keeps_different_roles_apart(a, b):
     assert title_key(a) != title_key(b)
@@ -152,6 +153,19 @@ def test_different_requisition_numbers_elsewhere_are_two_openings(session, now):
                                                    job("r2", "06000 - Equip Repair Tech", "Fredericksburg, VA")],
                                   prefs, now + timedelta(hours=2))
     assert same_city.is_repost and same_city.events[0].kind == "duplicate"
+
+
+def test_two_open_requisitions_on_one_platform_in_one_place_are_two_openings(session, now):
+    # An employer with two Jobvite boards: "Req#4813" on one is not a copy of the open "Req#4801" on the other.
+    prefs, [one, two] = boards(session, now, "jobvite", "jobvite")
+    process_company(session, one, [job("1", "Senior Cyber Security Analyst | Req#4801", "Germantown, MD")], prefs, now)
+    [other] = process_company(session, two, [job("2", "Senior Cyber Security Analyst | Req#4813", "Germantown, MD")],
+                              prefs, now + timedelta(hours=1))
+    assert not other.is_repost
+    [copy] = process_company(session, two, [job("2", "Senior Cyber Security Analyst | Req#4813", "Germantown, MD"),
+                                            job("3", "Senior Cyber Security Analyst | Req#4801", "Germantown, MD")],
+                             prefs, now + timedelta(hours=2))
+    assert copy.is_repost  # the same requisition on the second board is a copy
 
 
 def test_jobs_on_an_employer_hosted_greenhouse_page_are_not_one_link(session, now):
