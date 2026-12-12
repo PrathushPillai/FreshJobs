@@ -9,6 +9,7 @@ from app.pipeline.tech_roles import classify, keep
 TECH = [
     "Staff Software Engineer, CNC Programming", "Technical Data Analyst - CMM", "Automation Engineer (Cisco CNC Upgrade)",
     "HTML/CSS Fresher", "Information Protection Advisor",  # missed in a 2026-12-11 sample of hidden jobs
+    "Nurse Informaticist", "Clinical Informatics Specialist",  # clinical informatics is IT (2026-12-12)
     "Senior Software Engineer", "Data Analyst", "IT Support Specialist", "Machine Learning Engineer",
     "Cybersecurity Analyst", "Cloud Architect", "Python Developer", "Salesforce Administrator", "Help Desk Technician",
     "Network Engineer", "Forward Deployed Engineer", "Member of Technical Staff", "Founding Engineer",
@@ -36,6 +37,12 @@ OTHER = [
     "Experienced Business Developer / Sales Leader - Commercial Landscape Maintenance",
     "Integration Specialist \u2013 12V Vehicle Electronics Installer",
     "Destination Specialist / Program Developer \u2013 Australia/New Zealand",
+    "Behavior Tech / Registered Behavior Technician (RBT)",
+    "Nail Designer/Manicurist",
+    "Per Diem Clinical Research Nurse - Home Visits",
+    "Work From Home - Research Panelist and Focus Group",
+    "Consumer Opinion Research Participant",
+    "Wind Turbine Technician - Tech One Program",
     "Data Entry Clerk", "Security Officer Armed Patrol", "Target Security Specialist", "Store Associate",
     "Mechanical Engineer", "Registered Nurse", "Maintenance Technician", "Paramedic", "QA Inspector",
     "Senior Accountant", "HVAC Technician", "Waiter", "Ruby Tuesday Server", "Make it happen Associate",

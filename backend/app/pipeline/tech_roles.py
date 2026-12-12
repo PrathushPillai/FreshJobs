@@ -31,7 +31,7 @@ def _words(*patterns: str) -> re.Pattern:
 # before it.
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",  # "eDiscovery Litigation Technologist" is legal IT
                      r"information (?:systems? )?security", r"isso", r"issm", r"chief information security officer",
-                     r"ciso")
+                     r"ciso", r"informatic\w*")  # "Nurse Informaticist", "Clinical Informatics Specialist"
 
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
@@ -46,6 +46,10 @@ _NOT_TECH = _words(
     # "Experienced Business Developer", "12V Vehicle Electronics Installer", a travel "Program Developer".
     r"coffee shop", r"attorney", r"reporter", r"bureau chief", r"journalist", r"php/iop", r"partial hospitali[sz]ation",
     r"curriculum developer", r"business developer", r"vehicle electronics", r"12v", r"destination specialist",
+    # 2026-12-12, from the first location-blasting pass: ABA "Behavior Tech / RBT", "Nail Designer/Manicurist",
+    # "Per Diem Clinical Research Nurse", paid research-panel gigs, "Wind Turbine Technician".
+    r"behaviou?r(?:al)? tech\w*", r"rbt", r"manicurist", r"nail (?:designer|technician|tech|artist)", r"research nurse",
+    r"(?:research|study|survey) (?:participant|panelist)", r"panelist", r"focus group", r"turbine technician",
     # "Tech" as short for technician in care and trades (2026-12-02): "tech" alone is kept as "edge", so
     # "Pharmacy Tech", "CT Tech" and "HVAC Tech" reached the IT feed while "Pharmacy Technician" didn't (seen in
     # Corewell Health's and Memorial Hermann's lists). "IT Tech", "Network Tech", "Desktop Support Tech" stay IT.
