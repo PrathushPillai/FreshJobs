@@ -225,6 +225,20 @@ def _found(result: tuple[int, ...] | None) -> str:
     return f"us:{result[1]}" + (f" it:{result[2]}" if len(result) > 2 else "")
 
 
+# Test and sandbox boards (2026-12-12: the nightly check added SmartRecruiters' "Rhaegal - Arago Sandbox", 587 sample
+# jobs, and a Rippling "Dunder Mifflin<guid>" board of test postings; Gem's vercel-ats-sandbox before that).
+_TEST_BOARD = re.compile(r"sandbox|(?<![a-z])(?:test|demo|dummy)(?![a-z])|dunder[ -]?mifflin", re.I)
+_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def is_test_board(ats: str, slug: str, name: str = "") -> bool:
+    """A sandbox, test or demo board, or a slug with a GUID glued on (a copy an ATS made for testing). Paylocity and
+    ADP boards are GUIDs by design."""
+    if _TEST_BOARD.search(slug.replace("_", "-")) or _TEST_BOARD.search(name or ""):
+        return True
+    return ats not in ("paylocity", "adp") and bool(_GUID.search(slug))
+
+
 async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = None, dry_run: bool = False,
                            limit: int | None = None, max_add: int | None = None, it_only: bool = False,
                            candidates: list[tuple[str, str]] | None = None) -> int:
@@ -245,7 +259,8 @@ async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = N
             select(ProbeCache.company_key, ProbeCache.probed_at, ProbeCache.found)
             .where(ProbeCache.company_key.like("bl:%"))) if at and at >= since}
     untracked = [(a, s) for a, s in candidates
-                 if a in SUPPORTED and (not only or a in only) and board_key(a, s) not in tracked]
+                 if a in SUPPORTED and (not only or a in only) and board_key(a, s) not in tracked
+                 and not is_test_board(a, s, LIST_NAMES.get(board_key(a, s), ""))]
     # Checked recently (a dry run, or a run cut short): its verdict stands, and a board with US jobs is added.
     def key(a: str, s: str) -> str:
         return f"bl:{a}:{s.lower()}"

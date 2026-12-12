@@ -30,7 +30,12 @@ KEPT_EDGE = [
     "Data Acquisition Lead", "Delivery Engineer, Frontier Data Products", "Senior Robotics Engineer, Data Collection",
 ]
 OTHER = [
-    "CNC Programmer", "CNC Machinist/Programmer", "QA CMM Programmer / Inspector",
+    "CNC Programmer", "CNC Machinist/Programmer", "QA CMM Programmer / Inspector", "Manager at Bongo Java Coffee Shop",
+    "Corporate Attorney \u2013 M&A, AI & Emerging Technology", "Reporter, Cybersecurity",
+    "2027 AWA Internship & Practicum: Work with Adolescents in a PHP/IOP Setting", "Sr. MCAT Curriculum Developer",
+    "Experienced Business Developer / Sales Leader - Commercial Landscape Maintenance",
+    "Integration Specialist \u2013 12V Vehicle Electronics Installer",
+    "Destination Specialist / Program Developer \u2013 Australia/New Zealand",
     "Data Entry Clerk", "Security Officer Armed Patrol", "Target Security Specialist", "Store Associate",
     "Mechanical Engineer", "Registered Nurse", "Maintenance Technician", "Paramedic", "QA Inspector",
     "Senior Accountant", "HVAC Technician", "Waiter", "Ruby Tuesday Server", "Make it happen Associate",

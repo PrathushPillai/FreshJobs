@@ -41,6 +41,11 @@ _NOT_TECH = _words(
     r"(?:qa|quality) (?:inspector|technician|auditor|control)", r"cable (?:technician|installer)",
     r"loss prevention", r"medical (?:coder|coding)", r"technologist", r"med tech", r"radiology tech",
     r"(?:product|event) demonstrat\w*", r"retail display installer",
+    # 2026-12-12, from the nightly board-list check: "Manager at Bongo Java Coffee Shop", "Corporate Attorney - M&A, AI",
+    # "Reporter, Cybersecurity", a "PHP/IOP" (partial hospitalisation) internship, "Sr. MCAT Curriculum Developer",
+    # "Experienced Business Developer", "12V Vehicle Electronics Installer", a travel "Program Developer".
+    r"coffee shop", r"attorney", r"reporter", r"bureau chief", r"journalist", r"php/iop", r"partial hospitali[sz]ation",
+    r"curriculum developer", r"business developer", r"vehicle electronics", r"12v", r"destination specialist",
     # "Tech" as short for technician in care and trades (2026-12-02): "tech" alone is kept as "edge", so
     # "Pharmacy Tech", "CT Tech" and "HVAC Tech" reached the IT feed while "Pharmacy Technician" didn't (seen in
     # Corewell Health's and Memorial Hermann's lists). "IT Tech", "Network Tech", "Desktop Support Tech" stay IT.

@@ -255,3 +255,15 @@ def test_refresh_step_runs_once_a_night_without_workday(session, monkeypatch):
     assert "workday" not in kw["only"] and "smartrecruiters" in kw["only"]
     assert kw["it_only"] and kw["limit"] == board_lists.REFRESH_CHECKS and kw["max_add"] == board_lists.REFRESH_MAX_ADD
     assert session.get(ProbeCache, "boardlists:2026-12-12").found == "added:7"
+
+
+def test_test_and_sandbox_boards_are_never_added():
+    from app.pipeline.board_lists import is_test_board
+    assert is_test_board("smartrecruiters", "RhaegalSandbox", "Rhaegal - Arago Sandbox")
+    assert is_test_board("rippling", "dunder-mifflin2b318e3b-60f0-4d80-98c0-8f70fa8cccf6")
+    assert is_test_board("gem", "vercel-ats-sandbox")
+    assert is_test_board("greenhouse", "acme-test")
+    assert not is_test_board("bamboohr", "altiustestprep1")
+    assert not is_test_board("greenhouse", "testrail")
+    assert not is_test_board("rippling", "latentai-careers")
+    assert not is_test_board("paylocity", "c1f736ba-2df6-4f47-95f4-117e45c82e0d")
