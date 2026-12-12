@@ -176,7 +176,7 @@ def test_vet_reads_one_list_request():
         async with httpx.AsyncClient() as client:
             return await vet(client, "comeet", SLUG)
 
-    assert asyncio.run(go()) == (4, 3)
+    assert asyncio.run(go()) == (4, 3, 2)  # seen, US, US IT (the account executive is not IT)
     assert len(route.calls) == 1
 
 
