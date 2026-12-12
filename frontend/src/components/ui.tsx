@@ -117,14 +117,18 @@ export function EmployerKindBadge({ kind }: { kind: Job['employer_kind'] }) {
   return null
 }
 
-/** A listing big job sites would refuse: a possible scam (pay to start, deposit our check, interview on Telegram)
- * or commission-only sales recruiting (MLM). Shown with a warning, never hidden unasked; More can hide them. */
-export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | null }) {
+/** A listing big job sites would refuse: a possible scam (pay to start, deposit our check, interview on Telegram),
+ * commission-only sales recruiting (MLM), or one of many word-for-word copies of a posting across cities (location
+ * blasting, backend pipeline/blasting). Shown with a warning, never hidden unasked; More can hide them. */
+export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | 'blast' | null }) {
   if (flag === 'scam') {
     return <Badge tone="red" dot title="This posting has a common scam sign: paying to start, depositing a check and sending money on, reshipping packages, or an interview over Telegram or WhatsApp. Honest employers never ask you for money. More → Hide possible scams leaves these out.">Possible scam</Badge>
   }
   if (flag === 'mlm') {
     return <Badge tone="red" dot title="This reads like commission-only sales recruiting (network marketing, 'be your own boss', unlimited income) rather than a salaried job. More → Hide possible scams leaves these out.">Sales recruiting (MLM)</Badge>
+  }
+  if (flag === 'blast') {
+    return <Badge tone="amber" dot title="This employer lists this same posting, word for word, in 10 or more places (or a remote job under many towns). Usually that is one opening, or a pool of candidates, behind many listings; Indeed bans it as location blasting. More → Hide possible scams, MLM & mass-posted ads leaves these out.">Same ad in many cities</Badge>
   }
   return null
 }

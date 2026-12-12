@@ -139,7 +139,8 @@ class Job(Base):
     # Certified H-1B filings by this employer in the imported DOL data (None = not computed yet).
     # "consultancy", "staffing" or ""/NULL (h1b.job_employer_kind): a badge, and the opt-in hide filter.
     employer_kind: Mapped[str | None] = mapped_column(String(12), nullable=True)
-    # "scam" or "mlm" (pipeline/listing_quality.listing_flag): a red badge, and the opt-in hide filter.
+    # "scam" or "mlm" (pipeline/listing_quality.listing_flag): a red badge, and the opt-in hide filter. "blast": one of
+    # many copies of one posting across cities (pipeline/blasting, upkeep): an amber badge, the same hide filter.
     listing_flag: Mapped[str | None] = mapped_column(String(12), nullable=True)
     # Is it an IT job (pipeline/tech_roles.classify_job): "tech", "edge" (could be IT: kept), "other" (clearly not
     # IT: hidden from the feed and alerts by default), "kept" (a person said it's IT: never relabelled), or NULL

@@ -362,6 +362,8 @@ FLOOD_MAX_SHARE = 0.3  # past this share it's a flood even with all different ti
 FOREIGN_ALLOWED = 3  # jobs abroad in the US feed (the location rules missed a format)
 DUPLICATES_ALLOWED = 5  # one posting shown twice (from two sources)
 SLUG_NAME_SHARE = 0.15  # employers shown by a board's code name ("Tjx", "Acadiahealthcare")
+BLAST_SAMPLE_COPIES = 5  # an employer with this many same-title jobs among the newest is checked for blasting
+BLAST_FEED_MIN = 20  # copies of one employer's blasted postings among the newest US jobs that warn
 
 
 def _feed_sample(session) -> list:
@@ -377,8 +379,8 @@ def check_feed_content(session) -> list[Check]:
     """What people actually see, read the way a person would: the newest jobs in the US feed.
 
     Code tests use made-up jobs and the portal check only proves the pages answer; these catch bad data:
-    junk titles, places abroad in the US feed, one posting shown twice, one source flooding the feed, and
-    employers shown by a board's code name.
+    junk titles, places abroad in the US feed, one posting shown twice, one source flooding the feed, one
+    employer's posting copied across many places (location blasting), and employers shown by a board's code name.
     """
     from app.pipeline.dedupe import same_posting
     from app.pipeline.filters import is_us_location
@@ -446,6 +448,8 @@ def check_feed_content(session) -> list[Check]:
                          f"{titles} different titles)",
                          {"source": first.company_id, "employer": top_name}))
 
+    out.append(check_blasting(session, rows))
+
     # Boards still named after their slug that source_names hasn't asked for a real name yet ("Viatris" may be the
     # real name: once asked, a board counts as named either way).
     asked = {k for (k,) in session.execute(text("SELECT company_key FROM probe_cache WHERE company_key LIKE 'name:%'"))}
@@ -456,6 +460,39 @@ def check_feed_content(session) -> list[Check]:
                      f"{len(slug_named)} of the newest {n} jobs show the employer by a board's code name ({share:.0%})"
                      + (f", e.g. {slug_named[0].name!r}" if slug_named else "")))
     return out
+
+
+def check_blasting(session, rows) -> Check:
+    """Location blasting among the newest US jobs: one employer's posting copied word for word across many places
+    (pipeline/blasting, by description hash; the flooding check above goes by titles and share). AO Garcia Agency
+    (2026-11-15) and Syms Strategic Group (2026-12-03) were found by hand. Employers with BLAST_SAMPLE_COPIES
+    same-title jobs in the sample are checked over all their open jobs (index-only, then those copies' descriptions);
+    one with BLAST_FEED_MIN copies in the sample warns. The upkeep flags the copies ("Same ad in many cities");
+    poller.BLOCKED_EMPLOYERS blocks an employer for good."""
+    from collections import Counter, defaultdict
+
+    from app.pipeline import blasting
+
+    n = len(rows)
+    titles: dict[str, Counter] = defaultdict(Counter)
+    for r in rows:
+        if r.company_key:
+            titles[r.company_key][blasting.title_key(r.title or "")] += 1
+    keys = sorted(k for k, c in titles.items() if max(c.values()) >= BLAST_SAMPLE_COPIES)
+    blasts = blasting.find_blasts(session, keys) if keys else []
+    copies = {j: b for b in blasts for j in b.job_ids}
+    in_feed = Counter(r.company_key for r in rows if r.id in copies)
+    if not in_feed:
+        return Check("location blasting", "ok", f"no employer lists one posting in many places among the newest {n} jobs")
+    key, k = in_feed.most_common(1)[0]
+    mine = [b for b in blasts if b.company_key == key]
+    big = max(mine, key=lambda b: len(b.job_ids))
+    name = big.company_name or key
+    return Check("location blasting", "warn" if k >= BLAST_FEED_MIN else "ok",
+                 f"{name} lists the same posting in many places: {k} of the newest {n} US jobs are copies "
+                 f"({len(mine)} postings, e.g. {big.title!r} {len(big.job_ids)} times in {big.places} places; "
+                 f"{big.reason})", {"employer": name, "company_key": key, "copies_in_feed": k,
+                                     "postings": len(mine), "copies": sum(len(b.job_ids) for b in mine)})
 
 
 def _multi_employer() -> set[str]:
@@ -541,12 +578,19 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
 
 
 def _one_alert_per_incident(checks: list[Check]) -> list[Check]:
-    """A platform-wide outage (Workday's block, 2026-11-16 on) also shows as stale boards on that platform and as a
+    """An employer flooding the feed with copies of a posting warns once, as "location blasting". A platform-wide
+    outage (Workday's block, 2026-11-16 on) also shows as stale boards on that platform and as a
     slow lane that can't keep up. Those follow from the "job platforms" warning, which stays the one alert: before,
     all three emailed every 12 hours for the same outage. Another platform going stale, or a lane falling behind
     with no platform-wide outage in its lane, still warns."""
     from app.sources import ADAPTERS
 
+    # An employer blasting one posting across towns is usually also the busiest employer: one warning, not two.
+    blast = next((c for c in checks if c.name == "location blasting" and c.level == "warn"), None)
+    for c in checks:
+        if blast and c.name == "one source flooding" and c.level == "warn" and \
+                c.data.get("employer") == blast.data.get("employer"):
+            c.level, c.detail = "ok", c.detail + " (part of the location blasting warning)"
     outage = next((c for c in checks if c.name == "job platforms" and c.level == "warn"), None)
     if outage is None:
         return checks

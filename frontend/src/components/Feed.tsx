@@ -60,7 +60,7 @@ const DEFAULT_FILTERS: Filters = {
   everify_only: false,
   cap_exempt_only: false,
   hide_consultancies: false,  // shown with a badge by default; More can hide them
-  hide_flagged: false,  // possible scams and MLM recruiting: a red badge; More can hide them
+  hide_flagged: false,  // possible scams, MLM recruiting (red badge) and mass-posted copies (amber); More can hide them
   hide_applied: true,  // a job you applied to leaves the feed (as on other job sites); More can show them
   it_only: true,  // FreshJobs is an IT job feed: clearly non-IT jobs hidden; More → "Show non-IT jobs" shows them
   // Shown by default: some employers that say they don't sponsor can still be persuaded. Each such job
@@ -779,7 +779,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 onChange={(v) => stage({ hide_consultancies: v })}
               />
               <Toggle
-                label="Hide possible scams & MLM recruiting"
+                label="Hide possible scams, MLM & mass-posted ads"
                 checked={f.hide_flagged}
                 onChange={(v) => stage({ hide_flagged: v })}
               />

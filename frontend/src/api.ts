@@ -49,7 +49,7 @@ export interface Job {
   /** A consultancy or staffing firm (backend h1b.job_employer_kind): a badge, and the opt-in hide filter. */
   employer_kind: 'consultancy' | 'staffing' | '' | null
   /** "scam" or "mlm" (backend pipeline/listing_quality): a red badge, and the opt-in hide filter. */
-  listing_flag?: 'scam' | 'mlm' | null
+  listing_flag?: 'scam' | 'mlm' | 'blast' | null
   /** Is it an IT job (backend pipeline/tech_roles): 'other' is hidden by default; 'kept' = a person said it's IT. */
   it_role?: 'tech' | 'edge' | 'other' | 'kept' | null
   /** How likely the employer is to sponsor (backend sponsorship.sponsor_likelihood). */

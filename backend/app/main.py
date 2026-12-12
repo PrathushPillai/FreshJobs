@@ -335,7 +335,7 @@ class JobOut(BaseModel):
     baseline: bool
     h1b_filings: int | None
     employer_kind: str | None = None  # "consultancy", "staffing" or empty (h1b.job_employer_kind): a badge
-    listing_flag: str | None = None  # "scam" or "mlm" (pipeline/listing_quality): a red badge
+    listing_flag: str | None = None  # "scam" or "mlm" (pipeline/listing_quality): a red badge; "blast" (pipeline/blasting): amber
     it_role: str | None = None  # "tech", "edge", "other" (hidden by default), "kept" (a person said it's IT)
     # Employer signals (app/employer_signals.py, 2026-12-10): likely cap-exempt (no lottery), this week's new IT
     # jobs against the usual week, whether this job looks stale from our history, and the usual H-1B wage level of
@@ -735,7 +735,7 @@ def list_jobs(
     everify_only: bool = False,  # employers in USCIS's E-Verify list, or whose posting says they use it
     hide_consultancies: bool = False,  # opt-in: leave out consultancies and staffing firms (Job.employer_kind)
     cap_exempt_only: bool = False,  # opt-in: only likely cap-exempt employers (no lottery; employer_signals)
-    hide_flagged: bool = False,  # opt-in: leave out possible scams and MLM recruiting (Job.listing_flag)
+    hide_flagged: bool = False,  # opt-in: leave out possible scams, MLM recruiting and mass-posted ads (Job.listing_flag)
     it_only: bool = True,  # FreshJobs is an IT job feed: leave out clearly non-IT jobs (Job.it_role "other")
     hide_no_sponsor: bool = True,
     show_reposts: bool = False,

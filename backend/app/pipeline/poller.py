@@ -71,7 +71,9 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     job.h1b_filings = sponsor_index(session).filings(job.company_name or "")
     job.employer_kind = job_employer_kind(job.company_name or "", job.company.ats if job.company else "",
                                           sponsor_index(session))
-    job.listing_flag = listing_flag(job.title, job.description)
+    # "blast" (copies of one posting in many cities) is decided across jobs by pipeline/blasting, not from this
+    # job's text: re-reading the job keeps it.
+    job.listing_flag = listing_flag(job.title, job.description) or ("blast" if job.listing_flag == "blast" else None)
     if job.it_role != "kept":  # a person marked it as IT ("This is an IT job"): never relabelled
         job.it_role = classify_job(job.title, job.description)
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]

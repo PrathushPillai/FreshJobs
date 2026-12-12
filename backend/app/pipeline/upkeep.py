@@ -1,6 +1,6 @@
 """Hourly work beside discovery: real names for boards still named after their slug (from aggregator jobs
 that link to them, then by asking the board), closing jobs of switched-off
-sources that nobody can check any more, the AI visa reader, and the next batch of Phenom careers sites
+sources that nobody can check any more, the AI visa reader, location blasting (`blasting`, every 3 hours), and the next batch of Phenom careers sites
 (`phenom_rollout`, only once the last batch loaded cleanly). Each part fails on its own.
 
 Run by the discovery worker after each discovery run (lanes.run_discovery_once) and by main.run_discovery in the
@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import board_lists, icims_jibe, phenom_rollout, source_names, visa_reader
+    from app.pipeline import blasting, board_lists, icims_jibe, phenom_rollout, source_names, visa_reader
     from app.pipeline.poller import close_stale_of_disabled
 
     out: dict = {}
@@ -29,6 +29,8 @@ def run() -> dict:
                     ("phenom_rollout", lambda s: phenom_rollout.step(s)),
                     ("radancy_rollout", lambda s: phenom_rollout.step(s, platform="radancy")),
                     ("icims_to_jibe", lambda s: icims_jibe.step(s)),
+                    # every 3 hours: copies of one posting in many cities get listing_flag "blast"
+                    ("location_blasting", lambda s: blasting.step(s)),
                     ("named_from_aggregators", lambda s: source_names.name_from_aggregators(s)),
                     ("named", lambda s: source_names.name_some(s, limit=100)),
                     # once a day at night: new boards on the community lists (board_lists.refresh_step)
