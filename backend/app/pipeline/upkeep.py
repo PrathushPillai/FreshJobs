@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import icims_jibe, phenom_rollout, source_names, visa_reader
+    from app.pipeline import board_lists, icims_jibe, phenom_rollout, source_names, visa_reader
     from app.pipeline.poller import close_stale_of_disabled
 
     out: dict = {}
@@ -30,7 +30,9 @@ def run() -> dict:
                     ("radancy_rollout", lambda s: phenom_rollout.step(s, platform="radancy")),
                     ("icims_to_jibe", lambda s: icims_jibe.step(s)),
                     ("named_from_aggregators", lambda s: source_names.name_from_aggregators(s)),
-                    ("named", lambda s: source_names.name_some(s, limit=100))):
+                    ("named", lambda s: source_names.name_some(s, limit=100)),
+                    # once a day at night: new boards on the community lists (board_lists.refresh_step)
+                    ("board_lists", lambda s: board_lists.refresh_step(s))):
         try:
             with SessionLocal() as session:
                 out[key] = fn(session)

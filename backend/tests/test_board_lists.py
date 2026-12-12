@@ -233,3 +233,25 @@ def test_vet_judges_a_list_with_no_places_by_its_titles(monkeypatch):
 
     monkeypatch.setitem(sources.ADAPTERS, "avature", NoPlaces())
     assert asyncio.run(vet(None, "avature", "talent.example.org/careers")) == (2, 2, 1)
+
+
+def test_refresh_step_runs_once_a_night_without_workday(session, monkeypatch):
+    from datetime import datetime, timezone
+
+    calls = []
+
+    async def fake(client, **kw):
+        calls.append(kw)
+        return 7
+
+    monkeypatch.setattr(board_lists, "from_board_lists", fake)
+    day = datetime(2026, 12, 12, 15, tzinfo=timezone.utc)  # 10 AM Eastern: not the night window
+    assert board_lists.refresh_step(session, now=day) == "not in the night window"
+    night = datetime(2026, 12, 12, 7, tzinfo=timezone.utc)
+    assert board_lists.refresh_step(session, now=night) == {"added": 7}
+    assert board_lists.refresh_step(session, now=night.replace(hour=8)) == "done today"
+    assert len(calls) == 1
+    kw = calls[0]
+    assert "workday" not in kw["only"] and "smartrecruiters" in kw["only"]
+    assert kw["it_only"] and kw["limit"] == board_lists.REFRESH_CHECKS and kw["max_add"] == board_lists.REFRESH_MAX_ADD
+    assert session.get(ProbeCache, "boardlists:2026-12-12").found == "added:7"

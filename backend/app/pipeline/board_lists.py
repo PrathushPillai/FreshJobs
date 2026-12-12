@@ -41,8 +41,8 @@ OPEN_ATS = f"{RAW}/veresk06/open-ats-feed/main/actor/data/companies.json"
 OPEN_ATS_PROVIDERS = ("greenhouse", "ashby", "lever", "breezy", "recruitee")
 # storesignalhq/ats-job-boards (CC BY 4.0, "StoreSignal ATS job boards directory", refreshed about monthly; added
 # 2026-12-05): ~15,600 boards with at least one open job, found in Common Crawl and checked against each API, as
-# CSV `ats,slug,company_name,open_jobs,board_url,api_url`. Greenhouse 5,347, Ashby 3,322, Recruitee 2,041 and Lever
-# 299 are read; Workable (covered by its job search) and SmartRecruiters (no cheap check here) are not.
+# CSV `ats,slug,company_name,open_jobs,board_url,api_url`. Greenhouse, Ashby, Recruitee, Lever and (since `vet`
+# reads it, 2026-12-05) SmartRecruiters are read; Workable is not (covered by its job search).
 STORESIGNAL = f"{RAW}/storesignalhq/ats-job-boards/main/boards.csv"
 # Employer names the lists give, by board_key: used instead of a name made from the slug when a board is added.
 LIST_NAMES: dict[tuple[str, str], str] = {}
@@ -311,3 +311,39 @@ async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = N
     log.info("board lists: %d boards with US %sjobs (%d from earlier checks)%s%s", len(good), "IT " if it_only else "", len(cached),
              " (dry run: not added)" if dry_run else " added", f"; {waiting} more wait for the next run" if waiting else "")
     return len(good)
+
+
+# The daily refresh (2026-12-12, the user's request): the lists grow (StoreSignal monthly, Riley daily) and a "no"
+# verdict expires after RECHECK_DAYS, but nothing ran from_board_lists after the first rollouts, so new boards on
+# the lists were never added. Once a day, in the night's quiet hours (UTC), the hourly upkeep checks up to
+# REFRESH_CHECKS slugs not checked in 30 days (the 30-day expiry spreads ~56k slugs over the month) and adds up to
+# REFRESH_MAX_ADD boards with a US clearly-IT job. Workday is left out: its Cloudflare challenge would save "no"
+# for 30 days.
+REFRESH_HOURS_UTC = range(6, 11)  # 1-6 AM Eastern
+REFRESH_CHECKS = 3000
+REFRESH_MAX_ADD = 100
+
+
+def refresh_step(session, now: datetime | None = None) -> dict | str:
+    """One daily run of the board-list check (see above); the hourly upkeep calls it every hour."""
+    from app.sources import http_util
+
+    now = now or datetime.now(timezone.utc)
+    if now.hour not in REFRESH_HOURS_UTC:
+        return "not in the night window"
+    marker = f"boardlists:{now.date().isoformat()}"
+    if session.get(ProbeCache, marker):
+        return "done today"
+    session.merge(ProbeCache(company_key=marker, probed_at=now, found="started"))
+    session.commit()
+
+    async def go() -> int:
+        async with http_util.client(timeout=30, follow_redirects=True,
+                                    headers={"User-Agent": http_util.bot_user_agent()}) as client:
+            return await from_board_lists(client, only=[a for a in SUPPORTED if a != "workday"], it_only=True,
+                                          limit=REFRESH_CHECKS, max_add=REFRESH_MAX_ADD)
+
+    added = asyncio.run(go())
+    session.merge(ProbeCache(company_key=marker, probed_at=datetime.now(timezone.utc), found=f"added:{added}"))
+    session.commit()
+    return {"added": added}
