@@ -56,6 +56,12 @@ _NOT_TECH = _words(
     r"floor|trash|linen|housekeeping|environmental services|evs|janitorial|custodial|kitchen|dietary|med)[ -]techs?",
 )
 
+# Machine-tool and inspection programmers (2026-12-12: "CNC Programmer" matched "programmer" and added machine shops
+# from SmartRecruiters' job search): "other" unless the title also names software, data or networks ("Staff Software
+# Engineer, CNC Programming", "Technical Data Analyst - CMM", "Automation Engineer (Cisco CNC Upgrade)").
+_MACHINING = _words(r"cnc", r"cmm", r"machinist", r"machiniste")
+_MACHINING_IT = _words(r"software", r"data", r"developer", r"cisco", r"network", r"cloud", r"database", r"it")
+
 _TECH = _words(
     # software
     r"software", r"developer", r"programmer", r"programming", r"coder", r"full[ -]?stack",
@@ -161,6 +167,8 @@ def classify(title: str) -> str:
     if _TECH_FIRST.search(t):
         return "tech"
     if _NOT_TECH.search(t):
+        return "other"
+    if _MACHINING.search(t) and not _MACHINING_IT.search(t):
         return "other"
     if _TECH.search(t) or _IT.search(t):
         return "tech"

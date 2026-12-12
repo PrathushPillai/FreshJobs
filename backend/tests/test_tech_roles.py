@@ -7,6 +7,7 @@ import pytest
 from app.pipeline.tech_roles import classify, keep
 
 TECH = [
+    "Staff Software Engineer, CNC Programming", "Technical Data Analyst - CMM", "Automation Engineer (Cisco CNC Upgrade)",
     "HTML/CSS Fresher", "Information Protection Advisor",  # missed in a 2026-12-11 sample of hidden jobs
     "Senior Software Engineer", "Data Analyst", "IT Support Specialist", "Machine Learning Engineer",
     "Cybersecurity Analyst", "Cloud Architect", "Python Developer", "Salesforce Administrator", "Help Desk Technician",
@@ -29,6 +30,7 @@ KEPT_EDGE = [
     "Data Acquisition Lead", "Delivery Engineer, Frontier Data Products", "Senior Robotics Engineer, Data Collection",
 ]
 OTHER = [
+    "CNC Programmer", "CNC Machinist/Programmer", "QA CMM Programmer / Inspector",
     "Data Entry Clerk", "Security Officer Armed Patrol", "Target Security Specialist", "Store Associate",
     "Mechanical Engineer", "Registered Nurse", "Maintenance Technician", "Paramedic", "QA Inspector",
     "Senior Accountant", "HVAC Technician", "Waiter", "Ruby Tuesday Server", "Make it happen Associate",
