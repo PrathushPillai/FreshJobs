@@ -91,6 +91,27 @@ def test_password_is_hashed_and_sessions_are_hashed(session):
     assert cookie and session.query(AuthSession).one().token_hash != cookie
 
 
+def test_a_login_in_use_is_renewed_and_an_unused_one_ends(session):
+    from datetime import datetime, timezone
+
+    from app.models import AuthSession
+
+    with TestClient(app) as c:
+        sign_up(c, "me@example.test")
+        row = session.query(AuthSession).one()
+        row.expires_at = datetime.now(timezone.utc) + timedelta(days=2)  # signed in 28 days ago, still visiting
+        session.commit()
+        r = c.get("/api/auth/me")
+        assert r.status_code == 200 and "fj_session" in r.headers.get("set-cookie", "")
+        session.expire_all()
+        assert session.query(AuthSession).one().expires_at > datetime.now(timezone.utc) + timedelta(days=29)
+        assert "set-cookie" not in c.get("/api/auth/me").headers  # renewed at most once a day
+        row = session.query(AuthSession).one()
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)  # 30 days without a visit
+        session.commit()
+        assert c.get("/api/auth/me").status_code == 401
+
+
 def test_repeated_failed_logins_are_refused(session):
     with TestClient(app) as c:
         sign_up(c, "me@example.test")
