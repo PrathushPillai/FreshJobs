@@ -541,7 +541,7 @@ def _save_boards(links: list[str], path: str) -> None:
 
 async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: list[str] | None = None,
                           it_only: bool = False, max_add: int | None = None, dry_run: bool = False,
-                          save_to: str | None = None) -> int:
+                          save_to: str | None = None, index_ids: list[str] | None = None) -> int:
     """Boards linked in the newest `indexes` Common Crawl indexes. With `it_only` (2026-12-05) nothing is added
     blind: every board is read once (board_lists.vet) and only those with a US IT job are added, most first.
 
@@ -553,7 +553,8 @@ async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: li
         return 0
     total = 0
     found: list[str] = []
-    for index in [c["id"] for c in info.json()][:indexes]:
+    chosen = index_ids or [c["id"] for c in info.json()][:indexes]  # --index-ids: retry one busy index (2026-12-13)
+    for index in chosen:
         for pattern in patterns or CC_PATTERNS:
             base = f"https://index.commoncrawl.org/{index}-index?url={quote(pattern)}&output=json&fl=url"
             meta = await _cc_get(client, base + "&showNumPages=true")
@@ -622,6 +623,7 @@ def main() -> None:
     sb.add_argument("--dry-run", action="store_true", help="find the boards, save nothing")
     cc = sub.add_parser("commoncrawl")
     cc.add_argument("--indexes", type=int, default=3, help="how many recent monthly crawls to search")
+    cc.add_argument("--index-ids", nargs="*", help="read these crawl ids (e.g. CC-MAIN-2026-30) instead of the newest")
     cc.add_argument("--patterns", nargs="*", help="URL patterns to search (default: every CC_PATTERNS entry)")
     cc.add_argument("--all-platforms", action="store_true", help="also autodiscover.CRAWL_EXTRA's platforms")
     cc.add_argument("--it-only", action="store_true", help="check each board, add only those with US IT jobs")
@@ -676,7 +678,8 @@ def main() -> None:
 
                 patterns = (patterns or CC_PATTERNS) + CRAWL_EXTRA
             return await from_commoncrawl(client, args.indexes, patterns, it_only=args.it_only,
-                                          max_add=args.max_add, dry_run=args.dry_run, save_to=args.save_to)
+                                          max_add=args.max_add, dry_run=args.dry_run, save_to=args.save_to,
+                                          index_ids=args.index_ids)
 
     n = asyncio.run(run())
     print(f"Found {n} new boards (dry run: nothing saved)" if getattr(args, "dry_run", False) else f"Added {n} new boards")
