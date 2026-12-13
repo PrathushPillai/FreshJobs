@@ -534,6 +534,8 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   }, [listKey])
   useEffect(() => {
     if (wide && items?.length && !openedOutside && !items.some((j) => j.id === selected)) setSelected(items[0].id)
+    // An empty result leaves nothing to show: not the job picked before the filter changed (walkthrough 2026-12-13).
+    if (wide && items && items.length === 0 && !openedOutside && selected !== null) setSelected(null)
   }, [wide, items, selected, openedOutside])
 
   const postedLabel = POSTED_WINDOWS.find((w) => w.hours === filters.posted_within_hours)?.label
@@ -877,7 +879,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             <>
               <b className="font-display text-base font-extrabold text-slate-900">{jobs.data.total.toLocaleString()}{jobs.data.total_capped && '+'}</b> jobs{q && <> for “{q}”</>}
               {q && exact && <> · exact title only</>}
-              {q && !exact && related.length > 0 && exactCount.data && (
+              {q && !exact && related.length > 0 && exactCount.data && !exactCount.isPlaceholderData && exactCount.data.total > 0 && (
                 <>
                   {' '}
                   {exactCount.data.total_capped && jobs.data.total_capped ? (

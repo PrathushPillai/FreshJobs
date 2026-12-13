@@ -275,14 +275,16 @@ def _parse_part(part: str) -> list[Place]:
     return [Place(p.city, p.state or state, p.country or country) for p in places]
 
 
-_BRACKET_CODE = re.compile(r"(?<=\w)\s*\(([A-Z]{2})\)(\s*,\s*|\s*$)")
+# A comma after "(XX)" separates two places only when another "City (XX)" follows: "Cordoba (CO), Argentina" keeps its
+# country ("Cordoba, CO, Argentina"); splitting it made CO Colorado (code review, 2026-12-13).
+_BRACKET_CODE = re.compile(r"(?<=\w)\s*\(([A-Z]{2})\)(\s*,\s*(?=[^,()|]*\([A-Z]{2}\))|\s*$)?")
 
 
 def bracket_codes(location: str) -> str:
     """"Tel Aviv (IL)" -> "Tel Aviv, IL", so the code is read the way "City, XX" is (a city abroad whose country code is
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
-    return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if m.group(2).strip() else ""), location or "")
+    return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location or "")
 
 
 def parse_locations(location: str) -> list[Place]:

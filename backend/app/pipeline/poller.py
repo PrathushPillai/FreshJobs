@@ -50,6 +50,9 @@ LAST_SEEN_RESOLUTION = timedelta(hours=24)  # was 6 h: on the cloud server's slo
 # across 1.8M jobs) were a quarter of the fast lane's saving time; aggregators close after stale_days (14), so a day is enough
 
 
+
+UNDATED_BASELINE_AGE = timedelta(days=7)  # a first-scan job with no date: see process_company
+
 def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     """Compute every derived field of a job from its raw data."""
     # A blank line (Lever) or a stub ("Category: … Terms: …" from the SimplifyJobs list) isn't a description.
@@ -498,8 +501,11 @@ def process_company(
             department=nj.department[:200],
             posted_at=nj.posted_at,
             valid_through=valid_through,
-            # On a source's first scan we can't tell when jobs appeared, so fall back to the posted date.
-            first_seen_at=min(nj.posted_at, now) if first_poll and nj.posted_at else now,
+            # On a source's first scan we can't tell when jobs appeared, so fall back to the posted date; an undated
+            # one was already open before we looked, so it is dated UNDATED_BASELINE_AGE back and doesn't top
+            # "newest found" (2026-12-13: 546 of the newest 2,000 feed jobs were first-scan jobs of new Comeet and
+            # Taleo boards: VAST Data 108, UT Southwestern 129).
+            first_seen_at=(min(nj.posted_at, now) if nj.posted_at else now - UNDATED_BASELINE_AGE) if first_poll else now,
             last_seen_at=now,
             listed_earliest=None if first_poll else gap_start,
             baseline=first_poll,

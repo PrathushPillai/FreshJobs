@@ -100,7 +100,9 @@ class ICIMSAdapter(Adapter):
                 break
             listed.update((j["id"], j) for j in fresh)
             page += 1
-        self._capped[slug] = page >= MAX_PAGES and pages > MAX_PAGES
+        # Incomplete whenever pages were left unread: the 100-page cap, or a page with nothing new before the end
+        # (results in no fixed order; code review 2026-12-13). Such a scan closes nothing; its jobs age out.
+        self._capped[slug] = page < pages
 
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
 

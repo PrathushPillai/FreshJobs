@@ -25,6 +25,8 @@ function Recruiters({ jobId }: { jobId: number }) {
   const info = useQuery({ queryKey: ['recruiters', jobId, lookup], queryFn: () => api.recruiters(jobId, lookup) })
   const d = info.data
   const h = d?.hunter
+  // The server-setup note (an API key in .env) is for the admin only (browser walkthrough, 2026-12-13).
+  const isAdmin = (queryClient.getQueryData(['me']) as { is_admin?: boolean } | null | undefined)?.is_admin === true
   const guessed = h?.pattern && h.domain && name ? guessEmail(h.pattern, h.domain, name) : null
 
   return (
@@ -42,7 +44,7 @@ function Recruiters({ jobId }: { jobId: number }) {
       </ul>
 
       <div className="border-t border-slate-100 pt-3">
-        {!d?.hunter_configured && !h && (
+        {!d?.hunter_configured && !h && isAdmin && (
           <p className="text-xs text-slate-500">
             For email lookup, get a free key at hunter.io (25 searches a month), add <code>HUNTER_API_KEY=…</code> to <code>.env</code>, and restart the backend.
           </p>
@@ -229,7 +231,8 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           <EmployerKindBadge kind={j.employer_kind} />
           <ListingFlagBadge flag={j.listing_flag} />
           <StaleBadge on={j.freshness?.verdict === 'stale'} />
-          <UnseenBadge days={j.unseen_days} />
+          {/* Not beside "Apply page is up": the page answering beats the board's listing (walkthrough 2026-12-13). */}
+          {!check.data?.open && <UnseenBadge days={j.unseen_days} />}
           <ApplyByBadge date={j.valid_through} closed={!!j.closed_at} />
           {j.remote && <Badge tone="slate">Remote</Badge>}
           {j.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}

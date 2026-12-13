@@ -278,6 +278,9 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
       if (box.right > width - margin) dx = width - margin - box.right
       if (box.left + dx < margin) dx = margin - box.left
       panel.style.left = `${dx}px`
+      // And inside its height: the choices scroll, the Apply row stays in view (a phone's Visa panel ran to
+      // y=1188 of 812; walkthrough 2026-12-13).
+      panel.style.maxHeight = `${Math.max(240, window.innerHeight - box.top - margin)}px`
     }
     place()
     window.addEventListener('resize', place)
@@ -335,9 +338,9 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
       {open && (
         <div
           ref={panelRef}
-          className="absolute left-0 z-30 mt-2 w-max min-w-[min(15rem,calc(100vw-1rem))] max-w-[min(24rem,calc(100vw-1rem))] animate-rise rounded-2xl bg-white p-3 shadow-2xl shadow-slate-900/15 ring-1 ring-slate-200"
+          className="absolute left-0 z-30 mt-2 flex w-max min-w-[min(15rem,calc(100vw-1rem))] max-w-[min(24rem,calc(100vw-1rem))] animate-rise flex-col rounded-2xl bg-white p-3 shadow-2xl shadow-slate-900/15 ring-1 ring-slate-200"
         >
-          {children}
+          <div className="min-h-0 overflow-y-auto">{children}</div>
           {(onClear || onApply) && (
             <div className="mt-2 flex items-center gap-2 border-t border-slate-100 pt-2">
               {onClear && (

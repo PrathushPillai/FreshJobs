@@ -178,3 +178,21 @@ def test_country_codes_in_brackets_are_read_like_city_comma_code():
     for loc in ("Chicago (IL)", "San Jose (CA)", "Remote (US)", "Austin (TX), Remote", "New York, NY (Hybrid)"):
         assert is_us_location(loc, False), loc
     assert [(p.country, p.city) for p in parse_locations("Tel Aviv (IL)")] == [("Israel", "Tel Aviv")]
+
+
+def test_feed_audit_2026_12_13_places_abroad():
+    from app.pipeline.filters import is_us_location
+    for place in ["CHEYYAR CC, Cheyyar-MSPT, IN", "Madhurantaka, IN", "Erlangen, DE"]:
+        assert not is_us_location(place, False), place
+    for place in ["Indianapolis, IN", "Dover, DE"]:
+        assert is_us_location(place, False), place
+
+
+def test_bracket_code_keeps_a_following_country():
+    """Code review 2026-12-13: "Cordoba (CO), Argentina" was split into "Cordoba, CO | Argentina" (Colorado)."""
+    from app.pipeline.filters import is_us_location
+    from app.pipeline.locations import bracket_codes
+    assert bracket_codes("Cordoba (CO), Argentina") == "Cordoba, CO, Argentina"
+    assert bracket_codes("Oslo (NO), Hamburg (DE)") == "Oslo, NO | Hamburg, DE"
+    for place in ["Cordoba (CO), Argentina", "Ontario (CA), Canada", "Lagos (LA), Nigeria"]:
+        assert not is_us_location(place, False), place

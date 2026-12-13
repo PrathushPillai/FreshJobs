@@ -761,7 +761,8 @@ export const SOURCE_LABELS: Record<string, string> = {
  * `clear()` removed the watched ['me'] query, so the null set afterwards went into a new query nobody watched,
  * and the login screen appeared only 15-25 s later. Set ['me'] first, then drop every other query. */
 export function showLoginScreen(queryClient: QueryClient) {
-  queryClient.cancelQueries()
+  // Not ['me']: cancelling a refetch in flight would restore the logged-in user after the null below.
+  queryClient.cancelQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
   queryClient.setQueryData(['me'], null)
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
 }

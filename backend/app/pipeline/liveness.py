@@ -104,8 +104,12 @@ def _posting_data(html: str) -> bool:
     if ld.get("title"):
         return True
     if "phApp.ddo" in html:
-        detail = phenom.ddo(html).get("jobDetail") or {}
-        return detail.get("status") == 200 and bool(((detail.get("data") or {}).get("job") or {}).get("title"))
+        ddo = phenom.ddo(html)
+        detail = (ddo.get("jobDetail") if isinstance(ddo, dict) else None) or {}
+        detail = detail if isinstance(detail, dict) else {}
+        data = detail.get("data") if isinstance(detail.get("data"), dict) else {}
+        job = data.get("job") if isinstance(data.get("job"), dict) else {}
+        return detail.get("status") == 200 and bool(job.get("title"))
     return False
 
 

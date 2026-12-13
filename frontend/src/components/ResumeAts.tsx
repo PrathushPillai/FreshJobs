@@ -272,11 +272,17 @@ function FitChips({ fit }: { fit: JobFit }) {
 /** Job panel: the resume against this posting, the knockout questions, and AI tailoring with every edit checked. */
 export function TailorPanel({ jobId }: { jobId: number }) {
   const qc = useQueryClient()
-  const fit = useQuery({ queryKey: ['resumeFit', jobId], queryFn: () => api.resumeFit(jobId), retry: false, staleTime: 5 * 60_000 })
+  // Without a resume the fit request can only answer 400 (one console error per job opened): ask only with one.
+  const profile = useQuery({ queryKey: ['profile'], queryFn: api.profile, staleTime: 60_000 })
+  const hasResume = profile.data?.has_resume === true
+  const fit = useQuery({ queryKey: ['resumeFit', jobId], queryFn: () => api.resumeFit(jobId), retry: false, staleTime: 5 * 60_000, enabled: hasResume })
   const tailor = useMutation({
     mutationFn: () => api.tailor(jobId),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['resumeFit', jobId] }),
   })
+  if (profile.data && !hasResume) {
+    return <Box><p className="text-sm text-slate-600">Upload your resume in <span className="font-semibold">My profile</span> to see how it fits this job and tailor it.</p></Box>
+  }
   if (fit.isPending) return null
   if (fit.isError) {
     const msg = (fit.error as Error).message

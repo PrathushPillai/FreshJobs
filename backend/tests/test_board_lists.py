@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 import respx
 
 from app.models import Company, ProbeCache
@@ -267,3 +268,23 @@ def test_test_and_sandbox_boards_are_never_added():
     assert not is_test_board("greenhouse", "testrail")
     assert not is_test_board("rippling", "latentai-careers")
     assert not is_test_board("paylocity", "c1f736ba-2df6-4f47-95f4-117e45c82e0d")
+
+
+@pytest.mark.asyncio
+async def test_a_place_less_list_counts_as_us_only_on_avature(monkeypatch):
+    """Bull's French SuccessFactors site listed no places in a check and went in on its titles alone
+    (2026-12-13); only Avature's place-less search pages are judged by title, and never European-tagged ones."""
+    from app.sources.base import NormalizedJob
+    jobs = [NormalizedJob(external_id="1", title="Machine Learning Engineer", url="https://x/1", locations=[]),
+            NormalizedJob(external_id="2", title="Ingénieur DevOps (F/H)", url="https://x/2", locations=[]),
+            NormalizedJob(external_id="3", title="Software Developer (all genders)", url="https://x/3", locations=[])]
+
+    class Fake:
+        async def fetch(self, *a, **k):
+            return jobs
+    from app.sources import ADAPTERS
+    monkeypatch.setitem(ADAPTERS, "successfactors", Fake())
+    monkeypatch.setitem(ADAPTERS, "avature", Fake())
+    async with httpx.AsyncClient() as client:
+        assert await board_lists.vet(client, "successfactors", "jobs.bull.com") == (3, 0, 0)
+        assert await board_lists.vet(client, "avature", "x.avature.net/careers") == (3, 1, 1)

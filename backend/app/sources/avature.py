@@ -385,7 +385,9 @@ class AvatureAdapter(Adapter):
                     else f"https://{host}/{locale + '/' if locale else ''}{portal}/")
             listed, complete = await self._search(
                 client, await self._search_url(client, base), None if read_all else known_ids)
-            if read_all and complete:
+            # A full read cut short by an error deep in the list (NVA, Koch) still counts, so the next polls in the
+            # next 6 h read only the newest pages instead of ~200 pages each (code review 2026-12-13).
+            if read_all and listed:
                 self._full_search_at[slug] = time.monotonic()
             if not listed:  # an empty sitemap and no search results: not trusted as "no jobs"
                 raise ValueError(f"no Avature job sitemap or search results for {host}/{portal}")

@@ -45,6 +45,8 @@ FOREIGN_CITIES = {
         "bhopal", "raipur", "ranchi", "patna", "guwahati", "gandhinagar", "vellore", "tiruchirappalli", "trichy",
         "faridabad", "ghaziabad", "manesar", "hinjewadi", "whitefield", "gachibowli", "madhapur", "kharadi",
         "aurangabad", "rajkot", "kozhikode", "calicut", "thrissur", "nellore", "guntur", "kakinada", "salem",
+        # 2026-12-13 feed audit: plants of Tech Mahindra and Sun Pharma read as Indiana
+        "cheyyar", "madhurantakam", "madhurantaka", "sriperumbudur", "oragadam", "hosur", "chakan", "pithampur",
     }),
     "CA": ("Canada", {
         "toronto", "vancouver", "montreal", "montréal", "ottawa", "calgary", "edmonton", "waterloo", "kitchener",
@@ -55,6 +57,7 @@ FOREIGN_CITIES = {
         "berlin", "munich", "münchen", "muenchen", "frankfurt", "frankfurt am main", "hamburg", "cologne", "köln",
         "stuttgart", "düsseldorf", "dusseldorf", "leipzig", "dresden", "nuremberg", "nürnberg", "hannover",
         "heidelberg", "karlsruhe", "bonn", "mannheim", "walldorf", "darmstadt", "aachen", "potsdam",
+        "erlangen", "wolfsburg", "ingolstadt", "regensburg", "wiesbaden", "mainz", "freiburg", "bremen", "augsburg",
     }),
     "IL": ("Israel", {
         "tel aviv", "tel aviv-yafo", "jerusalem", "haifa", "herzliya", "petah tikva", "petach tikva", "ra'anana",
@@ -75,7 +78,8 @@ NEVER_US = {city: country for country, cities in (
     ("India", ("hyderabad", "secunderabad", "bangalore", "bengaluru", "pune", "chennai", "mumbai", "navi mumbai",
                "gurgaon", "gurugram", "noida", "greater noida", "kolkata", "kochi", "cochin", "coimbatore",
                "trivandrum", "thiruvananthapuram", "mohali", "ahmedabad", "visakhapatnam", "bhubaneswar", "mysuru",
-               "hinjewadi", "whitefield", "gachibowli", "madhapur")),
+               "hinjewadi", "whitefield", "gachibowli", "madhapur", "cheyyar", "cheyyar cc", "madhurantakam",
+               "madhurantaka", "sriperumbudur", "oragadam")),
     ("Canada", ("toronto", "montreal", "montréal", "mississauga", "brampton")),
     ("Israel", ("tel aviv", "tel aviv-yafo", "herzliya", "petah tikva", "petach tikva", "ra'anana", "raanana")),
     ("Germany", ("munich", "münchen", "frankfurt am main", "düsseldorf")),

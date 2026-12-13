@@ -176,6 +176,9 @@ async def _workday_jobs(client: httpx.AsyncClient, slug: str) -> list[tuple[str,
     return out
 
 
+_EURO_TITLE = re.compile(r"\((?:[mwfhd]\s*/\s*){1,2}[mwfhd]\)|\bF/H\b|\bH/F\b|\ball genders\b|\bm/w/d\b|\bw/m/d\b", re.I)
+
+
 async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int, int] | None:
     """(jobs seen, US jobs, US IT jobs) on the board, or None if it can't be read (dead, wrong slug, blocked).
 
@@ -195,9 +198,13 @@ async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int,
     except Exception:  # noqa: BLE001 - any failure means "not a board we can use"
         return None
     if places and not any(text for text, _remote, _title in places):
-        # A list with no places at all (Avature's search pages: places are on the job pages, which a check never
-        # reads) can't say which jobs are in the US; judge it by its titles alone (St. Jude's 219 read "0 US").
-        us = [title for _text, _remote, title in places]
+        # A list with no places at all can't say which jobs are in the US. Only Avature's search pages are judged
+        # by their titles alone (places are on the job pages, which a check never reads: St. Jude's 219 read
+        # "0 US"); elsewhere a place-less list is no evidence (2026-12-13: Bull's French SuccessFactors site,
+        # Pester's German one and Prodware's Spanish portal went in that way). European gender tags ("m/w/d",
+        # "F/H", "all genders") never count.
+        us = ([title for _text, _remote, title in places if not _EURO_TITLE.search(title)]
+              if ats == "avature" else [])
     else:
         us = [title for text, remote, title in places if is_us_location(text, remote)]
     return len(places), len(us), sum(1 for title in us if classify(title) == "tech")

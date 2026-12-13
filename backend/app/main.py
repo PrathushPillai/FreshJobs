@@ -1593,11 +1593,18 @@ class ProfileIn(BaseModel):
 _SITUATION = ("needs_sponsorship", "visa_status", "opt_end", "locations")  # profile fields that need no resume
 
 
+def _my_scoring(user: User) -> dict:
+    """The scoring process's progress, only while it works on this user (it went to every account: an account with
+    no resume saw another user's "scored 9088 of 29188"; walkthrough 2026-12-13)."""
+    st = scoring.status() or {}
+    return st if st.get("user_id") in (None, user.id) else {"running": False}
+
+
 def _profile_out(session: Session, profile: UserProfile | None, user: User) -> dict:
     prefs = get_prefs(session, user.id)
     if not profile or not profile.resume_text:
         situation = {k: getattr(profile, k, None) for k in _SITUATION} if profile else {}
-        return {"has_resume": False, "scoring": scoring.status(), "your_roles": prefs.include_keywords,
+        return {"has_resume": False, "scoring": _my_scoring(user), "your_roles": prefs.include_keywords,
                 "vocabulary": list(matching.SKILLS), **situation}
     roles = {r.lower() for r in prefs.include_keywords}
     return {
@@ -1607,7 +1614,7 @@ def _profile_out(session: Session, profile: UserProfile | None, user: User) -> d
         "visa_status": profile.visa_status, "opt_end": profile.opt_end, "locations": profile.locations,
         "suggested_roles": [r for r in profile.target_roles if r.lower() not in roles],
         "your_roles": prefs.include_keywords, "resume_preview": profile.resume_text[:1500],
-        "scoring": scoring.status(), "version": profile.version, "vocabulary": list(matching.SKILLS),
+        "scoring": _my_scoring(user), "version": profile.version, "vocabulary": list(matching.SKILLS),
         "text_warning": matching.spacing_warning(profile.resume_text),  # words run together in the file
         "scored": session.scalar(select(func.count()).select_from(JobMatch).where(
             JobMatch.user_id == user.id, JobMatch.profile_version == profile.version)),

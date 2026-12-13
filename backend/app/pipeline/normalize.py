@@ -205,10 +205,10 @@ def listed_window(posted_at, first_seen_at, baseline: bool, earliest=None):
         # Caught on a later poll: it went live since the previous check. Listed before we started
         # tracking the source: unknown (our first scan's time would wrongly read as "posted just now").
         return (None, None) if baseline else caught()
+    if baseline:  # before the next test: an undated first-scan job is dated a week back (poller), then enriched
+        return posted_at, None
     if posted_at > first_seen_at:
         return caught()
-    if baseline:
-        return posted_at, None
     date_only = (posted_at.hour, posted_at.minute, posted_at.second, posted_at.microsecond) == (0, 0, 0, 0)
     if date_only and first_seen_at - posted_at < timedelta(days=2):
         return caught(posted_at)

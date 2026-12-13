@@ -118,3 +118,18 @@ def test_venue_and_trade_techs_and_gas_engineers_are_not_it():
         assert classify(title) == "other", title
     for title in ("Network Tech", "IT Tech", "Data Center Tech", "Natural Gas Engineer - Pipeline Data"):
         assert classify(title) != "other", title
+
+
+def test_feed_audit_2026_12_13_non_it_titles():
+    """Titles a reviewer found labelled IT among the newest 400 feed jobs (2026-12-13)."""
+    for t in ["barista - Store# 71479, TUCKERTON RD AND CYPRESS CREEK BEND",
+              "barista - Store# 84486, S MISSION & APPIAN WAY", "Experienced Inpatient Medical Record Coder",
+              "Technical Support Chemist", "Mechanical Engineering Manager", "Echo Vascular Tech - PRN",
+              "Retail Sales Ambassador - Designer Handbags", "Logistics Tech - Logistics - PT - Night",
+              "Distribution Warehouse Tech", "PACKAGING TECH 2-CND - 300835", "Plastic Injection Set-up/Process Tech",
+              "Data Input Clerk", "US-Based CPAs: Paid AI Training for Accounting Tasks", "AI Writing Specialist",
+              "Medical Laboratory Scientist", "Registered Nurse-Review Analyst"]:
+        assert classify(t) == "other", t
+    for t in ["QA Engineer - Cypress", "Appian Developer", "Cheminformatics Scientist",
+              "Software Engineer, AI Training Infrastructure", "AI Trainer Platform Engineer", "IT Tech"]:
+        assert classify(t) == "tech", t

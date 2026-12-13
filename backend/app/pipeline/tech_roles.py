@@ -71,6 +71,12 @@ _NOT_TECH = _words(
     # 2026-12-13 audit: "Archery Tech" (Bass Pro), "Theater Tech Counselor", "Computed Tomography Tech"
     r"archery|theater|theatre|stage|computed tomography|tomography|firearms?|bike|bicycle|ski)[ -]techs?",
     r"(?:commercial|domestic|residential) gas engineer|gas safe engineer",  # heating and plumbing, not software
+    # 2026-12-13 feed audit (read by a reviewer over the newest 400 feed jobs)
+    r"medical records? coder", r"chemist", r"mechanical engineering (?:manager|director|lead|supervisor)",
+    r"barista", r"retail sales", r"sales ambassador", r"data input", r"medical laboratory scientist",
+    r"registered nurse", r"paid ai training", r"ai (?:writing|training) specialist",
+    r"(?:vascular|logistics|warehouse|distribution|packaging|process|quality|mic|production|assembly|"
+    r"manufacturing|molding|moulding)[ -]techs?",
 )
 
 # Machine-tool and inspection programmers (2026-12-12: "CNC Programmer" matched "programmer" and added machine shops
@@ -172,6 +178,8 @@ _EDGE = _words(
 # "Data Acquisition Lead", which the engineer/analyst rules alone would have dropped.
 _DATA_OR_AI = _words(r"data", r"ai", r"ml", r"llm", r"models?", r"algorithms?", r"gpu", r"compute")
 
+_STORE_TAIL = re.compile(r"\s*[-,]?\s*Store\s*#.*$", re.I)
+
 # "IT" only in capitals: a lowercase "it" is the pronoun ("Make it happen").
 _IT = re.compile(r"(?<![A-Za-z0-9])IT(?![A-Za-z0-9])")
 
@@ -179,6 +187,9 @@ _IT = re.compile(r"(?<![A-Za-z0-9])IT(?![A-Za-z0-9])")
 def classify(title: str) -> str:
     """'tech', 'edge' or 'other' for a job title."""
     t = (title or "").strip()
+    # A store address after "Store#" is not part of the role: Starbucks' "barista - Store# 84486, S MISSION &
+    # APPIAN WAY" read as IT (Appian, a low-code platform), as did "... CYPRESS CREEK" (Cypress, a test tool).
+    t = _STORE_TAIL.sub("", t).strip()
     if not t:
         return "other"
     if _TECH_FIRST.search(t):
