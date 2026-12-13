@@ -173,3 +173,9 @@ def test_ai_second_opinion_2026_12_13_hidden_it_titles():
         assert classify(t) == "edge", t
     for t in ["Security Officer", "Security Officer Part Time Access Control"]:
         assert classify(t) == "other", t
+
+
+def test_sere_training_roles_are_not_it():
+    """Military survival training (SERE) curriculum roles, found on a new board 2026-12-13."""
+    assert classify("Survive, Evade, Resist, Escape (SERE) Wing Developer") == "other"
+    assert classify("Software Developer") == "tech"

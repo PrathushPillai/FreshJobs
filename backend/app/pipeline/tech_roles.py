@@ -59,7 +59,7 @@ _NOT_TECH = _words(
     # "Reporter, Cybersecurity", a "PHP/IOP" (partial hospitalisation) internship, "Sr. MCAT Curriculum Developer",
     # "Experienced Business Developer", "12V Vehicle Electronics Installer", a travel "Program Developer".
     r"coffee shop", r"attorney", r"reporter", r"bureau chief", r"journalist", r"php/iop", r"partial hospitali[sz]ation",
-    r"curriculum developer", r"business developer", r"vehicle electronics", r"12v", r"destination specialist",
+    r"curriculum developer", r"sere\b", r"\(sere\)", r"business developer", r"vehicle electronics", r"12v", r"destination specialist",
     # 2026-12-12, from the first location-blasting pass: ABA "Behavior Tech / RBT", "Nail Designer/Manicurist",
     # "Per Diem Clinical Research Nurse", paid research-panel gigs, "Wind Turbine Technician".
     r"behaviou?r(?:al)? tech\w*", r"rbt", r"manicurist", r"nail (?:designer|technician|tech|artist)", r"research nurse",
