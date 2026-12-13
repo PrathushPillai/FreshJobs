@@ -291,9 +291,17 @@ class AvatureAdapter(Adapter):
         """
         jobs: dict[str, dict] = {}
         for page in range(SEARCH_MAX_PAGES):
-            resp = await http_util.get(
-                client, search_url, params={"jobRecordsPerPage": SEARCH_PAGE_SIZE, "jobOffset": page * SEARCH_PAGE_SIZE},
-                follow_redirects=True, retry_statuses=_RETRY)
+            try:
+                resp = await http_util.get(
+                    client, search_url, params={"jobRecordsPerPage": SEARCH_PAGE_SIZE, "jobOffset": page * SEARCH_PAGE_SIZE},
+                    follow_redirects=True, retry_statuses=_RETRY)
+            except (httpx.HTTPStatusError, *http_util.TRANSIENT_ERRORS):
+                # A refusal or error deep into the list (NVA answered 500 and Koch 406 near offset 2,000 on
+                # 2026-12-13, after ~200 good pages) keeps the pages read; the scan is incomplete, so it closes
+                # nothing. An error on the first page still fails the fetch.
+                if not jobs:
+                    raise
+                return list(jobs.values()), False
             fresh = 0
             for url, slug_text, job_id in _SEARCH_JOB.findall(resp.text):
                 if job_id not in jobs:

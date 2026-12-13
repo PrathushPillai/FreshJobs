@@ -521,3 +521,42 @@ def test_avature_business_field_is_a_division_not_the_employer():
     page = page.replace(_field("Business", "Investment Management"), _field("Legal Entity", "Two Sigma Securities"))
     assert avature.parse_job_page(page, "13854")["company"] == "Two Sigma Securities"
 
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_avature_search_error_deep_in_the_list_keeps_the_pages_read(monkeypatch):
+    """NVA answered 500 and Koch 406 near offset 2,000 (2026-12-13) after ~200 good pages, which failed the whole
+    fetch every poll for a week. Now the pages read are kept and the scan is incomplete (it closes nothing)."""
+    monkeypatch.setattr(avature, "SEARCH_PAGE_DELAY", 0)
+    monkeypatch.setattr(avature, "DETAILS_PER_FETCH", 0)
+    nva = "https://careers.nva.com"
+    respx.get(f"{nva}/careers/sitemap_index.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><sitemapindex><sitemap><loc>{nva}/careers/sitemap.xml</loc></sitemap></sitemapindex>')))
+    respx.get(f"{nva}/careers/sitemap.xml").mock(return_value=httpx.Response(
+        200, text=f'<?xml version="1.0"?><urlset><url><loc>{nva}/careers/RelatedJobs</loc></url></urlset>'))
+
+    def page(*ids):
+        return "".join(f'<a href="{nva}/careers/JobDetail/Vet-{i}/{i}">x</a>' for i in ids)
+    pages = {0: page(1, 2), 10: page(3)}
+    respx.get(url__startswith=f"{nva}/careers/SearchJobs/").mock(side_effect=lambda req: (
+        httpx.Response(200, text=pages[int(req.url.params["jobOffset"])]) if int(req.url.params["jobOffset"]) in pages
+        else httpx.Response(500, text="error")))
+    adapter = AvatureAdapter()
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "careers.nva.com/careers", known_ids={"1", "2", "3"})
+    assert {j.external_id for j in jobs} == {"1", "2", "3"}
+    assert not adapter.last_fetch_complete("careers.nva.com/careers")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_avature_search_error_on_the_first_page_still_fails(monkeypatch):
+    monkeypatch.setattr(avature, "SEARCH_PAGE_DELAY", 0)
+    nva = "https://careers.nva.com"
+    respx.get(f"{nva}/careers/sitemap_index.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><urlset><url><loc>{nva}/careers/RelatedJobs</loc></url></urlset>')))
+    respx.get(url__startswith=f"{nva}/careers/").mock(return_value=httpx.Response(500, text="error"))
+    with pytest.raises(Exception):
+        async with httpx.AsyncClient() as client:
+            await AvatureAdapter().fetch(client, "careers.nva.com/careers", first_scan=True)
