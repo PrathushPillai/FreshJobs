@@ -153,6 +153,13 @@ export function StaleBadge({ on }: { on?: boolean }) {
   return <Badge tone="amber" dot title="Possibly stale: this job has been open much longer than this employer's jobs usually stay open, or the same title keeps being re-listed. Open it to see why.">Possibly stale</Badge>
 }
 
+/** Its board hasn't listed this job for 14+ days: the board refuses our checks (Workday) or no longer lists it in the
+ * scans we can do, so it may have closed. Shown, never hidden. */
+export function UnseenBadge({ days }: { days?: number | null }) {
+  if (!days) return null
+  return <Badge tone="amber" dot title={`We haven't seen this job on the employer's own job board for ${days} days: the board isn't answering our checks, or doesn't list it any more. It may have closed; the Apply link will tell you.`}>May be closed · unseen {days} days</Badge>
+}
+
 /** The posting's own apply-by date. Within a week it's amber; once passed, the job is still listed by its board
  * (jobs whose date passed close unless a working board still lists them), so it says so instead of hiding it. */
 export function ApplyByBadge({ date, closed = false }: { date?: string | null; closed?: boolean }) {

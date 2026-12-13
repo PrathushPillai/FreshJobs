@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ExperienceBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ExperienceBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { TailorPanel } from './ResumeAts'
 
 /** Apply a Hunter.io pattern like "{first}.{last}" to a name. */
@@ -229,6 +229,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           <EmployerKindBadge kind={j.employer_kind} />
           <ListingFlagBadge flag={j.listing_flag} />
           <StaleBadge on={j.freshness?.verdict === 'stale'} />
+          <UnseenBadge days={j.unseen_days} />
           <ApplyByBadge date={j.valid_through} closed={!!j.closed_at} />
           {j.remote && <Badge tone="slate">Remote</Badge>}
           {j.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}

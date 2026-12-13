@@ -65,6 +65,8 @@ export interface Job {
   momentum?: Momentum | null
   stale?: boolean
   wage_level?: WageLevelName | null
+  /** Days since its own board last listed it, when 14 or more (backend main.unseen_days): it may have closed. */
+  unseen_days?: number | null
   application: { id: number; status: AppStatus } | null
 }
 

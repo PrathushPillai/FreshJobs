@@ -628,3 +628,25 @@ def test_counts_with_their_own_plan_match_the_lists(client, session, monkeypatch
                    {"countries": "United States", "states": "TX", "alert_roles_only": True}):
         body = client.get("/api/jobs", params=params).json()
         assert body["total"] == len(body["items"]), params
+
+
+def test_a_job_its_board_stopped_listing_carries_unseen_days(client, session):
+    """A job its own board hasn't listed for 14+ days (Workday refusing us) gets unseen_days, a "may be closed"
+    badge; a job seen recently, or a closed one, doesn't."""
+    from app.main import UNSEEN_DAYS, unseen_days
+    from app.models import Job
+
+    for other in session.query(Job):  # the fixture's jobs were seen at its fixed date; make them seen today
+        other.last_seen_at = datetime.now(timezone.utc)
+    job = session.query(Job).filter(Job.title == "Mainframe Programmer").one()
+    job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=20, hours=1)
+    session.commit()
+    seen = {j["title"]: j["unseen_days"] for j in client.get("/api/jobs", params={"q": "mainframe"}).json()["items"]}
+    assert seen == {"Mainframe Programmer": 20}
+    assert client.get(f"/api/jobs/{job.id}").json()["unseen_days"] == 20
+    assert all(j["unseen_days"] is None for j in client.get("/api/jobs", params={"q": "data analyst"}).json()["items"])
+    job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=UNSEEN_DAYS - 1)
+    assert unseen_days(job) is None
+    job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=40)
+    job.closed_at = datetime.now(timezone.utc)
+    assert unseen_days(job) is None

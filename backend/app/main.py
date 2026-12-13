@@ -347,6 +347,9 @@ class JobOut(BaseModel):
     momentum: dict | None = None
     stale: bool = False
     wage_level: str | None = None
+    # Days since the job was last listed on its own board, when that is UNSEEN_DAYS or more (else None): the board
+    # has been failing (Workday's block) or no longer lists it in the scans we can do, so it may have closed. A badge.
+    unseen_days: int | None = None
     application: TrackedOut | None
     # How likely the employer is to sponsor (pipeline/sponsorship.sponsor_likelihood): likely, possible,
     # unlikely or ruled_out. Derived from the fields above, so it never disagrees with them.
@@ -580,10 +583,24 @@ def _match_brief(m: JobMatch | None) -> dict | None:
             "skills_asked": d.get("skills_asked", 0), "notes": d.get("notes") or []}
 
 
+UNSEEN_DAYS = 14
+
+
+def unseen_days(job: Job, now: datetime | None = None) -> int | None:
+    """Whole days since an open job was last seen listed by its source, if UNSEEN_DAYS or more. last_seen_at is
+    rewritten at most daily (poller.LAST_SEEN_RESOLUTION). A liveness check isn't counted: it records unclear
+    answers (429s) too, and a page that answers 200 isn't proof the job is still listed."""
+    if job.closed_at is not None or job.last_seen_at is None:
+        return None
+    days = ((now or datetime.now(timezone.utc)) - job.last_seen_at).days
+    return days if days >= UNSEEN_DAYS else None
+
+
 def _job_out(job: Job, repeat_kind: str | None = None, application: Application | None = None) -> dict:
     skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely",
-            "cap_exempt", "momentum", "stale", "wage_level")
+            "cap_exempt", "momentum", "stale", "wage_level", "unseen_days")
     data = {k: getattr(job, k) for k in JobOut.model_fields if k not in skip}
+    data["unseen_days"] = unseen_days(job)
     if job.is_repost:  # jobs flagged before kinds were recorded: no original means resurfaced
         data["repost_kind"] = repeat_kind or ("repost" if job.repost_of_id else "resurfaced")
     else:
