@@ -25,7 +25,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
 MAX_PAGES = 100
 DETAIL_CONCURRENCY = 4
@@ -115,6 +115,7 @@ class ICIMSAdapter(Adapter):
             job.description = html_to_text(htmllib.unescape(posting.get("description") or ""))
             job.locations = locations or job.locations
             job.posted_at = parse_iso(posting.get("datePosted"))
+            job.valid_through = parse_deadline(posting.get("validThrough"))  # mostly datePosted + 1 year: dropped
             job.department = posting.get("occupationalCategory") or ""
             job.remote = job.remote or posting.get("jobLocationType") == "TELECOMMUTE"
             if posting.get("url"):

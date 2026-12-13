@@ -175,9 +175,11 @@ def respace(text: str) -> str:
         line = re.sub(r"(?<=[A-Za-z])(?=(?:19|20)\d\d\b)", " ", line)  # "Jan2024" -> "Jan 2024"
         line = re.sub(r"([,;:|])(?=[A-Za-z0-9(])", r"\1 ", line)  # "Python,SQL" -> "Python, SQL"
         line = re.sub(r"(?<=[a-z])\((?=[A-Za-z])", " (", line)  # "pipeline(AWS" -> "pipeline (AWS"
+        # An acronym glued to a word stays whole: "improvingNDCG@10" -> "improving NDCG@10", "onAWS" -> "on AWS".
+        line = re.sub(r"(?<=[a-z])(?=[A-Z]{2,}(?![a-z]))", " ", line)
         pieces = []
         for part in re.split(r"([A-Za-z]+)", line):
-            if len(part) >= 4 and part.isalpha() and part.lower() not in costs:
+            if len(part) >= 4 and part.isalpha() and not part.isupper() and part.lower() not in costs:
                 pieces.append(" ".join(_segment(part)))
             else:
                 pieces.append(part)
@@ -332,9 +334,24 @@ def job_text(title: str, description: str) -> str:
     return f"{title}. {(description or '')[:1000]}"
 
 
+_CONTACT_LINE = re.compile(r"@|https?://|www\.|linkedin|github\.com|\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}", re.I)
+
+
 def resume_for_embedding(text: str) -> str:
-    # bge-small reads ~512 tokens: the start of a resume (summary, latest roles, skills) carries the most signal.
-    return (text or "")[:2500]
+    """The resume as the match model reads it: name-blind. The name line (the first line, when it is 2-4
+    capitalised words and no job title) and every line with an email, phone number or link are left out:
+    embedding models rank resumes differently by the name on them (Wilson & Caliskan, AIES 2024), and contact
+    details say nothing about fit. bge-small reads ~512 tokens, so the start (summary, latest roles, skills)
+    carries the most signal."""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    if lines:
+        first = lines[0].strip()
+        words = first.split()
+        if (2 <= len(words) <= 4 and all(re.fullmatch(r"[A-Z][A-Za-z'.-]*", w) for w in words)
+                and not re.search(r"(?<![a-z])(" + _TITLE_NOUNS + r")(?![a-z])", first.lower())
+                and first.lower().strip() not in {"professional summary", "work experience", "technical skills"}):
+            lines = lines[1:]
+    return "\n".join(l for l in lines if not _CONTACT_LINE.search(l))[:2500]
 
 
 # ---------- the score ----------

@@ -117,16 +117,62 @@ export function EmployerKindBadge({ kind }: { kind: Job['employer_kind'] }) {
   return null
 }
 
-/** A listing big job sites would refuse: a possible scam (pay to start, deposit our check, interview on Telegram)
- * or commission-only sales recruiting (MLM). Shown with a warning, never hidden unasked; More can hide them. */
-export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | null }) {
+/** A listing big job sites would refuse: a possible scam (pay to start, deposit our check, interview on Telegram),
+ * commission-only sales recruiting (MLM), or one of many word-for-word copies of a posting across cities (location
+ * blasting, backend pipeline/blasting). Shown with a warning, never hidden unasked; More can hide them. */
+export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | 'blast' | null }) {
   if (flag === 'scam') {
     return <Badge tone="red" dot title="This posting has a common scam sign: paying to start, depositing a check and sending money on, reshipping packages, or an interview over Telegram or WhatsApp. Honest employers never ask you for money. More → Hide possible scams leaves these out.">Possible scam</Badge>
   }
   if (flag === 'mlm') {
     return <Badge tone="red" dot title="This reads like commission-only sales recruiting (network marketing, 'be your own boss', unlimited income) rather than a salaried job. More → Hide possible scams leaves these out.">Sales recruiting (MLM)</Badge>
   }
+  if (flag === 'blast') {
+    return <Badge tone="amber" dot title="This employer lists this same posting, word for word, in 10 or more places (or a remote job under many towns). Usually that is one opening, or a pool of candidates, behind many listings; Indeed bans it as location blasting. More → Hide possible scams, MLM & mass-posted ads leaves these out.">Same ad in many cities</Badge>
+  }
   return null
+}
+
+/** A university, college or nonprofit research institute: it can file an H-1B any time of year, with no
+ * lottery. "Likely": the law looks at nonprofit status and university ties, which no public file records. */
+export function CapExemptBadge({ on }: { on?: boolean }) {
+  if (!on) return null
+  return <Badge tone="green" dot title="Likely cap-exempt: universities, colleges and nonprofit research institutes can file H-1Bs all year, outside the lottery. Decided from the employer's name and its US Department of Labor industry code; confirm with the employer.">No lottery (likely)</Badge>
+}
+
+/** The employer found clearly more IT jobs this week than in its usual week: it's hiring now. */
+export function MomentumBadge({ m }: { m?: Job['momentum'] }) {
+  if (!m?.surge) return null
+  return <Badge tone="blue" title={`${m.week} new IT jobs found at this employer in the last 7 days; usually about ${m.usual} a week.`}>↑ Hiring: {m.week} new IT jobs this week</Badge>
+}
+
+/** Our history says this job may no longer be filled: open far longer than the employer's jobs usually stay, or the
+ * same title listed again and again. Shown, never hidden. */
+export function StaleBadge({ on }: { on?: boolean }) {
+  if (!on) return null
+  return <Badge tone="amber" dot title="Possibly stale: this job has been open much longer than this employer's jobs usually stay open, or the same title keeps being re-listed. Open it to see why.">Possibly stale</Badge>
+}
+
+/** The posting's own apply-by date. Within a week it's amber; once passed, the job is still listed by its board
+ * (jobs whose date passed close unless a working board still lists them), so it says so instead of hiding it. */
+export function ApplyByBadge({ date, closed = false }: { date?: string | null; closed?: boolean }) {
+  if (!date) return null
+  const at = new Date(date)
+  const day = at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(at.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })
+  const left = (at.getTime() - Date.now()) / 86_400_000
+  if (left < -1) {
+    if (closed) return <Badge tone="slate" title="The posting's own apply-by date.">Apply by {day}</Badge>
+    return <Badge tone="amber" dot title={`The posting says to apply by ${day}, but its board still lists it, so it may still take applications. It leaves the feed when the board takes it down.`}>Apply-by date passed ({day})</Badge>
+  }
+  return <Badge tone={left < 7 ? 'amber' : 'slate'} title="The posting's own apply-by date: it leaves the feed after that day.">Apply by {day}</Badge>
+}
+
+/** The usual H-1B wage level of the employer's filings for this kind of role. The FY2027 lottery gives a
+ * registration 1 entry at level I up to 4 at level IV. */
+export function WageLevelBadge({ level }: { level?: Job['wage_level'] }) {
+  if (!level) return null
+  const entries = { I: 1, II: 2, III: 3, IV: 4 }[level]
+  return <Badge tone="violet" title={`This employer usually files this kind of role at wage level ${level}: ${entries} lottery ${entries === 1 ? 'entry' : 'entries'} (of 4) in the wage-weighted H-1B lottery. From its past filings (US Department of Labor); your own offer's level decides your entries.`}>Level {level} · {entries}× lottery</Badge>
 }
 
 export function SponsorBadge({ filings }: { filings: number | null }) {

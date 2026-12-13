@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import Company
 from app.pipeline.harvest import board_key, clean_name, harvest
-from app.sources import ADAPTERS
+from app.sources import auto_addable
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def board_from_row(row: dict) -> tuple[str, str] | None:
         return ("workday", f"{slug}|{row['wd']}|{row['site']}") if row.get("wd") and row.get("site") else None
     if ats == "oracle":
         return ("oracle_hcm", f"{row['host']}|{row['site']}") if row.get("host") and row.get("site") else None
-    return (ats, slug) if ats in ADAPTERS and not ADAPTERS[ats].aggregator else None
+    return (ats, slug) if auto_addable(ats) else None
 
 
 def links_in(markdown: str) -> list[str]:

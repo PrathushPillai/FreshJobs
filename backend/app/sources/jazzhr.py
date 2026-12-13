@@ -17,7 +17,7 @@ from collections.abc import Set
 import httpx
 
 from app.pipeline.normalize import html_to_text
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 from app.sources.http_util import json_ld_jobs, ld_locations
 
 SITEMAP = "http://app.jazz.co/feeds/google/xml/{n}"
@@ -53,6 +53,7 @@ def _with_details(job: NormalizedJob, page: str) -> NormalizedJob:
     job.remote = "TELECOMMUTE" in str(p.get("jobLocationType") or "").upper() or any("remote" in loc.lower() for loc in locations)
     job.description = html_to_text(str(p.get("description") or ""))
     job.posted_at = parse_iso(str(p.get("datePosted") or ""))
+    job.valid_through = parse_deadline(p.get("validThrough"))
     return job
 
 

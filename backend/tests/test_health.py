@@ -113,3 +113,81 @@ def test_a_failure_during_a_restart_waits_for_the_next_run(monitor, monkeypatch)
     monitor["checks"] = [Check("backend", "fail", "down")]
     health.run()
     assert monitor["sent"] == []  # a deploy restarts the backend for minutes
+
+
+def _flood_feed(session, employers: list[str], title=lambda i, employer: f"Role {i}"):
+    from app.models import Company, Job
+
+    jazz = Company(name="JazzHR (all employers)", ats="jazzhr", slug="all", enabled=True)
+    session.add(jazz)
+    session.flush()
+    now = datetime.now(timezone.utc)
+    for i, employer in enumerate(employers):
+        session.add(Job(company_id=jazz.id, external_id=str(i), title=title(i, employer), url=f"https://x/{i}",
+                        company_name=employer, company_key=employer.lower(), location="Austin, TX",
+                        us_eligible=True, fingerprint=f"f{i}", first_seen_at=now, last_seen_at=now))
+    session.commit()
+    return next(c for c in health.check_feed_content(session) if c.name == "one source flooding")
+
+
+def test_a_multi_employer_source_is_counted_per_employer(session):
+    # JazzHR's daily batch: hundreds of jobs from one source, each from a different employer. Not a flood.
+    check = _flood_feed(session, [f"Employer {i}" for i in range(300)])
+    assert check.level == "ok"
+
+
+def test_one_employer_flooding_through_a_multi_employer_source_is_flagged(session):
+    # 60 copies of 3 roles across towns (location blasting, like AO Garcia Agency's).
+    check = _flood_feed(session, ["Blaster Inc"] * 60 + [f"Employer {i}" for i in range(240)],
+                        title=lambda i, e: f"Sales Rep {i % 3}" if e == "Blaster Inc" else f"Role {i}")
+    assert check.level == "warn" and "Blaster Inc (via JazzHR" in check.detail and "60 of the newest 300" in check.detail
+
+
+def test_a_big_employer_posting_many_different_jobs_is_not_a_flood(session):
+    # Allied Universal, 2026-11-18: 303 new jobs in one check with 290 different titles.
+    check = _flood_feed(session, ["Big Employer"] * 60 + [f"Employer {i}" for i in range(240)])
+    assert check.level == "ok"
+
+
+def test_past_the_max_share_it_is_a_flood_whatever_the_titles(session):
+    check = _flood_feed(session, ["Big Employer"] * 100 + [f"Employer {i}" for i in range(200)])
+    assert check.level == "warn"
+
+
+def test_one_outage_is_one_alert():
+    """Workday's block also makes its boards stale and its lane fall behind: one warning, not three. Since
+    2026-12-06 Workday has a lane of its own, so the slow lane falling behind is its own problem."""
+    checks = [Check("job platforms", "warn", "most boards failing on: workday (3,206 of 4,976)",
+                    {"platforms": [["workday", 4976, 3206]]}),
+              Check("platform freshness", "warn", "boards not checked for hours on: workday (59 h)",
+                    {"platforms": ["workday"]}),
+              Check("workday polls", "warn", "last poll finished 29 min ago: 5,100 boards, 23 errors, 52 new jobs, "
+                    "4,954 cut short (the lane can't keep up)"),
+              Check("slow polls", "warn", "last poll finished 29 min ago: 5,100 boards, 3 errors, 2,000 new jobs, "
+                    "900 cut short (the lane can't keep up)"),
+              Check("fast polls", "warn", "last poll finished 1 min ago: 19,000 boards, 1 errors, 5 new jobs, "
+                    "9,000 cut short (the lane can't keep up)")]
+    out = {c.name: c.level for c in health._one_alert_per_incident(checks)}
+    assert out == {"job platforms": "warn", "platform freshness": "ok", "workday polls": "ok",
+                   "slow polls": "warn", "fast polls": "warn"}
+    other = [Check("job platforms", "warn", "x", {"platforms": [["workday", 10, 9]]}),
+             Check("platform freshness", "warn", "y", {"platforms": ["workday", "greenhouse"]})]
+    assert health._one_alert_per_incident(other)[1].level == "warn"  # Greenhouse going stale is its own problem
+
+
+def test_a_new_boards_first_scan_is_not_a_flood(session):
+    """Join Parachute, 2026-11-19: a plasma-center chain's first scan put 492 jobs (21 roles in 77 towns) at the top
+    of the newest found. They were all baseline jobs: what the board already had, not a flood."""
+    from app.models import Company, Job
+
+    chain = Company(name="Chain Co", ats="pinpoint", slug="chain", enabled=True)
+    session.add(chain)
+    session.flush()
+    now = datetime.now(timezone.utc)
+    for i in range(300):
+        session.add(Job(company_id=chain.id, external_id=str(i), title=f"Paramedic {i % 5}", url=f"https://c/{i}",
+                        company_name="Chain Co", company_key="chain co", location="Austin, TX", us_eligible=True,
+                        baseline=i < 280, fingerprint=f"c{i}", first_seen_at=now, last_seen_at=now))
+    session.commit()
+    check = next(c for c in health.check_feed_content(session) if c.name == "one source flooding")
+    assert check.level == "ok" and "20 of the newest 300" in check.detail

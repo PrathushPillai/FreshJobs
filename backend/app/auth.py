@@ -96,6 +96,25 @@ def _session_row(request: Request, db: Session) -> AuthSession | None:
     return row
 
 
+RENEW_AFTER = timedelta(days=1)
+
+
+def _renew(request: Request, response: Response, db: Session) -> None:
+    """Keep a login alive while it's used: once a day, the page load's /api/auth/me pushes its end
+    `session_days` past now, so people are logged out only after `session_days` without a visit
+    (a fixed 30 days logged the admin out mid-use on 2026-12-11). A view-as session keeps its hour."""
+    row = _session_row(request, db)
+    if row is None or row.view_as_user_id is not None:
+        return
+    full = datetime.now(timezone.utc) + timedelta(days=settings.session_days)
+    if full - row.expires_at < RENEW_AFTER:
+        return
+    row.expires_at = full
+    db.commit()
+    response.set_cookie(COOKIE, request.cookies[COOKIE], max_age=settings.session_days * 86400, httponly=True,
+                        samesite="lax", secure=settings.secure_cookies, path="/")
+
+
 def user_from_request(request: Request, db: Session) -> User | None:
     """The user the portal shows: the logged-in user, or while the admin views as someone, that someone."""
     row = _session_row(request, db)
@@ -310,10 +329,11 @@ def logout(request: Request, response: Response, db: Session = Depends(get_sessi
 
 
 @router.get("/api/auth/me")
-def me(request: Request, db: Session = Depends(get_session)):
+def me(request: Request, response: Response, db: Session = Depends(get_session)):
     user = user_from_request(request, db)
     if user is None:
         raise HTTPException(401, "Not logged in.")
+    _renew(request, response, db)
     out = _me(user)
     if viewing_as(request):
         row = _session_row(request, db)
@@ -453,7 +473,7 @@ class DeleteAccountIn(BaseModel):
 
 def delete_account_data(db: Session, user_id: int) -> None:
     """Remove an account and everything that's theirs: sessions, links, settings, resume, tracker, scores."""
-    for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches"):
+    for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches", "resume_tailorings"):
         db.execute(text(f"DELETE FROM {table} WHERE user_id = :u"), {"u": user_id})
     db.execute(delete(User).where(User.id == user_id))
     db.commit()

@@ -36,6 +36,7 @@ def _date(value: str | None) -> datetime | None:
 
 class BambooHRAdapter(Adapter):
     ats = "bamboohr"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     min_interval_minutes = 10
 
     async def fetch(

@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import html
 import json
+import os
 import logging
 import re
 from urllib.parse import quote, urlparse
@@ -510,27 +511,50 @@ def _workday_url(slug: str) -> str:
     return f"{board_host(parts[0], parts[1])}/{parts[2]}" if len(parts) == 3 else ""
 
 
+CC_REQUEST_LIMIT = 300  # seconds for one index request, start to finish
+
+
 async def _cc_get(client: httpx.AsyncClient, url: str, tries: int = 4) -> httpx.Response | None:
     for attempt in range(tries):
         try:
-            r = await client.get(url, timeout=180)
+            # A whole-request limit too (2026-12-12): a read that trickled or a socket left dead by sleep kept one
+            # laptop run waiting on one page for 2 hours, and the boards found until then were lost.
+            r = await asyncio.wait_for(client.get(url, timeout=180), CC_REQUEST_LIMIT)
             if r.status_code == 200:
                 return r
             if r.status_code == 404:
                 return None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, asyncio.TimeoutError):
             pass
         await asyncio.sleep(10 * (attempt + 1))
     return None
 
 
-async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: list[str] | None = None) -> int:
+def _save_boards(links: list[str], path: str) -> None:
+    from app.pipeline.harvest import board_candidates
+
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(board_candidates(links), f)
+    os.replace(tmp, path)
+
+
+async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: list[str] | None = None,
+                          it_only: bool = False, max_add: int | None = None, dry_run: bool = False,
+                          save_to: str | None = None, index_ids: list[str] | None = None) -> int:
+    """Boards linked in the newest `indexes` Common Crawl indexes. With `it_only` (2026-12-05) nothing is added
+    blind: every board is read once (board_lists.vet) and only those with a US IT job are added, most first.
+
+    `save_to` only writes the boards found to a JSON file, for `--from-file` on another machine: the index server
+    refuses the cloud server's address (2026-12-05), so the laptop reads the index and the server checks the boards."""
     info = await _cc_get(client, CC_INFO)
     if info is None:
         log.warning("Common Crawl index server unreachable; try again later")
         return 0
     total = 0
-    for index in [c["id"] for c in info.json()][:indexes]:
+    found: list[str] = []
+    chosen = index_ids or [c["id"] for c in info.json()][:indexes]  # --index-ids: retry one busy index (2026-12-13)
+    for index in chosen:
         for pattern in patterns or CC_PATTERNS:
             base = f"https://index.commoncrawl.org/{index}-index?url={quote(pattern)}&output=json&fl=url"
             meta = await _cc_get(client, base + "&showNumPages=true")
@@ -548,7 +572,24 @@ async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: li
                         links.append(("", json.loads(line)["url"]))
                     except (ValueError, KeyError):
                         continue
-            total += _save(links, f"Common Crawl {index} {pattern}")
+            if it_only:
+                found.extend(u for _, u in links)
+                log.info("Common Crawl %s %s: %d links", index, pattern, len(links))
+                if save_to:  # kept as it goes, so a run that dies keeps what it read
+                    _save_boards(found, save_to)
+            else:
+                total += _save(links, f"Common Crawl {index} {pattern}")
+    if it_only:
+        from app.pipeline import board_lists
+        from app.pipeline.harvest import board_candidates
+
+        boards = board_candidates(found)
+        log.info("Common Crawl: %d boards linked", len(boards))
+        if save_to:
+            _save_boards(found, save_to)
+            return len(boards)
+        total = await board_lists.from_board_lists(client, candidates=boards, it_only=True, max_add=max_add,
+                                                   dry_run=dry_run)
     return total
 
 
@@ -575,13 +616,21 @@ def main() -> None:
     bl.add_argument("--dry-run", action="store_true", help="check the boards and keep the verdicts, add nothing")
     bl.add_argument("--limit", type=int, help="check at most this many slugs")
     bl.add_argument("--max-add", type=int, help="add at most this many boards (most US jobs first); run again for the next batch")
+    bl.add_argument("--it-only", action="store_true", help="add only boards with a US IT job (most US IT jobs first)")
     sb = sub.add_parser("sbir", help="small businesses with recent SBIR/STTR awards (also re-read when SBIR.gov updates)")
     sb.add_argument("--since-year", type=int, default=2023)
     sb.add_argument("--min-employees", type=int, default=5)
     sb.add_argument("--dry-run", action="store_true", help="find the boards, save nothing")
     cc = sub.add_parser("commoncrawl")
     cc.add_argument("--indexes", type=int, default=3, help="how many recent monthly crawls to search")
+    cc.add_argument("--index-ids", nargs="*", help="read these crawl ids (e.g. CC-MAIN-2026-30) instead of the newest")
     cc.add_argument("--patterns", nargs="*", help="URL patterns to search (default: every CC_PATTERNS entry)")
+    cc.add_argument("--all-platforms", action="store_true", help="also autodiscover.CRAWL_EXTRA's platforms")
+    cc.add_argument("--it-only", action="store_true", help="check each board, add only those with US IT jobs")
+    cc.add_argument("--max-add", type=int, help="with --it-only: add at most this many (most US IT jobs first)")
+    cc.add_argument("--dry-run", action="store_true", help="with --it-only: check the boards, add nothing")
+    cc.add_argument("--save-to", help="with --it-only: only write the boards found to this JSON file")
+    cc.add_argument("--from-file", help="check and add the boards in a --save-to file instead of reading the index")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -615,8 +664,22 @@ def main() -> None:
             if args.cmd == "board-lists":
                 from app.pipeline.board_lists import from_board_lists
 
-                return await from_board_lists(client, args.ats, args.dry_run, args.limit, args.max_add)
-            return await from_commoncrawl(client, args.indexes, args.patterns)
+                return await from_board_lists(client, args.ats, args.dry_run, args.limit, args.max_add, args.it_only)
+            if args.from_file:
+                from app.pipeline import board_lists
+
+                with open(args.from_file, encoding="utf-8") as f:
+                    boards = [tuple(b) for b in json.load(f)]
+                return await board_lists.from_board_lists(client, candidates=boards, it_only=True,
+                                                          max_add=args.max_add, dry_run=args.dry_run)
+            patterns = args.patterns
+            if args.all_platforms:
+                from app.pipeline.autodiscover import CRAWL_EXTRA
+
+                patterns = (patterns or CC_PATTERNS) + CRAWL_EXTRA
+            return await from_commoncrawl(client, args.indexes, patterns, it_only=args.it_only,
+                                          max_add=args.max_add, dry_run=args.dry_run, save_to=args.save_to,
+                                          index_ids=args.index_ids)
 
     n = asyncio.run(run())
     print(f"Found {n} new boards (dry run: nothing saved)" if getattr(args, "dry_run", False) else f"Added {n} new boards")

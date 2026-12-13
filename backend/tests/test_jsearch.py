@@ -72,3 +72,32 @@ async def test_jsearch_skips_non_job_items(monkeypatch):
     async with httpx.AsyncClient() as client:
         jobs = await JSearchAdapter().fetch(client, "query=x")
     assert [j.external_id for j in jobs] == ["abc123=="]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_jsearch_search_can_set_its_own_interval(monkeypatch):
+    monkeypatch.setattr("app.sources.jsearch.settings.jsearch_api_key", "k")
+    monkeypatch.setattr("app.sources.jsearch.settings.jsearch_min_interval_minutes", 600)
+    adapter = JSearchAdapter()
+    assert adapter.interval_for("query=Tesla data jobs in USA&every=1440") == 1440
+    assert adapter.interval_for("query=data analyst jobs in USA") == 600
+    route = respx.get("https://jsearch.p.rapidapi.com/search-v2").mock(return_value=httpx.Response(200, json=RESPONSE))
+    async with httpx.AsyncClient() as client:
+        await adapter.fetch(client, "query=Tesla data jobs in USA&every=1440")
+    assert "every" not in route.calls.last.request.url.params  # our own setting, never sent to the API
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_jsearch_keeps_only_the_named_employer_and_reads_no_results(monkeypatch):
+    monkeypatch.setattr("app.sources.jsearch.settings.jsearch_api_key", "k")
+    other = dict(RESPONSE["data"][0], job_id="x2", employer_name="Tesla, Inc.")
+    route = respx.get("https://jsearch.p.rapidapi.com/search-v2").mock(
+        return_value=httpx.Response(200, json={"status": "OK", "data": [RESPONSE["data"][0], other]}))
+    async with httpx.AsyncClient() as client:
+        jobs = await JSearchAdapter().fetch(client, "query=Tesla jobs in USA&employer=Tesla")
+        assert [j.company_name for j in jobs] == ["Tesla, Inc."]
+        assert "employer" not in route.calls.last.request.url.params
+        route.mock(return_value=httpx.Response(200, json={"status": "OK", "parameters": {}}))
+        assert await JSearchAdapter().fetch(client, "query=nothing") == []

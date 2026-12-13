@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Date, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import (JSON, Boolean, Date, Float, ForeignKey, Index, Integer, LargeBinary, String, Text,
+                        UniqueConstraint, text)
 from sqlalchemy import DateTime as _DateTime
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -54,16 +55,15 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         UniqueConstraint("company_id", "external_id"),
-        # Covering index for the feed: filters and title search scan this instead of the wide rows
-        # (descriptions make the table ~1 GB), which makes a search ~10x faster.
-        Index("ix_jobs_feed_v2", "closed_at", "is_repost", "no_sponsor", "title", "company_name", "first_seen_at",
-              "listed_at", "posted_at", "remote", "exp_level", "min_years", "h1b_filings", "role_match"),
+        # ix_jobs_feed_v2 (closed_at, is_repost, no_sponsor, title, company_name, ...) was dropped on 2026-12-11
+        # (db._OBSOLETE_INDEXES): 804 MB written on every insert, and no Feed plan read it since titles are
+        # searched through jobs_fts and pages walk the sort indexes below.
         # The feed's two main sorts ("newest found", "most recently posted") read these in order and stop
         # after a page, instead of sorting every open job (~800k) on each request. no_sponsor comes after the
         # sort column: no-sponsorship jobs are shown by default, and with it before the sort column the
         # walk only worked while they were hidden ("All jobs" took 2.7 s instead of 0.02 s).
         Index("ix_jobs_by_found_v2", "closed_at", "is_repost", "first_seen_at", "listed_at", "no_sponsor", "remote",
-              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text"),
+              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text", "it_role"),
         Index("ix_jobs_company_described", "company_id", "described", "closed_at"),
         # Everything a poll's save step reads about a board's existing jobs (poller.process_company), so it never
         # reads the job rows: the columns after `description` sit past its overflow pages, and loading full rows
@@ -76,14 +76,18 @@ class Job(Base):
         # Keyed by id: a search that starts from its full-text matches checks each job's filters here
         # instead of reading the job's row (whose description comes before these columns).
         Index("ix_jobs_id_feed", "id", "closed_at", "is_repost", "no_sponsor", "listed_at", "first_seen_at", "remote",
-              "exp_level", "min_years", "h1b_filings", "role_match"),
+              "exp_level", "min_years", "h1b_filings", "role_match", "it_role"),
         # "Company A-Z" and "Most H-1B filings" sorts (each was a sort of every open job: 21 s and 4 s).
         Index("ix_jobs_by_company", "closed_at", "is_repost", "company_name", "first_seen_at", "listed_at", "no_sponsor",
-              "remote", "exp_level", "min_years", "h1b_filings", "role_match"),
+              "remote", "exp_level", "min_years", "h1b_filings", "role_match", "it_role"),
         Index("ix_jobs_by_sponsor", "closed_at", "is_repost", "h1b_filings", "first_seen_at", "listed_at", "no_sponsor",
-              "remote", "exp_level", "min_years", "role_match"),
+              "remote", "exp_level", "min_years", "role_match", "it_role"),
         Index("ix_jobs_by_listed_v2", "closed_at", "is_repost", "listed_at", "first_seen_at", "no_sponsor", "remote",
-              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text"),
+              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text", "it_role"),
+        # Open jobs with an apply-by date, for the hourly deadline close (poller.close_past_deadline), index-only.
+        # Partial, so it holds only the jobs that carry one; building it still reads the table once at the first start.
+        Index("ix_jobs_open_deadline", "valid_through", "company_id", "closed_at",
+              sqlite_where=text("closed_at IS NULL AND valid_through IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -117,6 +121,10 @@ class Job(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     missed_polls: Mapped[int] = mapped_column(Integer, default=0)
+    # The posting's own apply-by date (schema.org validThrough, an ATS's close date; sources.base.parse_deadline:
+    # a calendar day is noon UTC of that day). Jobs past it close (poller.close_past_deadline) unless a complete,
+    # working board still lists them; those show "Apply by" with the date passed.
+    valid_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Derived flags
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
@@ -140,8 +148,14 @@ class Job(Base):
     # Certified H-1B filings by this employer in the imported DOL data (None = not computed yet).
     # "consultancy", "staffing" or ""/NULL (h1b.job_employer_kind): a badge, and the opt-in hide filter.
     employer_kind: Mapped[str | None] = mapped_column(String(12), nullable=True)
-    # "scam" or "mlm" (pipeline/listing_quality.listing_flag): a red badge, and the opt-in hide filter.
+    # "scam" or "mlm" (pipeline/listing_quality.listing_flag): a red badge, and the opt-in hide filter. "blast": one of
+    # many copies of one posting across cities (pipeline/blasting, upkeep): an amber badge, the same hide filter.
     listing_flag: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    # Is it an IT job (pipeline/tech_roles.classify_job): "tech", "edge" (could be IT: kept), "other" (clearly not
+    # IT: hidden from the feed and alerts by default), "kept" (a person said it's IT: never relabelled), or NULL
+    # (not labelled yet: shown). FreshJobs is an IT job feed (the user, 2026-11-19). In the feed's sort indexes, so
+    # hiding 78% of jobs stays index-only.
+    it_role: Mapped[str | None] = mapped_column(String(8), nullable=True)
     h1b_filings: Mapped[int | None] = mapped_column(Integer, index=True)
     # Found on the very first scan of a company, so it isn't "fresh" and doesn't trigger alerts.
     baseline: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -235,6 +249,24 @@ class UserProfile(Base):
     # The uploaded file itself, so a better reader can re-read it later without a new upload. Local only.
     resume_file: Mapped[bytes | None] = mapped_column(LargeBinary)
     version: Mapped[int] = mapped_column(Integer, default=0)
+    # The resume in sections (app/resume_ats.py RESUME_SCHEMA): read by the AI once, editable by the user, the
+    # source of the ATS-friendly file and of every tailoring. structured_hash is the resume text it was read from.
+    resume_structured: Mapped[dict | None] = mapped_column(JSON)
+    structured_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class ResumeTailoring(Base):
+    """A user's resume tailored to one job (the latest one per job), so reopening it costs no AI tokens."""
+
+    __tablename__ = "resume_tailorings"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    profile_hash: Mapped[str] = mapped_column(String(64), default="")
+    result: Mapped[dict] = mapped_column(JSON)
 
 
 class VisaRead(Base):
@@ -450,6 +482,17 @@ class EVerifyAccount(Base):
     workforce: Mapped[str] = mapped_column(String(40), default="")  # "10,000 and over"
 
 
+class EmployerActivity(Base):
+    """New IT jobs found per employer (company_key) and day, counted as they're saved (app/employer_signals.py):
+    the hiring-momentum badge compares this week with the 4 before."""
+
+    __tablename__ = "employer_activity"
+
+    company_key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True, index=True)
+    new_it: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class H1BRole(Base):
     """One employer's certified H-1B LCAs for one occupation (SOC code), from the same DOL file."""
 
@@ -465,3 +508,5 @@ class H1BRole(Base):
     high_wage: Mapped[int | None] = mapped_column(Integer)  # 75th percentile
     top_titles: Mapped[list] = mapped_column(JSON, default=list)  # the employer's own job titles, commonest first
     top_cities: Mapped[list] = mapped_column(JSON, default=list)  # "Seattle, WA"
+    # Filings per prevailing-wage level, {"I": 3, "II": 10, ...} (h1b.level_summary; the FY2027 lottery weighs them)
+    wage_levels: Mapped[dict | None] = mapped_column(JSON)

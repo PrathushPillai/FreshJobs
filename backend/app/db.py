@@ -90,15 +90,23 @@ def _add_missing_columns() -> None:
                 if default is not None:
                     ddl += f" DEFAULT {int(default) if isinstance(default, bool) else repr(default)}"
                 conn.execute(text(ddl))
+            have = {i["name"]: i["column_names"] for i in insp.get_indexes(table.name)}
             for index in table.indexes:
-                if index.name not in {i["name"] for i in insp.get_indexes(table.name)}:
+                wanted = [c.name for c in index.columns]
+                if index.name in have and have[index.name] != wanted:
+                    # Same name, new columns (2026-11-19: it_role appended to the feed's sort indexes, so hiding
+                    # non-IT jobs stays index-only): rebuilt here, which takes minutes on a big jobs table.
+                    conn.execute(text(f'DROP INDEX "{index.name}"'))
+                    have.pop(index.name)
+                if index.name not in have:
                     index.create(conn, checkfirst=True)
         for name in _OBSOLETE_INDEXES:  # replaced by a _v2; each copy costs write time on every insert
             conn.execute(text(f"DROP INDEX IF EXISTS {name}"))
 
 
 # Indexes replaced by new versions in models.py: dropped at startup once the new one exists.
-_OBSOLETE_INDEXES = ["ix_jobs_by_found", "ix_jobs_by_listed"]
+_OBSOLETE_INDEXES = ["ix_jobs_by_found", "ix_jobs_by_listed",
+                     "ix_jobs_feed_v2"]  # unused by any Feed plan, 804 MB of write time (2026-12-11)
 
 
 # Full-text index over job titles and employer names, kept in sync with `jobs` by triggers.
@@ -129,3 +137,59 @@ def _ensure_title_search() -> None:
 def get_session():
     with SessionLocal() as session:
         yield session
+
+
+# The indexes a Feed page or search reads (2026-12-10). The server's database (26 GB) is bigger than its memory
+# (16 GB), and its disk reads ~10 MB/s, so a search whose pages were never read took 1-16 s the first time and
+# 0.2-0.5 s after. Together these are ~2.5 GB, which fit in the ~6 GB the server leaves free: reading them once
+# at startup (about 5 minutes) and touching them every WARM_EVERY_SECONDS keeps them in the OS file cache.
+WARM_INDEXES = ["jobs_fts_data", "jobs_fts_idx", "ix_jobs_id_feed", "ix_jobs_by_listed_v2", "ix_jobs_by_found_v2",
+                "ix_job_locations_place_job", "ix_job_locations_job_place", "ix_jobs_by_company", "ix_jobs_by_sponsor"]
+WARM_EVERY_SECONDS = 1800
+
+
+def warm_indexes(names: list[str] | None = None) -> dict[str, float]:
+    """Read every page of the Feed's indexes once (dbstat walks a b-tree page by page), so they're in the OS
+    file cache. Read-only, its own connection; seconds once warm. Returns seconds per index."""
+    import sqlite3
+    import time
+
+    path = engine.url.database
+    if not is_sqlite or not path or path == ":memory:":
+        return {}
+    out = {}
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
+    try:
+        for name in names or WARM_INDEXES:
+            t = time.monotonic()
+            row = db.execute("SELECT type, tbl_name FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+            if row is None:
+                continue
+            try:
+                db.execute("SELECT pgsize FROM dbstat WHERE name = ? AND aggregate = 1", (name,)).fetchone()
+            except sqlite3.Error:  # a build without dbstat (Windows' Python): walk it with a query instead
+                kind, table = row
+                walk = (f'SELECT count(*) FROM "{table}" INDEXED BY "{name}"' if kind == "index"
+                        else f'SELECT count(*) FROM "{name}"')
+                if name.endswith("_data"):  # an FTS5 data table: the blocks hold the index itself
+                    walk = f'SELECT sum(length(block)) FROM "{name}"'
+                db.execute(walk).fetchone()
+            out[name] = round(time.monotonic() - t, 1)
+    finally:
+        db.close()
+    return out
+
+
+def keep_indexes_warm() -> None:
+    """Background thread: warm_indexes at startup, then every WARM_EVERY_SECONDS."""
+    import logging
+    import time
+
+    log = logging.getLogger(__name__)
+    while True:
+        try:
+            took = warm_indexes()
+            log.info("Feed indexes warmed in %.0f s", sum(took.values()))
+        except Exception as e:  # never let this thread die
+            log.warning("Warming the Feed indexes failed: %s", e)
+        time.sleep(WARM_EVERY_SECONDS)

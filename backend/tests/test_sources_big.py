@@ -206,6 +206,63 @@ def pcsx_pages(positions: list[dict]):
     return handler
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_partial_scan_reads_newest_first():
+    positions = [ms_position(i) for i in range(30)]
+    search = respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(200, json=MS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        await ADAPTERS["microsoft"].fetch(client, "United States", full=False,
+                                          known_ids={str(p["id"]) for p in positions})
+    assert search.call_count == 2  # stops after MIN_PARTIAL_PAGES of known jobs
+    assert all(c.request.url.params["sort_by"] == "timestamp" for c in search.calls)
+
+
+@pytest.fixture(autouse=True)
+def no_eightfold_spacing(monkeypatch):
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "REQUEST_SPACING", 0.0)
+    monkeypatch.setattr(eightfold, "_spacers", {})
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_refused_details_keep_the_job_and_pause_the_host(no_eightfold_spacing, monkeypatch):
+    """2026-12-02: Northrop Grumman refused details after ~300 quick requests, and each refused job was dropped
+    (64 of 3,611 kept). Now the job is saved without a description, and the refusal pauses the host."""
+    import time
+
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "DETAILS_PER_FETCH", 3)
+    positions = [ms_position(i) for i in range(10)]
+    respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    detail = respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(405))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=set())
+    assert len(jobs) == 10 and all(j.description == "" for j in jobs)
+    assert detail.call_count <= 3  # stops asking once refused (and never more than DETAILS_PER_FETCH)
+    sp = next(iter(eightfold._spacers.values()))
+    assert sp._paused_until > time.monotonic() + 60
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_reads_at_most_details_per_fetch(no_eightfold_spacing, monkeypatch):
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "DETAILS_PER_FETCH", 4)
+    positions = [ms_position(i) for i in range(10)]
+    respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    detail = respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(200, json=MS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=set())
+    assert len(jobs) == 10 and detail.call_count == 4
+    assert sum(1 for j in jobs if j.description) == 4
+
+
 def test_eightfold_helpers():
     assert eightfold_slug("paypal|paypal.com") == ("paypal.eightfold.ai", "paypal.com", "")
     assert eightfold_slug("qualcomm|qualcomm.com|United States") == ("qualcomm.eightfold.ai", "qualcomm.com", "United States")
@@ -226,7 +283,8 @@ async def test_microsoft_lists_newest_and_fetches_new_details():
         jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=known)
     assert search.call_count == 2 and detail.call_count == 1
     params = search.calls[0].request.url.params
-    assert params["domain"] == "microsoft.com" and params["location"] == "United States" and params["sort_by"] == "timestamp"
+    # a full scan reads every page unsorted (sorted deep pages got 405 and overlapped at Northrop Grumman)
+    assert params["domain"] == "microsoft.com" and params["location"] == "United States" and "sort_by" not in params
     assert detail.calls[0].request.url.params["position_id"] == "1970393557050135"
     assert len(jobs) == 15
     job = next(j for j in jobs if j.external_id == "1970393557050135")
@@ -281,11 +339,13 @@ async def test_eightfold_falls_back_to_v2_api():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_eightfold_skips_new_job_whose_detail_fails():
+async def test_eightfold_keeps_new_job_whose_detail_fails():
+    # saved without a description (enrichment asks for it later); before 2026-12-02 the job was dropped
     respx.get(f"{MS}/search").mock(side_effect=pcsx_pages([MS_POSITION]))
     respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(500))
     async with httpx.AsyncClient() as client:
-        assert await ADAPTERS["microsoft"].fetch(client, "United States") == []
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States")
+    assert [j.external_id for j in jobs] == ["1970393557050135"] and jobs[0].description == ""
 
 
 # --- Google ------------------------------------------------------------------------------------
@@ -487,6 +547,24 @@ async def test_oracle_hcm_partial_reads_first_page_and_skips_withdrawn_jobs():
         jobs = await ADAPTERS["oracle_hcm"].fetch(client, "jpmc.fa.oraclecloud.com|CX_1001", full=False, known_ids=known)
     assert lst.call_count == 2  # page 1 has an unknown job, page 2 doesn't
     assert len(jobs) == 399  # the unknown one had no detail (withdrawn): skipped
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_oracle_hcm_first_scan_describes_only_the_newest_jobs(monkeypatch):
+    """Marriott's ~10,000-job first scan never fit in a slow pass (2026-12-06): the newest DETAILS_PER_FETCH new
+    jobs get a description, the rest are saved without one for enrichment."""
+    from app.sources import oracle_hcm
+
+    monkeypatch.setattr(oracle_hcm, "DETAILS_PER_FETCH", 50)
+    reqs = [ora_req(i) for i in range(300)]
+    respx.get(f"{ORA_HOST}/recruitingCEJobRequisitions").mock(side_effect=ora_list(reqs, 300))
+    detail = respx.get(f"{ORA_HOST}/recruitingCEJobRequisitionDetails").mock(return_value=httpx.Response(200, json=ORA_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["oracle_hcm"].fetch(client, "jpmc.fa.oraclecloud.com|CX_1001", full=True, known_ids=set())
+    assert detail.call_count == 50 and len(jobs) == 300
+    asked = {c.request.url.params["finder"].split('"')[1] for c in detail.calls}
+    assert asked == {str(1000 + i) for i in range(50)}  # the first (newest) 50 in the list
 
 
 # --- iCIMS -------------------------------------------------------------------------------------

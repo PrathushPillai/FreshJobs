@@ -45,6 +45,29 @@ def test_short_descriptions_count_as_missing(session, now):
     jobs = process_company(session, company, [
         NormalizedJob(external_id="1", title="Intern", url="u1", locations=["NY"], description="\n"),
         NormalizedJob(external_id="2", title="Intern", url="u2", locations=["NY"], description="Category: Software\nTerms: Summer 2026"),
-        NormalizedJob(external_id="3", title="Intern", url="u3", locations=["NY"], description="A real description. " * 10),
+        NormalizedJob(external_id="3", title="Software Engineering Intern", url="u3", locations=["NY"], description="A real description. " * 10),
     ], get_prefs(session), now)
     assert [j.described for j in sorted(jobs, key=lambda j: j.external_id)] == [False, False, True]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_phenom_page_without_json_ld_uses_its_embedded_job():
+    page = ('<html><script src="https://cdn.phenompeople.com/x.js"></script><script>phApp.ddo = '
+            '{"jobDetail": {"data": {"job": {"description": "<p>Stock the sales floor.</p>"}}}}; '
+            'phApp.experimentData = {};</script></html>')
+    respx.get("https://jobs.tjx.com/global/en/job/R2325246").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        text = await fetch_description(client, "https://jobs.tjx.com/global/en/job/R2325246")
+    assert text == "Stock the sales floor."
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_json_ld_description_escaped_twice_loses_its_tags():
+    page = ('<script type="application/ld+json">{"@type":"JobPosting","description":'
+            '"Marshalls&lt;div&gt;&lt;p style=\\"text-align:left\\"&gt;At TJX&lt;/p&gt;&lt;/div&gt;"}</script>')
+    respx.get("https://jobs.tjx.com/global/en/job/REQ1").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        text = await fetch_description(client, "https://jobs.tjx.com/global/en/job/REQ1")
+    assert "<" not in text and "At TJX" in text

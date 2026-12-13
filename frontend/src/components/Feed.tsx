@@ -5,7 +5,7 @@ import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { Badge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, RepeatBadge, SponsorBadge, SponsorLikelyBadge, Toggle, TrackControl, VisaSignalBadges } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -42,7 +42,7 @@ const SPONSOR_CHOICES = [
   { value: 'possible', label: 'Likely or may sponsor', hint: 'Also employers with a few H-1Bs, or E-Verify (STEM OPT)' },
 ] as const
 
-type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
+type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'cap_exempt_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_applied' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
   Pick<JobQuery, 'max_years' | 'since_hours' | 'posted_within_hours'> & { include_unstated: boolean; for_you: boolean }
 
 const DEFAULT_FILTERS: Filters = {
@@ -58,8 +58,11 @@ const DEFAULT_FILTERS: Filters = {
   sponsors_only: false,
   sponsor_likely: 'any',  // 'likely' / 'possible': the Visa pill's sponsorship choice
   everify_only: false,
+  cap_exempt_only: false,
   hide_consultancies: false,  // shown with a badge by default; More can hide them
-  hide_flagged: false,  // possible scams and MLM recruiting: a red badge; More can hide them
+  hide_flagged: false,  // possible scams, MLM recruiting (red badge) and mass-posted copies (amber); More can hide them
+  hide_applied: true,  // a job you applied to leaves the feed (as on other job sites); More can show them
+  it_only: true,  // FreshJobs is an IT job feed: clearly non-IT jobs hidden; More → "Show non-IT jobs" shows them
   // Shown by default: some employers that say they don't sponsor can still be persuaded. Each such job
   // carries a red "No sponsorship" badge, and the Visa pill can hide them.
   hide_no_sponsor: false,
@@ -256,8 +259,13 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
             <SponsorLikelyBadge job={job} />
             <SponsorBadge filings={job.h1b_filings} />
             <VisaSignalBadges job={job} />
+            <CapExemptBadge on={job.cap_exempt} />
+            <WageLevelBadge level={job.wage_level} />
+            <MomentumBadge m={job.momentum} />
             <EmployerKindBadge kind={job.employer_kind} />
             <ListingFlagBadge flag={job.listing_flag} />
+            <StaleBadge on={job.stale} />
+            <ApplyByBadge date={job.valid_through} closed={!!job.closed_at} />
             {isNew(job) && <Badge tone="green" dot>Found {timeAgo(job.first_seen_at)}</Badge>}
             <RepeatBadge job={job} />
             {job.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
@@ -534,7 +542,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const expLabel = filters.exp_levels.length
     ? filters.exp_levels.map((l) => EXP_LABELS[l].split(' ')[0]).join(', ')
     : filters.max_years !== undefined ? `≤ ${filters.max_years} yrs` : 'Experience'
-  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged
+  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged || !filters.it_only || !filters.hide_applied
 
   return (
     <div className="space-y-4">
@@ -714,8 +722,8 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
 
           <FilterPill {...staging}
             label={filters.sponsor_likely === 'likely' ? 'Likely sponsors' : filters.sponsor_likely === 'possible' ? 'Likely or may sponsor' : filters.sponsors_only ? 'H-1B sponsors' : 'Visa'}
-            active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.hide_no_sponsor}
-            onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, hide_no_sponsor: false })}
+            active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.cap_exempt_only || filters.hide_no_sponsor}
+            onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, cap_exempt_only: false, hide_no_sponsor: false })}
           >
             <div className="space-y-2">
               <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">Will they sponsor?</p>
@@ -733,6 +741,11 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 label="Only E-Verify employers (needed for STEM OPT)"
                 checked={f.everify_only}
                 onChange={(v) => stage({ everify_only: v })}
+              />
+              <Toggle
+                label="Only cap-exempt employers (universities, research: no lottery)"
+                checked={f.cap_exempt_only}
+                onChange={(v) => stage({ cap_exempt_only: v })}
               />
               <Toggle
                 label="Hide jobs that rule out sponsorship or OPT/CPT"
@@ -754,17 +767,27 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             ))}
           </FilterPill>
 
-          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false })}>
+          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false, it_only: true, hide_applied: true })}>
             <div className="space-y-2">
+              <Toggle
+                label="Show non-IT jobs too (stores, field, clinical…)"
+                checked={!f.it_only}
+                onChange={(v) => stage({ it_only: !v })}
+              />
               <Toggle
                 label="Hide consultancies & staffing firms"
                 checked={f.hide_consultancies}
                 onChange={(v) => stage({ hide_consultancies: v })}
               />
               <Toggle
-                label="Hide possible scams & MLM recruiting"
+                label="Hide possible scams, MLM & mass-posted ads"
                 checked={f.hide_flagged}
                 onChange={(v) => stage({ hide_flagged: v })}
+              />
+              <Toggle
+                label="Show jobs I've applied to (hidden by default)"
+                checked={!f.hide_applied}
+                onChange={(v) => stage({ hide_applied: !v })}
               />
               <Toggle
                 label="Show repeated jobs (hidden by default)"
@@ -906,10 +929,18 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             {items?.length === 0 && (
               <li className="rounded-3xl border-2 border-dashed border-slate-200 bg-white/70 px-6 py-14 text-center">
                 <p className="text-3xl" aria-hidden>🔍</p>
-                <p className="mt-2 font-display text-lg font-bold text-slate-800">No jobs match these filters</p>
+                <p className="mt-2 font-display text-lg font-bold text-slate-800">
+                  {filters.posted_within_hours !== undefined ? `Nothing posted in the ${postedLabel?.toLowerCase() ?? 'chosen time'} yet` : 'No jobs match these filters'}
+                </p>
                 <p className="mt-1 text-sm text-slate-500">
                   {forYou ? 'Try "All jobs", widen the date, or add roles in Settings.' : 'Try a wider date range, another location, or Reset all.'}
                 </p>
+                {filters.posted_within_hours !== undefined && (
+                  <button onClick={() => set({ posted_within_hours: undefined })}
+                          className="mt-4 rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90">
+                    Show jobs from any time
+                  </button>
+                )}
               </li>
             )}
           </ul>

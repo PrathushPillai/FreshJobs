@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { api, type Profile as ProfileData, type ProfileEdit } from '../api'
+import { AtsCheckCard } from './ResumeAts'
 import { PageHeader, Toggle } from './ui'
 
 const DEGREES = [
@@ -171,7 +172,7 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
 
   const refreshAll = (data: ProfileData) => {
     queryClient.setQueryData(['profile'], data)
-    ;['jobs', 'fresh-counts', 'job', 'top-matches'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
+    ;['jobs', 'fresh-counts', 'job', 'top-matches', 'resumeAts', 'resumeFit'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
   }
   const upload = useMutation({
     mutationFn: async (file: File) => api.uploadResume(file.name, await toBase64(file)),
@@ -181,7 +182,8 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
     },
   })
   const save = useMutation({ mutationFn: (e: ProfileEdit) => api.updateProfile(e), onSuccess: (data) => (setEdit(null), refreshAll(data)) })
-  const remove = useMutation({ mutationFn: api.deleteResume, onSuccess: (data) => (setEdit(null), refreshAll(data)) })
+  const remove = useMutation({ mutationFn: api.deleteResume, onSuccess: (data) => (setEdit(null), setConfirmRemove(false), refreshAll(data)) })
+  const [confirmRemove, setConfirmRemove] = useState(false)
   const addRole = useMutation({
     mutationFn: async (role: string) => {
       const prefs = await api.prefs()
@@ -202,7 +204,7 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
     <div className="space-y-5">
       <PageHeader icon="🎯" title="My profile">
         Upload your resume and every job gets a match score: your skills, experience, education and target roles against what it asks for,
-        plus your visa situation. Nothing leaves this server.
+        plus your visa situation. Match scores are worked out on this server; the ATS check, tailoring and “Fix it for me” send your resume text to Groq, the AI service that reads and rewords it.
       </PageHeader>
 
       {!p.has_resume ? (
@@ -240,6 +242,8 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
               <span>{p.text_warning}</span>
             </p>
           )}
+
+          <AtsCheckCard />
 
           <Card title="What we read from your resume" hint="Correct anything that's off: scores update as soon as you save.">
             <Field label="Skills">
@@ -312,10 +316,12 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
             </div>
           </div>
           <button
-            onClick={() => window.confirm('Remove your resume and all match scores?') && remove.mutate()}
-            className="text-sm font-medium text-rose-600 hover:underline"
+            onClick={() => (confirmRemove ? remove.mutate() : setConfirmRemove(true))}
+            onBlur={() => setConfirmRemove(false)}
+            disabled={remove.isPending}
+            className="text-sm font-medium text-rose-600 hover:underline disabled:opacity-50"
           >
-            Remove my resume
+            {remove.isPending ? 'Removing…' : confirmRemove ? 'Click again to remove your resume and all match scores' : 'Remove my resume'}
           </button>
         </>
       )}

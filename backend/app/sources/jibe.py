@@ -22,7 +22,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
 PAGE_SIZE = 100
 MAX_PAGES = 200  # 20,000 jobs
@@ -110,6 +110,7 @@ class JibeAdapter(Adapter):
     full_scan_every = 6
     lane = "slow"
     max_concurrency = 4
+    auto_add = False  # most Jibe sites front an iCIMS or Workday board we track; see pipeline/icims_jibe.py
 
     def __init__(self) -> None:
         self._complete: dict[str, bool] = {}
@@ -133,6 +134,7 @@ class JibeAdapter(Adapter):
             description=html_to_text(d.get("description") or ""),
             department=department if isinstance(department, str) else "",
             posted_at=parse_iso(d.get("posted_date") or d.get("create_date")),
+            valid_through=parse_deadline(d.get("posting_expiry_date")),
         )
 
     async def fetch(

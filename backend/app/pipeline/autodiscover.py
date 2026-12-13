@@ -37,15 +37,17 @@ import httpx
 
 from app.sources import http_util
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.config import settings
 from app.db import SessionLocal, init_db
+from app.everify import clean_name
 from app.h1b import SERVICES_NAME, name_tokens
 from app.models import Company, ProbeCache
 from app.pipeline.detect import detect_board, detect_in_html
 from app.pipeline.harvest import board_key
 from app.pipeline.normalize import company_key
-from app.sources import ADAPTERS
+from app.sources import auto_addable
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +69,11 @@ _CAREER_WORDS = re.compile(r"career|jobs?\b|join (?:us|our team)|work (?:with|fo
 _PARKED = re.compile(r"domain (?:is )?for sale|buy this domain|this domain may be for sale|parked free|"
                      r"godaddy\.com/domainsearch|sedo\.com|dan\.com", re.I)
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+# Domains startups use instead of .com, tried after .com (2026-12-02): of 300 small H-1B tech employers the .com
+# search had found nothing for, these found 13 boards (Simile AI, Wand AI, Heron Power, OpenSpace...). A word
+# that is a company's brand on .com is often someone else's startup on .ai, so these sites must pass
+# names_employer(strict=True).
+STARTUP_TLDS = ("ai", "io", "co", "tech", "health", "bio", "app", "dev", "us")
 _JSON_LD_JOB = re.compile(r'"@type"\s*:\s*\[?\s*"JobPosting"', re.I)
 
 
@@ -82,8 +89,12 @@ def brand_variants(name: str) -> list[str]:
     return [v for v in dict.fromkeys(out) if v and 3 <= len(v) <= 40]
 
 
-def names_employer(html: str, name: str) -> bool:
-    """Does a home page plausibly belong to this employer (its title or text names the brand)?"""
+def names_employer(html: str, name: str, strict: bool = False) -> bool:
+    """Does a home page plausibly belong to this employer (its title or text names the brand)?
+
+    strict (startup domains): a two-word brand must appear whole ("Chalk Mountain Services" is not chalk.ai,
+    "Endeavor Health" is not endeavor.ai), and a one-word brand needs at least 5 letters ("CAST Software" is not
+    cast.ai)."""
     if _PARKED.search(html[:20000]):
         return False
     core = [t for t in name_tokens(name) if t not in _NOT_BRAND] or list(name_tokens(name))
@@ -91,6 +102,10 @@ def names_employer(html: str, name: str) -> bool:
         return False
     m = _TITLE.search(html)
     head = re.sub(r"[^a-z0-9]+", "", ((m.group(1) if m else "") + html[:30000]).lower())
+    if strict:
+        if len(core) >= 2:
+            return "".join(core[:2]) in head
+        return len(core[0]) >= 5 and core[0] in head
     return core[0] in head or "".join(core[:2]) in head
 
 
@@ -138,17 +153,24 @@ class Finder:
             return None
         return r if r.status_code < 400 and "html" in r.headers.get("content-type", "html") else None
 
-    async def find_site(self, name: str) -> httpx.Response | None:
-        for label in brand_variants(name):
-            for url in (f"https://www.{label}.com", f"https://{label}.com"):
-                r = await self.get(url)
-                if r is not None and names_employer(r.text, name):
-                    return r
+    async def find_site(self, name: str, com: bool = True, startup: bool = True) -> httpx.Response | None:
+        if com:
+            for label in brand_variants(name):
+                for url in (f"https://www.{label}.com", f"https://{label}.com"):
+                    r = await self.get(url)
+                    if r is not None and names_employer(r.text, name):
+                        return r
+        if startup:
+            for label in brand_variants(name)[:2]:
+                for tld in STARTUP_TLDS:
+                    r = await self.get(f"https://{label}.{tld}")
+                    if r is not None and names_employer(r.text, name, strict=True):
+                        return r
         return None
 
-    async def board_for(self, name: str) -> tuple[str, str] | None:
+    async def board_for(self, name: str, com: bool = True, startup: bool = True) -> tuple[str, str] | None:
         """(ats, slug) of the employer's job board found from its own website, or None."""
-        home = await self.find_site(name)
+        home = await self.find_site(name, com=com, startup=startup)
         if home is None:
             return None
         base = str(home.url)
@@ -201,6 +223,19 @@ _LOGIN = re.compile(r"(?:^|[/|.-])(?:auth|login|log-in|signin|sign-in|sso|member
 _CAREERS_WORD = re.compile(r"career|job|talent|recruit|apply|hiring|work|join|opportunit|vacanc|employ", re.I)
 
 
+# Platforms whose board id never names the employer: ADP Workforce Now career centers (a cid GUID) and Paylocity
+# boards (a GUID). Before 2026-12-02 every such board found on an employer's own website failed the "slug names
+# the employer" test, so discovery had never added one ADP board, although ADP runs hiring for tens of thousands of
+# mid-size US employers (found when the user sent two ADP jobs we didn't have). Found on the employer's own
+# verified site (Finder only reads pages reached from a home page that names the employer), they are accepted.
+OPAQUE_SLUG_ATS = ("adp", "paylocity")
+# Every board discovery adds must list a US job with a clearly IT title (board_lists.vet, 2026-12-11): the
+# E-Verify first look added restaurants, salons and cleaning firms through unchecked career pages and ADP
+# boards (Lola 41, Bijin Salon, Greens Commercial Cleaning: 0 US IT jobs each), and hourly runs a construction
+# firm. vet() reads any platform's list with one fetch (every id "known"); Workday is never checked or added.
+WRITE_TRIES = 6  # one-time passes: retries of a write that met "database is locked"
+
+
 def plausible_board(hit: tuple[str, str], name: str, home_domain: str) -> bool:
     """Whether a board found on an employer's website is really that employer's careers site.
 
@@ -215,6 +250,8 @@ def plausible_board(hit: tuple[str, str], name: str, home_domain: str) -> bool:
     s = slug.lower()
     if _LOGIN.search(s):
         return False
+    if ats in OPAQUE_SLUG_ATS:
+        return True
     parts = [p for p in re.split(r"[/|]", s) if p]
     host = next((p for p in parts if "." in p), "")
     own = bool(host and home_domain and (host == home_domain or host.endswith("." + home_domain)))
@@ -266,8 +303,8 @@ def next_names(session, limit: int) -> list[str]:
         return list(out.values())
     # 2. Every employer of 100+ people in E-Verify, biggest first (open accounts only).
     for size in EVERIFY_SIZES:
-        if take(session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
-                                {"w": size})):
+        if take((clean_name(r[0]),) for r in session.execute(
+                text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"), {"w": size})):
             return list(out.values())
     # 3. The remaining H-1B employers.
     take(session.execute(text("SELECT name FROM h1b_sponsors WHERE coalesce(kind, '') = '' ORDER BY filings DESC")))
@@ -302,9 +339,9 @@ def _write_status(update: dict) -> None:
 
 async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
     """Look for the boards of the next `names` employers; add the ones found. Returns a summary."""
+    from app.pipeline.board_lists import vet
     from app.pipeline.bulk_discovery import _workday_for
     from app.pipeline.discovery import discover
-
     from app.pipeline.poller import is_offline
 
     names = names or settings.autodiscover_per_run
@@ -333,6 +370,21 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                     return name, None
 
         results = await asyncio.gather(*(one(n) for n in todo))
+
+        # A board is added only if it lists a US job with a clearly IT title (2026-12-11: hourly runs added a
+        # construction firm and a children's hospital under another employer's name with no check at all). One
+        # list read each, every id "known"; a board that can't be read isn't added either.
+        async def it_board(found):
+            async with sem:
+                try:
+                    result = await asyncio.wait_for(vet(client, *found), timeout=120)
+                except (asyncio.TimeoutError, Exception):
+                    result = None
+            return bool(result and result[2])
+
+        candidates = [f for _n, f in results if f and f[0] != "workday" and auto_addable(f[0])
+                      and board_key(*f) not in tracked]
+        keep = dict(zip(candidates, await asyncio.gather(*(it_board(f) for f in candidates))))
         added: list[str] = []
         by_ats: dict[str, int] = {}
         with SessionLocal() as session:
@@ -340,9 +392,19 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
                 session.merge(ProbeCache(company_key=f"site:{company_key(name)}",
                                          probed_at=datetime.now(timezone.utc),
                                          found=f"{found[0]}/{found[1]}"[:200] if found else None))
-                if found and found[0] in ADAPTERS and board_key(*found) not in tracked:
+                # Workday answers a Cloudflare challenge: a check would save "no" for 30 days, so a Workday find
+                # is only recorded.
+                if keep.get(found) and board_key(*found) not in tracked:
                     tracked.add(board_key(*found))
-                    session.add(Company(name=name, ats=found[0], slug=found[1]))
+                    # Each board in its own savepoint: `tracked` was read before minutes of lookups, and a one-time
+                    # pass running beside this run may have added the same board meanwhile. Its UNIQUE (ats, slug)
+                    # failed the whole run's save three times on 2026-12-11; now that board is just skipped.
+                    try:
+                        with session.begin_nested():
+                            session.add(Company(name=name, ats=found[0], slug=found[1]))
+                    except IntegrityError:
+                        log.info("autodiscover: %s/%s was added meanwhile; skipped", *found)
+                        continue
                     added.append(f"{name} ({found[0]})")
                     by_ats[found[0]] = by_ats.get(found[0], 0) + 1
             session.commit()
@@ -365,6 +427,133 @@ async def run_once(names: int | None = None, concurrency: int = 8) -> dict:
     return summary
 
 
+def startup_domain_names(session, limit: int, marker: str = "site2", source: str = "h1b",
+                         sizes: tuple[str, ...] | None = None) -> list[str]:
+    """Employers the .com search looked for and found nothing, not tracked, not yet tried in this pass
+    (probe_cache <marker>:<key>), not services firms. source="h1b": those filing H-1Bs for computer and data
+    jobs (not consultancies), most filings first; source="everify": open E-Verify accounts of 100+ people, biggest
+    workforce first (the user asked for them too, 2026-12-02).
+
+    marker="site" is the first look itself (the hourly discovery's marker): employers never looked for, so a pass
+    over a whole E-Verify size class (`sizes`) can run ahead of the hourly 150 (2026-12-10: 38,970 of the 100-499
+    class were still waiting)."""
+    tracked = {company_key(n) for n in session.scalars(select(Company.name))}
+    looked, tried = set(), set()
+    for (key,) in session.execute(select(ProbeCache.company_key).where(ProbeCache.company_key.like("site%:%"))):
+        prefix, _, rest = key.partition(":")
+        if prefix == "site":
+            looked.add(rest)
+        elif prefix == marker:
+            tried.add(rest)
+    first_look = marker == "site"
+    if first_look:
+        tried = looked  # the first look's own marker: never looked for means not tried
+    out: dict[str, str] = {}
+
+    def rows():
+        if source == "everify":
+            for size in sizes or EVERIFY_SIZES:
+                for r in session.execute(text("SELECT name FROM everify_accounts WHERE open > 0 AND workforce = :w"),
+                                         {"w": size}):
+                    yield (clean_name(r[0]),)
+            return
+        yield from session.execute(text(
+            "SELECT max(s.name) FROM h1b_roles r JOIN h1b_sponsors s ON s.name_key = r.name_key "
+            "WHERE r.soc_code LIKE '15-%' AND coalesce(s.kind, '') = '' "
+            "GROUP BY r.name_key ORDER BY sum(r.filings) DESC"))
+
+    for (name,) in rows():
+        key = company_key(name or "")
+        if (key and (first_look or key in looked) and key not in tried and key not in tracked and key not in out
+                and not SERVICES_NAME.search(name or "")):
+            out[key] = name
+            if len(out) >= limit:
+                break
+    return list(out.values())
+
+
+async def startup_domains_pass(limit: int, concurrency: int = 8, *, marker: str = "site2", com: bool = False,
+                               startup: bool = True, only_ats: tuple[str, ...] | None = None,
+                               source: str = "h1b", sizes: tuple[str, ...] | None = None,
+                               by_name: bool = False) -> dict:
+    """One-time pass (2026-12-02) over the employers the .com search missed: their startup domains only. A board
+    found is added only if it lists a US IT job (board_lists.vet), or if vet can't read its platform.
+
+    With marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS it is the pass for ADP and Paylocity
+    boards, which the first look found but threw away (see OPAQUE_SLUG_ATS)."""
+    from app.pipeline.board_lists import vet
+    from app.pipeline.discovery import find_board
+
+    with SessionLocal() as session:
+        todo = startup_domain_names(session, limit, marker=marker, source=source, sizes=sizes)
+        tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}
+    sem = asyncio.Semaphore(concurrency)
+    headers = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"}
+    added: list[str] = []
+    skipped = 0
+    async with http_util.client(timeout=15, follow_redirects=True, headers=headers) as client:
+        finder = Finder(client)
+
+        async def one(name: str):
+            nonlocal skipped
+            async with sem:
+                try:
+                    found = await asyncio.wait_for(finder.board_for(name, com=com, startup=startup), timeout=120)
+                except (asyncio.TimeoutError, Exception):
+                    found = None
+                if found is None and by_name:
+                    # As the hourly run does for employers whose website shows no board: the name as a
+                    # Greenhouse, Lever or Ashby slug (Greenhouse checks the board's company name).
+                    try:
+                        found = await asyncio.wait_for(find_board(client, name), timeout=60)
+                    except (asyncio.TimeoutError, Exception):
+                        found = None
+                keep = False
+                if found and only_ats and found[0] not in only_ats:
+                    found = None
+                # Workday answers a Cloudflare challenge: a check would save "no" for 30 days, so a Workday find
+                # is only recorded.
+                if (found and found[0] != "workday" and auto_addable(found[0])
+                        and board_key(*found) not in tracked):
+                    # Every platform is checked (2026-12-11): Phenom, SuccessFactors, Radancy, Avature and Oracle
+                    # read their lists in seconds too, and unchecked ones let non-IT employers in.
+                    try:
+                        result = await asyncio.wait_for(vet(client, *found), timeout=120)
+                    except (asyncio.TimeoutError, Exception):
+                        result = None
+                    keep = bool(result and len(result) > 2 and result[2])
+                    skipped += not keep
+            # A write waits out a busy database instead of ending the pass: on 2026-12-03 00:18 UTC both passes
+            # died on one "database is locked" (a lane held the write lock past the busy timeout).
+            add = keep and board_key(*found) not in tracked
+            for attempt in range(WRITE_TRIES):
+                try:
+                    with SessionLocal() as session:
+                        session.merge(ProbeCache(company_key=f"{marker}:{company_key(name)}",
+                                                 probed_at=datetime.now(timezone.utc),
+                                                 found=f"{found[0]}/{found[1]}"[:200] if found else None))
+                        if add:
+                            session.add(Company(name=name, ats=found[0], slug=found[1]))
+                        session.commit()
+                    break
+                except IntegrityError:
+                    # Another pass running beside this one added the same board since this pass started (two
+                    # passes died this way on 2026-12-03): save the look-up alone.
+                    add = False
+                except OperationalError as e:
+                    if "locked" not in str(e) or attempt == WRITE_TRIES - 1:
+                        log.warning("%s pass: couldn't save %s: %s", marker, name, e)
+                        return
+                    await asyncio.sleep(10 * (attempt + 1))
+            if add:
+                tracked.add(board_key(*found))
+                added.append(f"{name} ({found[0]}/{found[1]})")
+                log.info("%s pass: added %s (%s/%s)", marker, name, *found)
+
+        await asyncio.gather(*(one(n) for n in todo))
+    return {"looked_for": len(todo), "added": len(added), "found_without_us_it_jobs": skipped, "examples": added[:30]}
+
+
 # Job-board URL patterns read from each new monthly Common Crawl index (besides bulk_discovery.CC_PATTERNS):
 # every platform whose boards are recognisable from their URL alone.
 CRAWL_EXTRA = ["*.icims.com", "*.bamboohr.com", "*.recruitee.com", "*.breezy.hr", "*.pinpointhq.com",
@@ -372,6 +561,9 @@ CRAWL_EXTRA = ["*.icims.com", "*.bamboohr.com", "*.recruitee.com", "*.breezy.hr"
                "jobs.jobvite.com/*", "*.zohorecruit.com", "*.avature.net", "jobs.dayforcehcm.com/*",
                "workforcenow.adp.com/*", "recruiting.paylocity.com/*", "*.paycomonline.net", "*.ceipal.com",
                "*.jobdiva.com", "*.applytojob.com"]
+
+
+CRAWL_MAX_ADD = 500
 
 
 async def crawl_new_index() -> int:
@@ -390,7 +582,9 @@ async def crawl_new_index() -> int:
                 return 0
             session.merge(ProbeCache(company_key=f"cc:{newest}", probed_at=datetime.now(timezone.utc), found="started"))
             session.commit()
-        added = await from_commoncrawl(client, 1, patterns=CC_PATTERNS + CRAWL_EXTRA)
+        # Checked, not added blind (2026-12-05): only boards with a US IT job, CRAWL_MAX_ADD a month.
+        added = await from_commoncrawl(client, 1, patterns=CC_PATTERNS + CRAWL_EXTRA, it_only=True,
+                                       max_add=CRAWL_MAX_ADD)
         with SessionLocal() as session:
             session.merge(ProbeCache(company_key=f"cc:{newest}", probed_at=datetime.now(timezone.utc),
                                      found=f"{added} boards"))
@@ -455,6 +649,18 @@ def main() -> None:
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--crawl", action="store_true", help="read the newest Common Crawl index now")
     parser.add_argument("--jobdiva", action="store_true", help="add every JobDiva portal now")
+    parser.add_argument("--startup-domains", type=int, default=None, metavar="N",
+                        help="try .ai/.io/... for N employers the .com search missed (H-1B tech filers)")
+    parser.add_argument("--from-everify", action="store_true",
+                        help="with --opaque-boards: E-Verify employers (100+ people) instead of H-1B tech filers")
+    parser.add_argument("--opaque-boards", type=int, default=None, metavar="N",
+                        help="look again for N H-1B tech filers' ADP/Paylocity boards (thrown away before 2026-12-02)")
+    parser.add_argument("--everify-first-look", type=int, default=None, metavar="N",
+                        help="first look (the hourly discovery's) for N E-Verify employers never looked for")
+    parser.add_argument("--size", action="append", default=None,
+                        help="with --everify-first-look: E-Verify size class(es), e.g. '100 to 499'")
+    parser.add_argument("--concurrency", type=int, default=8,
+                        help="with --opaque-boards/--startup-domains: employers looked for at once")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -464,6 +670,19 @@ def main() -> None:
     init_db()
     if args.jobdiva:
         print(asyncio.run(jobdiva_portals(every_days=1)), "JobDiva portals added")
+        return
+    if args.opaque_boards:
+        print(json.dumps(asyncio.run(startup_domains_pass(
+            args.opaque_boards, marker="site3", com=True, startup=False, only_ats=OPAQUE_SLUG_ATS,
+            source="everify" if args.from_everify else "h1b", concurrency=args.concurrency)), indent=1))
+        return
+    if args.everify_first_look:
+        print(json.dumps(asyncio.run(startup_domains_pass(
+            args.everify_first_look, marker="site", com=True, startup=False, source="everify",
+            sizes=tuple(args.size) if args.size else None, by_name=True, concurrency=args.concurrency)), indent=1))
+        return
+    if args.startup_domains:
+        print(json.dumps(asyncio.run(startup_domains_pass(args.startup_domains, concurrency=args.concurrency)), indent=1))
         return
     if args.crawl:
         print(asyncio.run(crawl_new_index()), "boards added from Common Crawl")

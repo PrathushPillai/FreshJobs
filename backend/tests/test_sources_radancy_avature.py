@@ -99,7 +99,7 @@ async def test_radancy_lists_us_jobs_from_the_sitemap_and_reads_new_ones():
     assert tpm.url.endswith("/33099/102874076256") and tpm.company_name == ""
 
     known_job = by_id["102860632272"]
-    assert known_job.title == "Staff Cpu Verification Engineer" and known_job.locations == ["Austin"]
+    assert known_job.title == "Staff Cpu Verification Engineer" and known_job.locations == ["Austin, Texas, United States"]
     # No JSON-LD: the page's <h1> gives the title, and the city slug says remote.
     assert by_id["103000000001"].title == "Field Applications Engineer" and by_id["103000000001"].remote
 
@@ -325,7 +325,7 @@ async def test_avature_empty_sitemap_falls_back_to_search_pages(monkeypatch):
     adapter = AvatureAdapter()
     async with httpx.AsyncClient() as client:
         jobs = await adapter.fetch(client, "apply.deloitte.com/careers", known_ids={"101", "102"})
-    assert search.call_count == 3 and detail.called
+    assert search.call_count == 4 and detail.called  # one more: checking that SearchJobs lists jobs
     assert {j.external_id for j in jobs} == {"101", "102", "103"}
     assert adapter.last_fetch_complete("apply.deloitte.com/careers")
 
@@ -352,7 +352,7 @@ async def test_avature_search_fallback_partial_scan_stops_at_known_jobs(monkeypa
     adapter._full_search_at["apply.deloitte.com/careers"] = avature.time.monotonic()  # read in full just now
     async with httpx.AsyncClient() as client:
         jobs = await adapter.fetch(client, "apply.deloitte.com/careers", known_ids={"104", "103", "102", "101"})
-    assert search.call_count == 2  # page 2 had only known jobs
+    assert search.call_count == 3  # the SearchJobs check, then page 2 had only known jobs
     assert {j.external_id for j in jobs} == {"105", "104", "103", "102"}
     assert not adapter.last_fetch_complete("apply.deloitte.com/careers")  # a partial list closes nothing
 
@@ -383,3 +383,141 @@ def test_avature_dates():
     assert avature.parse_date("2026-10-30") == datetime(2026, 10, 30, tzinfo=timezone.utc)
     assert avature.parse_date("January 5, 2026") == datetime(2026, 1, 5, tzinfo=timezone.utc)
     assert avature.parse_date("soon") is None and avature.parse_date("") is None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_radancy_first_scan_reads_only_a_budget_of_job_pages(monkeypatch):
+    """A big site's first scan reads FIRST_SCAN_DETAILS job pages; the rest are saved from the sitemap."""
+    monkeypatch.setattr(radancy, "FIRST_SCAN_DETAILS", 1)
+    respx.get(f"{ARM}/sitemap.xml").mock(return_value=httpx.Response(200, text=ARM_SITEMAP))
+    pages = respx.get(url__regex=rf"{ARM}/job/.*").mock(return_value=httpx.Response(200, text=_radancy_page(ARM_POSTING)))
+    async with httpx.AsyncClient() as client:
+        jobs = await RadancyAdapter().fetch(client, "careers.arm.com", first_scan=True)
+    assert pages.call_count == 1
+    assert len(jobs) == 3  # Austin x2 and Remote: every US job is listed, with or without its page read
+    assert sum(1 for j in jobs if j.description) == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_radancy_robots_disallowed_site_is_not_read():
+    respx.get(f"{ARM}/robots.txt").mock(return_value=httpx.Response(200, text="User-agent: *\nDisallow: /job/\n"))
+    sitemap = respx.get(f"{ARM}/sitemap.xml").mock(return_value=httpx.Response(200, text=ARM_SITEMAP))
+    http_util._robots.clear()
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="robots.txt"):
+            await RadancyAdapter().fetch(client, "careers.arm.com")
+    assert sitemap.call_count == 0
+
+
+KU = "https://jobs.kansashealthsystem.com"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_radancy_page_without_json_ld_and_city_only_urls():
+    """KU Health System and Jabil: job URLs carry only the city, and pages have no JSON-LD (2026-11-26)."""
+    sitemap = ('<?xml version="1.0" encoding="utf-8"?><urlset>'
+               + _url(f"{KU}/location/kansas-united-states-jobs/38901/6252001-4273857/3")
+               + _url(f"{KU}/location/olathe-kansas-united-states-jobs/38901/6252001-4273857-4276614/4")
+               + _url(f"{KU}/location/kansas-city-kansas-united-states-jobs/38901/6252001-4273857-4273837/4")
+               + _url(f"{KU}/location/kansas-city-missouri-united-states-jobs/38901/6252001-4398678-4393217/4")
+               + _url(f"{KU}/job/olathe/rn-emergency-room/38901/1001")
+               + _url(f"{KU}/job/kansas-city/patient-access-rep/38901/1002")
+               + _url(f"{KU}/job/albuquerque/operations-project-manager/38901/1003") + "</urlset>")
+    respx.get(f"{KU}/sitemap.xml").mock(return_value=httpx.Response(200, text=sitemap))
+    page = ('<html><body data-company-site-id="1"><section class="job-description">'
+            '<h1 class="module-title">RN - Emergency Room</h1><dl><dd class="job-description__desc-detail '
+            'job-detail-location">Albuquerque, New Mexico, United States of America; Baja, Mexico</dd></dl>'
+            '<div class="ats-description"><p><b>Summary</b><br>Cares for patients in the emergency room.</p></div>'
+            '</section><footer>Share on Facebook</footer></body></html>')
+    respx.get(f"{KU}/job/albuquerque/operations-project-manager/38901/1003").mock(
+        return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        jobs = await RadancyAdapter().fetch(client, "jobs.kansashealthsystem.com", known_ids={"1001", "1002"})
+    by_id = {j.external_id: j for j in jobs}
+    assert by_id["1001"].locations == ["Olathe, Kansas, United States"]
+    assert by_id["1002"].locations == ["Kansas City"]  # in two states: left as the city
+    new = by_id["1003"]
+    assert new.title == "RN - Emergency Room" and "emergency room" in new.description and "Facebook" not in new.description
+    assert new.locations == ["Albuquerque, New Mexico, United States of America", "Baja, Mexico"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_avature_sitemap_without_jobs_falls_back_to_search_pages(monkeypatch):
+    """By 2026-12-05 most portals' sitemaps listed only their own pages (RelatedJobs, SearchJobsData), so 32 of 46
+    tracked portals were saved as "ok (0 open)"; their SearchJobs pages still list every job."""
+    monkeypatch.setattr(avature, "SEARCH_PAGE_DELAY", 0)
+    syn = "https://synopsys.avature.net"
+    respx.get(f"{syn}/careers/sitemap_index.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><sitemapindex><sitemap><loc>{syn}/careers/sitemap.xml</loc></sitemap></sitemapindex>')))
+    respx.get(f"{syn}/careers/sitemap.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><urlset><url><loc>{syn}/careers/RelatedJobs</loc><lastmod>2026-08-13</lastmod></url>'
+        f"<url><loc>{syn}/careers/SearchJobsData</loc></url></urlset>")))
+
+    def page(*ids):
+        return "".join(f'<a href="{syn}/careers/JobDetail/RD-Engineer-{i}/{i}">x</a>' for i in ids)
+    pages = {0: page(201, 202), 10: page(203), 20: ""}
+    respx.get(url__startswith=f"{syn}/careers/SearchJobs/").mock(
+        side_effect=lambda req: httpx.Response(200, text=pages[int(req.url.params["jobOffset"])]))
+    detail = respx.get(url__regex=r".*/JobDetail/.*").mock(return_value=httpx.Response(200, text=KOCH_JOB))
+    monkeypatch.setattr(avature, "DETAILS_PER_FETCH", 2)
+    async with httpx.AsyncClient() as client:
+        jobs = await AvatureAdapter().fetch(client, "synopsys.avature.net/careers", first_scan=True)
+    # three jobs listed, two job pages read (the budget); the third waits for the next poll
+    assert detail.call_count == 2 and len(jobs) == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_avature_finds_a_search_page_with_its_own_name(monkeypatch):
+    """Two Sigma's portal has no SearchJobs page (404); its home links "OpenRoles", which lists jobs page by page."""
+    monkeypatch.setattr(avature, "SEARCH_PAGE_DELAY", 0)
+    ts = "https://careers.twosigma.com"
+    respx.get(f"{ts}/careers/sitemap_index.xml").mock(return_value=httpx.Response(200, text=(
+        f'<?xml version="1.0"?><sitemapindex><sitemap><loc>{ts}/careers/sitemap.xml</loc></sitemap></sitemapindex>')))
+    respx.get(f"{ts}/careers/sitemap.xml").mock(return_value=httpx.Response(
+        200, text=f'<?xml version="1.0"?><urlset><url><loc>{ts}/careers/RelatedJobs</loc></url></urlset>'))
+    respx.get(url__startswith=f"{ts}/careers/SearchJobs/").mock(return_value=httpx.Response(404, text="nope"))
+    respx.get(f"{ts}/careers").mock(return_value=httpx.Response(200, text=(
+        f'<a href="{ts}/careers/Login">l</a>' + f'<a href="{ts}/careers/OpenRoles">o</a>' * 3
+        + f'<a href="{ts}/careers/ExperiencedRoles">e</a>')))
+
+    def page(*ids):
+        return "".join(f'<a href="{ts}/careers/JobDetail/Quant-{i}/{i}">x</a>' for i in ids)
+    pages = {0: page(1, 2), 10: page(3), 20: ""}
+    respx.get(url__startswith=f"{ts}/careers/OpenRoles/").mock(
+        side_effect=lambda req: httpx.Response(200, text=pages[int(req.url.params["jobOffset"])]))
+    async with httpx.AsyncClient() as client:
+        jobs = await AvatureAdapter().fetch(client, "careers.twosigma.com/careers", known_ids={"1", "2", "3"})
+    assert {j.external_id for j in jobs} == {"1", "2", "3"}
+
+
+def test_avature_search_links_may_carry_a_query():
+    html = ('<a href="https://synopsys.avature.net/careers/JobDetail/R-D-Engineer-19627/19627?businessTitle=Web+App">x</a>'
+            '<a href="https://synopsys.avature.net/careers/JobDetail/19628">y</a>')
+    found = avature._SEARCH_JOB.findall(html)
+    assert [(u, i) for u, _, i in found] == [
+        ("https://synopsys.avature.net/careers/JobDetail/R-D-Engineer-19627/19627", "19627"),
+        ("https://synopsys.avature.net/careers/JobDetail/19628", "19628")]
+
+
+def test_avature_job_description_links_count_as_job_links():
+    html = '<a href="https://maximus.avature.net/careers/Job-Description/PIP-Nurse-UK-Sheffield-GBR-Hybrid/45386">x</a>'
+    found = avature._SEARCH_JOB.findall(html)
+    assert [(u, i) for u, _, i in found] == [
+        ("https://maximus.avature.net/careers/Job-Description/PIP-Nurse-UK-Sheffield-GBR-Hybrid/45386", "45386")]
+
+
+def test_avature_business_field_is_a_division_not_the_employer():
+    """Two Sigma's pages say "Business: Investment Management" (2026-12-06): all 61 of its jobs showed that as
+    the employer. Only a Company / Legal entity field names another employer (Koch's "Company: Molex")."""
+    page = ('<html><head><meta property="og:title" content="Technical Program Manager" /></head><body>'
+            + _field("Business", "Investment Management") + _field("Location", "New York")
+            + _field(None, f"<p>{LONG}</p>") + "</body></html>")
+    assert avature.parse_job_page(page, "13854")["company"] == ""
+    page = page.replace(_field("Business", "Investment Management"), _field("Legal Entity", "Two Sigma Securities"))
+    assert avature.parse_job_page(page, "13854")["company"] == "Two Sigma Securities"
+

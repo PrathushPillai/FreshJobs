@@ -8,6 +8,7 @@ from app.sources.bamboohr import BambooHRAdapter
 from app.sources.base import Adapter, NormalizedJob
 from app.sources.breezy import BreezyAdapter
 from app.sources.bullhorn import BullhornAdapter
+from app.sources.comeet import ComeetAdapter
 from app.sources.eightfold import EightfoldAdapter
 from app.sources.gem import GemAdapter
 from app.sources.google import GoogleAdapter
@@ -15,6 +16,7 @@ from app.sources.greenhouse import GreenhouseAdapter
 from app.sources.hackernews import HackerNewsAdapter
 from app.sources.icims import ICIMSAdapter
 from app.sources.jazzhr import JazzHRAdapter
+from app.sources.jibe import JibeAdapter
 from app.sources.jobdiva import JobDivaAdapter
 from app.sources.jobvite import JobviteAdapter
 from app.sources.jsearch import JSearchAdapter
@@ -78,6 +80,10 @@ ADAPTERS: dict[str, Adapter] = {
         ADPAdapter(),  # ADP Workforce Now career centers
         PaylocityAdapter(),  # Paylocity job boards
         JobviteAdapter(),  # jobs.jobvite.com career sites
+        # iCIMS Jibe career sites: only those behind an iCIMS portal that lists nothing itself (pipeline/icims_jibe.py);
+        # auto_add is off, since most Jibe sites front an iCIMS or Workday board that is already tracked.
+        JibeAdapter(),
+        ComeetAdapter(),  # Comeet careers widgets (Nimble...), via the public careers API and the page's token
         # Staffing and IT-consulting ATSs (much of LinkedIn's IT volume): the employer shown is the firm.
         JobDivaAdapter(),
         BullhornAdapter(),
@@ -95,4 +101,10 @@ ADAPTERS: dict[str, Adapter] = {
     )
 }
 
-__all__ = ["ADAPTERS", "Adapter", "NormalizedJob"]
+__all__ = ["ADAPTERS", "Adapter", "NormalizedJob", "auto_addable"]
+
+
+def auto_addable(ats: str) -> bool:
+    """Whether harvesting, discovery and imported lists may add a board of this platform on their own."""
+    a = ADAPTERS.get(ats)
+    return bool(a) and not a.aggregator and a.auto_add
