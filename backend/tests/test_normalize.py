@@ -17,3 +17,12 @@ def test_mojibake_titles_are_repaired():
     assert clean_title("Python Data Analyst â€“ Entry Level") == "Python Data Analyst – Entry Level"
     assert clean_title("CafÃ© Manager") == "Café Manager"
     assert clean_title("Café Manager – Lead") == "Café Manager – Lead"  # already right: unchanged
+
+
+def test_labelled_years_field():
+    """Staffing posts write "Minimum years of experience: 8" (walkthrough 2026-12-13: shown as "Not stated")."""
+    from app.pipeline.normalize import experience_years
+    assert experience_years("Minimum years of experience: 8") == 8
+    assert experience_years("Years of experience: 5+") == 5
+    assert experience_years("Years of experience required: 4") == 4
+    assert experience_years("Years of experience: 3.5") is None
