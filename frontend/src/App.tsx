@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, BackendDown, timeAgo, type User } from './api'
+import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
 import { AccountCard, AlertsCard, VerifyEmailBanner } from './components/AccountSettings'
 import Admin from './components/Admin'
 import AuthScreen from './components/AuthScreen'
@@ -60,10 +60,7 @@ function UserMenu({ user, onProfile }: { user: User; onProfile: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const logout = useMutation({
     mutationFn: api.logout,
-    onSettled: () => {
-      queryClient.clear()
-      queryClient.setQueryData(['me'], null)
-    },
+    onSettled: () => showLoginScreen(queryClient),
   })
   useEffect(() => {
     if (!open) return
@@ -154,7 +151,8 @@ export default function App() {
     retry: false,
     enabled: !!user,
     // While the backend is starting (or down), ask every 5 s so the page loads as soon as it's up.
-    refetchInterval: (q) => (q.state.status === 'error' ? 5_000 : q.state.data?.polling ? 10_000 : 30_000),
+    // Otherwise every 30 s: the header's counts and the end of a check (below) don't need it sooner.
+    refetchInterval: (q) => (q.state.status === 'error' ? 5_000 : 30_000),
   })
   const poll = useMutation({
     mutationFn: api.poll,
@@ -172,10 +170,13 @@ export default function App() {
     }
   }, [status.isError, status.isSuccess, queryClient])
 
-  // When a check finishes (polling flips true -> false), reload everything so new jobs show up.
+  // When a check finishes (polling flips true -> false), reload the job lists so new jobs show up
+  // (only them: reloading every query also re-asked the profile, tracker, admin pages and open job panels).
   const wasPolling = useRef(false)
   useEffect(() => {
-    if (wasPolling.current && s && !s.polling) queryClient.invalidateQueries()
+    if (wasPolling.current && s && !s.polling)
+      for (const key of ['jobs', 'fresh-counts', 'top-matches', 'matches', 'facets', 'role-suggestions'])
+        queryClient.invalidateQueries({ queryKey: [key] })
     wasPolling.current = !!s?.polling
   }, [s, queryClient])
 
@@ -218,14 +219,14 @@ export default function App() {
   return (
     <div className="min-h-screen">
       {user.viewing_as && (
-        <div className="sticky top-0 z-30 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-gradient-to-r from-fuchsia-600 via-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-lg">
+        <div className="sticky top-0 z-40 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-gradient-to-r from-fuchsia-600 via-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-lg">
           <span>👁 Viewing FreshJobs as <b>{user.name || user.email}</b> ({user.email}) · read-only: changes are blocked</span>
           <button onClick={stopViewing} disabled={leaving} className="rounded-full bg-white px-3.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-50 disabled:opacity-70">
             {leaving ? 'Leaving…' : 'Exit view'}
           </button>
         </div>
       )}
-      <header className="sticky top-0 z-20 border-b border-white/10 bg-ink/90 text-white shadow-xl shadow-brand-950/20 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-ink/90 text-white shadow-xl shadow-brand-950/20 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <Logo />
           <nav className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-white/5 p-1 ring-1 ring-white/10">

@@ -127,9 +127,9 @@ def is_us_location(location: str, remote: bool) -> bool:
     """True if at least one of the job's locations is in the US (or remote without a non-US region)."""
     if not location:
         return remote
-    from app.pipeline.locations import parse_locations
+    from app.pipeline.locations import bracket_codes, parse_locations
 
-    for part in re.split(r"\s*\|\s*|;", location):
+    for part in re.split(r"\s*\|\s*|;", bracket_codes(location)):
         # The parsed places first: a country found there settles it. Codes alone misled the checks below:
         # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
         countries = {p.country for p in parse_locations(part) if p.country}

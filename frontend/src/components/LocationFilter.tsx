@@ -24,7 +24,7 @@ export function FacetList({ options, selected, onChange, loading, placeholder }:
     </label>
   )
   return (
-    <div className="w-72 max-w-[calc(100vw-3rem)]">
+    <div className="w-72 max-w-full">
       <input
         autoFocus
         value={search}

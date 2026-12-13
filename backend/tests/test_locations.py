@@ -166,3 +166,15 @@ def test_fix_washington_places_re_places_only_the_misread_jobs(session):
     assert [(p.city, p.state, p.country) for p in session.get(Job, in_dc.id).places] == [dc]
     assert [(p.city, p.state) for p in session.get(Job, seattle.id).places] == [("Seattle", "WA")]
     assert fix.changes(session) == []
+
+
+def test_country_codes_in_brackets_are_read_like_city_comma_code():
+    """2026-12-13 audit: "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware, in the US feed."""
+    from app.pipeline.filters import is_us_location
+
+    for loc in ("Tel Aviv (IL)", "Munich (DE)", "Toronto (CA)", "Bangalore (IN)",
+                "Oslo (NO), Hamburg (DE), London (UK) or Bucharest (RO)"):
+        assert not is_us_location(loc, False), loc
+    for loc in ("Chicago (IL)", "San Jose (CA)", "Remote (US)", "Austin (TX), Remote", "New York, NY (Hybrid)"):
+        assert is_us_location(loc, False), loc
+    assert [(p.country, p.city) for p in parse_locations("Tel Aviv (IL)")] == [("Israel", "Tel Aviv")]

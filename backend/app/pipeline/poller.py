@@ -389,6 +389,31 @@ def close_past_deadline(session: Session, now: datetime, *, limit: int = 5000) -
     return {"closed": len(to_close), "still_listed": kept}
 
 
+# A full scan of a complete board that misses a large share of its open jobs is usually cut short (a refused page,
+# an unsorted list read halfway), not the employer closing them: Wipro, DSV, Allied Universal, Northrop Grumman,
+# ManTech and Tesco closed and reopened thousands of jobs again and again (136,750 reopens in 11 days, 2026-12-13
+# audit). Such a scan closes nothing until SHRINK_CONFIRM of them come in a row; then the board really shrank.
+SHRINK_MIN_OPEN = 30
+SHRINK_SHARE = 0.3
+SHRINK_CONFIRM = 3
+_shrinks: dict[int, int] = {}  # company id -> suspicious full scans in a row (per worker process)
+
+
+def suspicious_shrink(company_id: int, existing: dict, seen_ids: set) -> bool:
+    """True if this full scan misses too many open jobs to be trusted yet (and counts it)."""
+    open_ids = [ext for ext, row in existing.items() if row.closed_at is None]
+    missing = sum(1 for ext in open_ids if ext not in seen_ids)
+    if len(open_ids) < SHRINK_MIN_OPEN or missing <= SHRINK_SHARE * len(open_ids):
+        _shrinks.pop(company_id, None)
+        return False
+    _shrinks[company_id] = _shrinks.get(company_id, 0) + 1
+    if _shrinks[company_id] >= SHRINK_CONFIRM:
+        return False  # the same shortfall again and again: believe it
+    log.info("Full scan of source %s misses %d of %d open jobs: closing nothing this time", company_id, missing,
+             len(open_ids))
+    return True
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -523,6 +548,8 @@ def process_company(
 
     missed: dict[int, list[int]] = {}  # new missed_polls -> job ids still short of closing
     to_close: list[int] = []
+    if complete and suspicious_shrink(company.id, existing, seen_ids):
+        complete = False  # treated like a partial scan: nothing is counted missing this time
     for ext_id, row in existing.items():
         if ext_id in seen_ids or row.closed_at is not None:
             continue

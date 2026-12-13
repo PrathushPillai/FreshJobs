@@ -855,3 +855,29 @@ def test_one_time_backfill_passes_run_once_per_database(session, now):
     session.commit()
     backfill()
     assert session.scalar(sql("SELECT listed_at FROM jobs")) is None  # skipped: the marker says it's done
+
+
+def test_a_full_scan_missing_many_open_jobs_closes_nothing_until_it_repeats(session, now):
+    """A scan cut short (a refused page) used to close half a board and the next good scan reopened it: 136,750
+    reopens in 11 days (2026-12-13 audit). Now such a scan closes nothing until SHRINK_CONFIRM of them in a row."""
+    from app.models import Job
+    from app.pipeline import poller
+
+    poller._shrinks.clear()
+    company, prefs = make_company(session), get_prefs(session)
+    full = [nj(str(i), title=f"Engineer {i}") for i in range(40)]
+    process_company(session, company, full, prefs, now)
+    half = full[:20]
+    t = now
+    for _ in range(2):  # two short scans: before, enough to close the missing 20
+        t += timedelta(minutes=5)
+        process_company(session, company, half, prefs, t)
+    assert session.query(Job).filter(Job.closed_at.is_not(None)).count() == 0
+    t += timedelta(minutes=5)
+    process_company(session, company, full, prefs, t)  # the good scan: nothing to reopen
+    assert session.query(JobEvent).filter_by(kind="reopened").count() == 0
+    for _ in range(poller.SHRINK_CONFIRM + 1):  # the board really shrank: believed, then closed after two misses
+        t += timedelta(minutes=5)
+        process_company(session, company, half, prefs, t)
+    assert session.query(Job).filter(Job.closed_at.is_not(None)).count() == 20
+    poller._shrinks.clear()

@@ -572,11 +572,11 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
               ))}
             </div>
           </div>
-          <h2 className="mt-4 font-display text-2xl font-extrabold leading-tight tracking-tight sm:text-4xl">
+          <h2 className="mt-4 break-words font-display text-2xl font-extrabold leading-tight tracking-tight sm:text-4xl">
             {forYou ? (
               <>Fresh roles <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">picked for you</span></>
             ) : q ? (
-              <>Results for <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">“{q}”</span></>
+              <>Results for <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent" title={q}>“{q.length > 60 ? `${q.slice(0, 60)}…` : q}”</span></>
             ) : (
               <>Every open job, <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">minutes fresh</span></>
             )}
@@ -606,6 +606,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             <label
               className="flex shrink-0 cursor-pointer select-none items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
               title="On: only titles matching what you typed. Off: also related roles (exact matches still come first)."
+              aria-label="Exact title only"
             >
               <span className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${exact ? 'bg-brand-600' : 'bg-slate-300'}`}>
                 <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition ${exact ? 'translate-x-4' : 'translate-x-0.5'}`} />
@@ -721,7 +722,15 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
           </button>
 
           <FilterPill {...staging}
-            label={filters.sponsor_likely === 'likely' ? 'Likely sponsors' : filters.sponsor_likely === 'possible' ? 'Likely or may sponsor' : filters.sponsors_only ? 'H-1B sponsors' : 'Visa'}
+            label={
+              filters.sponsor_likely === 'likely' ? 'Likely sponsors'
+                : filters.sponsor_likely === 'possible' ? 'Likely or may sponsor'
+                  : filters.sponsors_only ? 'H-1B sponsors'
+                    : filters.cap_exempt_only ? 'Cap-exempt'
+                      : filters.everify_only ? 'E-Verify'
+                        : filters.hide_no_sponsor ? 'Visa: no ruled-out'
+                          : 'Visa'
+            }
             active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.cap_exempt_only || filters.hide_no_sponsor}
             onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, cap_exempt_only: false, hide_no_sponsor: false })}
           >
@@ -939,6 +948,13 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                   <button onClick={() => set({ posted_within_hours: undefined })}
                           className="mt-4 rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90">
                     Show jobs from any time
+                  </button>
+                )}
+                {q && (
+                  // Reset all keeps the search, so offer the way out here.
+                  <button onClick={() => setSearch('')}
+                          className="ml-2 mt-4 rounded-full bg-white px-4 py-2 text-sm font-semibold text-brand-700 shadow-sm ring-1 ring-brand-200 hover:bg-brand-50">
+                    Clear search “{q.length > 40 ? `${q.slice(0, 40)}…` : q}”
                   </button>
                 )}
               </li>

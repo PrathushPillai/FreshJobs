@@ -42,10 +42,20 @@ export function SupportDialog({ loggedIn, page, onClose }: { loggedIn: boolean; 
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const send = useMutation({ mutationFn: () => api.sendSupport({ topic, message, page, ...(loggedIn ? {} : { email, name }) }) })
+  // Esc, a click outside or ✕ with a message typed: ask first (in the dialog, not a browser pop-up).
+  const [askDiscard, setAskDiscard] = useState(false)
+  const requestClose = () => (message.trim() && !send.isSuccess ? setAskDiscard(true) : onClose())
   const input = 'w-full rounded-xl border-0 bg-slate-50 px-3.5 py-2.5 text-sm ring-1 ring-slate-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500'
 
   return (
-    <Modal title="Contact & support" onClose={onClose}>
+    <Modal title="Contact & support" onClose={requestClose}>
+      {askDiscard && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200">
+          <span className="flex-1">Discard the message you typed?</span>
+          <button type="button" onClick={onClose} className="rounded-full bg-amber-700 px-3 py-1 font-semibold text-white hover:bg-amber-800">Discard</button>
+          <button type="button" onClick={() => setAskDiscard(false)} className="rounded-full px-3 py-1 font-semibold text-amber-800 hover:bg-amber-100">Keep writing</button>
+        </div>
+      )}
       {send.isSuccess ? (
         <div className="rounded-2xl bg-emerald-50 p-5 text-emerald-900 ring-1 ring-emerald-200">
           <p className="font-display text-lg font-bold">Thanks, we got it ✓</p>

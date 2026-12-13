@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { APP_STATUSES, type AppStatus, type Job, type MatchBrief, matchTone, REPEAT_LABELS, STATUS_STYLES, api } from '../api'
 
 /** A checkbox row drawn as a small switch. */
@@ -253,14 +253,29 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
     if (!next) onCancelRef.current?.()  // closed without Apply: drop what was staged
     setOpenState(next)
   }
-  // Pills on the right half open their panel leftwards, so it never runs off the screen.
-  const [alignRight, setAlignRight] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  const toggle = () => {
-    const box = ref.current?.getBoundingClientRect()
-    if (box) setAlignRight(box.left > window.innerWidth / 2)
-    setOpen(!open)
-  }
+  const panelRef = useRef<HTMLDivElement>(null)
+  const toggle = () => setOpen(!open)
+  // Keep the panel inside the screen: it opens under the pill and is moved left (or right) by what would
+  // otherwise run off an edge. Choosing a side by the pill's half of the screen still ran off on a phone.
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (!open || !panel) return
+    const place = () => {
+      panel.style.left = '0px'
+      const box = panel.getBoundingClientRect()
+      // clientWidth, not innerWidth: on a phone a panel sticking out widens innerWidth (the page zooms out).
+      const width = document.documentElement.clientWidth
+      const margin = 8
+      let dx = 0
+      if (box.right > width - margin) dx = width - margin - box.right
+      if (box.left + dx < margin) dx = margin - box.left
+      panel.style.left = `${dx}px`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [open])
   useEffect(() => {
     if (!open) return
     const shut = () => {
@@ -312,9 +327,8 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
       </div>
       {open && (
         <div
-          className={`absolute z-30 mt-2 w-max min-w-60 max-w-[min(24rem,calc(100vw-2rem))] animate-rise rounded-2xl bg-white p-3 shadow-2xl shadow-slate-900/15 ring-1 ring-slate-200 ${
-            alignRight ? 'right-0' : 'left-0'
-          }`}
+          ref={panelRef}
+          className="absolute left-0 z-30 mt-2 w-max min-w-[min(15rem,calc(100vw-1rem))] max-w-[min(24rem,calc(100vw-1rem))] animate-rise rounded-2xl bg-white p-3 shadow-2xl shadow-slate-900/15 ring-1 ring-slate-200"
         >
           {children}
           {(onClear || onApply) && (
@@ -324,6 +338,7 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
                 <button
                   disabled={!active}
                   onClick={() => {
+                    onCancelRef.current?.()  // drop the staged draft too, or a later Apply elsewhere re-applies it
                     onClear()
                     setOpenState(false)
                   }}

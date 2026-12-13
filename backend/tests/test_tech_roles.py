@@ -109,3 +109,12 @@ def test_medical_billing_coders_are_not_it(title):
 @pytest.mark.parametrize("title", ["Python Coder", "Software Coder"])
 def test_software_coders_stay_it(title):
     assert classify(title) == "tech"
+
+
+def test_venue_and_trade_techs_and_gas_engineers_are_not_it():
+    """2026-12-13 audit: kept as "could be IT" in the feed."""
+    for title in ("Archery Tech", "Theater Tech Counselor", "Computed Tomography Tech", "Stage Tech",
+                  "Commercial Gas Engineer", "Domestic Gas Engineer"):
+        assert classify(title) == "other", title
+    for title in ("Network Tech", "IT Tech", "Data Center Tech", "Natural Gas Engineer - Pipeline Data"):
+        assert classify(title) != "other", title

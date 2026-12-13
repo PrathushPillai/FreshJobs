@@ -191,3 +191,12 @@ def test_lists_never_wait_for_scoring_and_matches_fills_in(client, monkeypatch):
     # Once scored, the list carries them.
     again = client.get("/api/jobs", params={"hide_no_sponsor": False, "countries": "United States", "limit": 49}).json()["items"]
     assert all(j["match"] is not None for j in again)
+
+
+def test_visa_details_save_without_a_resume(client):
+    """A student with no resume yet can still say they need sponsorship (2026-12-13 audit); resume fields can't."""
+    body = {"needs_sponsorship": True, "visa_status": "F-1 OPT", "opt_end": "2027-06-30", "locations": ["Boston, MA"]}
+    out = client.put("/api/profile", json=body).json()
+    assert out["has_resume"] is False and out["visa_status"] == "F-1 OPT" and out["needs_sponsorship"] is True
+    assert client.get("/api/profile").json()["opt_end"] == "2027-06-30"
+    assert client.put("/api/profile", json={"years": 3}).status_code == 400

@@ -28,6 +28,7 @@ export default function Settings({ status, isAdmin }: { status: Status | undefin
   const [draft, setDraft] = useState<Prefs | null>(null)
   const [include, setInclude] = useState('')
   const [exclude, setExclude] = useState('')
+  const [confirmEmpty, setConfirmEmpty] = useState(false)  // saving no roles empties For you and alerts: ask first
 
   useEffect(() => {
     if (prefs.data) {
@@ -56,6 +57,11 @@ export default function Settings({ status, isAdmin }: { status: Status | undefin
       <form
         onSubmit={(e) => {
           e.preventDefault()
+          if (toList(include).length === 0 && !confirmEmpty) {
+            setConfirmEmpty(true)
+            return
+          }
+          setConfirmEmpty(false)
           save.mutate({ ...draft, include_keywords: toList(include), exclude_keywords: toList(exclude) })
         }}
         className="max-w-3xl space-y-5 rounded-3xl bg-white shadow-sm ring-1 ring-slate-200/70 p-5"
@@ -65,7 +71,7 @@ export default function Settings({ status, isAdmin }: { status: Status | undefin
           <span className="mb-1 block text-xs text-slate-500">
             “For you” and your alerts show jobs whose title is one of these roles, in any spelling. Separate them with commas. The “Your roles” bar on the Feed edits the same list.
           </span>
-          <textarea value={include} onChange={(e) => setInclude(e.target.value)} rows={4} className="w-full rounded-md border border-slate-300 px-3 py-2" />
+          <textarea value={include} onChange={(e) => { setInclude(e.target.value); setConfirmEmpty(false) }} rows={4} className="w-full rounded-md border border-slate-300 px-3 py-2" />
         </label>
         <label className="block text-sm">
           <span className="mb-1 block font-medium">Leave out titles containing</span>
@@ -94,8 +100,13 @@ export default function Settings({ status, isAdmin }: { status: Status | undefin
         )}
         <div className="flex items-center gap-3">
           <button disabled={save.isPending} className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
-            Save
+            {confirmEmpty ? 'Save with no roles' : 'Save'}
           </button>
+          {confirmEmpty && (
+            <span role="alert" className="text-sm text-amber-700">
+              With no roles, “For you” and your alerts will show nothing. Click again to save anyway.
+            </span>
+          )}
           {save.isSuccess && <span className="text-sm text-brand-700">Saved</span>}
           {save.isError && <span className="text-sm text-red-600">{(save.error as Error).message}</span>}
         </div>

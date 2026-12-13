@@ -1,3 +1,5 @@
+import type { QueryClient } from '@tanstack/react-query'
+
 export type ExpLevel = 'entry' | 'mid' | 'senior' | 'unknown'
 
 export interface Place {
@@ -735,4 +737,29 @@ export const SOURCE_LABELS: Record<string, string> = {
   remoteok: 'RemoteOK',
   adzuna: 'Adzuna',
   jsearch: 'Google Jobs',
+  adp: 'ADP',
+  avature: 'Avature',
+  bullhorn: 'Bullhorn',
+  comeet: 'Comeet',
+  hackernews: 'Hacker News',
+  jibe: 'iCIMS (Jibe)',
+  jobdiva: 'JobDiva',
+  jobvite: 'Jobvite',
+  manatal: 'Manatal',
+  paylocity: 'Paylocity',
+  phenom: 'Phenom',
+  radancy: 'Radancy',
+  taleo: 'Taleo',
+  website: 'company website',
+  yc: 'Y Combinator',
+  zoho: 'Zoho Recruit',
+}
+
+/** After logging out or deleting the account: show the login screen at once.
+ * `clear()` removed the watched ['me'] query, so the null set afterwards went into a new query nobody watched,
+ * and the login screen appeared only 15-25 s later. Set ['me'] first, then drop every other query. */
+export function showLoginScreen(queryClient: QueryClient) {
+  queryClient.cancelQueries()
+  queryClient.setQueryData(['me'], null)
+  queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
 }

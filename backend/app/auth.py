@@ -266,16 +266,19 @@ def signup(body: SignupIn, request: Request, response: Response, db: Session = D
 
     from app.ratelimit import limits
 
-    # Every sign-up sends a welcome email from the site's mail account: a script signing up in a loop would
-    # get that account flagged for spam. Per client address, then all sign-ups together.
-    if not (limits.allow("signup:" + _client(request), settings.signups_per_hour_per_client, 3600)
-            and limits.allow("signup:all", settings.signups_per_hour, 3600)):
-        record("signup_limited", None, _client(request), request)
-        raise HTTPException(429, "Too many sign-ups right now. Please try again in an hour.")
     email = body.email.strip().lower()
     if not _EMAIL.match(email):
         raise HTTPException(400, "That doesn't look like an email address.")
     _check_password(body.password)
+    # Every sign-up sends a welcome email from the site's mail account: a script signing up in a loop would
+    # get that account flagged for spam. Per client address, then all sign-ups together. Counted once the form is
+    # well formed: typos used to count, so a few mistakes locked a person, or a whole campus network behind one
+    # address, out for an hour. The taken-email check stays behind the limit, so a script can't use it to learn
+    # which addresses have accounts.
+    if not (limits.allow("signup:" + _client(request), settings.signups_per_hour_per_client, 3600)
+            and limits.allow("signup:all", settings.signups_per_hour, 3600)):
+        record("signup_limited", None, _client(request), request)
+        raise HTTPException(429, "Too many sign-ups right now. Please try again in an hour.")
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "There's already an account with that email. Log in instead.")
     first = db.scalar(select(func.count()).select_from(User)) == 0

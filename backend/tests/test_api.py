@@ -611,3 +611,20 @@ def test_a_big_state_is_walked_in_the_sort_index(client, session, monkeypatch):
     finally:
         event.remove(engine, "before_cursor_execute", seen)
     assert any("+jobs.id IN" in st for st in statements)
+
+
+def test_counts_with_their_own_plan_match_the_lists(client, session, monkeypatch):
+    """A big state and "sponsors only" are counted with their own plan (job_locations ids checked in ix_jobs_id_feed;
+    a plain h1b_filings range): the count must still equal the jobs listed, alone and combined."""
+    import app.main as m
+    from app.models import Job
+
+    monkeypatch.setattr(m, "PLACE_WALK_MIN", 0)
+    for job in session.query(Job):
+        job.h1b_filings = 25 if job.title in ("Data Analyst", "Senior Software Engineer") else 0
+    session.commit()
+    for params in ({"countries": "United States", "states": "TX"}, {"sponsors_only": True, "countries": []},
+                   {"sponsors_only": True, "countries": "United States", "states": "TX"},
+                   {"countries": "United States", "states": "TX", "alert_roles_only": True}):
+        body = client.get("/api/jobs", params=params).json()
+        assert body["total"] == len(body["items"]), params

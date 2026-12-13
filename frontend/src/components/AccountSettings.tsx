@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
-import { type AlertFrequency, type AlertSettings, api, type User } from '../api'
+import { type AlertFrequency, type AlertSettings, api, showLoginScreen, type User } from '../api'
 import { Toggle } from './ui'
 
 const FREQUENCIES: { value: AlertFrequency; label: string; hint: string }[] = [
@@ -237,10 +237,7 @@ function DeleteAccount() {
   const [password, setPassword] = useState('')
   const del = useMutation({
     mutationFn: () => api.deleteAccount(password),
-    onSuccess: () => {
-      queryClient.clear()
-      queryClient.setQueryData(['me'], null)
-    },
+    onSuccess: () => showLoginScreen(queryClient),
   })
   return (
     <div className="mt-6 rounded-2xl p-4 ring-1 ring-rose-200">

@@ -40,6 +40,19 @@ function ContactCell({ app }: { app: Application }) {
   )
 }
 
+/** A typed link as an http(s) address ("jobs.example.com/1" gets https://), '' for none, null if it isn't one. */
+function webLink(raw: string): string | null {
+  const t = raw.trim()
+  if (!t) return ''
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t}`
+  try {
+    const u = new URL(withScheme)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname.includes('.') ? u.href : null
+  } catch {
+    return null
+  }
+}
+
 export default function Tracker() {
   const queryClient = useQueryClient()
   const apps = useQuery({ queryKey: ['applications'], queryFn: api.applications })
@@ -54,8 +67,9 @@ export default function Tracker() {
   }
   const update = useMutation({ mutationFn: ({ id, status }: { id: number; status: AppStatus }) => api.updateApplication(id, { status }), onSuccess: refresh })
   const remove = useMutation({ mutationFn: api.deleteApplication, onSuccess: refresh })
+  const [urlError, setUrlError] = useState<string | null>(null)
   const add = useMutation({
-    mutationFn: () => api.track({ ...form, status: 'applied' }),
+    mutationFn: (url: string) => api.track({ ...form, url, status: 'applied' }),
     onSuccess: () => {
       setForm({ company: '', title: '', url: '' })
       setAdding(false)
@@ -99,7 +113,13 @@ export default function Tracker() {
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            add.mutate()
+            const url = webLink(form.url)
+            if (url === null) {
+              setUrlError('That link doesn’t look like a web address (e.g. https://jobs.example.com/123).')
+              return
+            }
+            setUrlError(null)
+            add.mutate(url)
           }}
           className="flex flex-wrap items-end gap-2 rounded-3xl bg-white shadow-sm ring-1 ring-slate-200/70 p-3"
         >
@@ -109,7 +129,12 @@ export default function Tracker() {
               <input
                 required={field !== 'url'}
                 value={form[field]}
-                onChange={(e) => setForm({ ...form, [field]: e.target.value })}
+                onChange={(e) => {
+                  setForm({ ...form, [field]: e.target.value })
+                  if (field === 'url') setUrlError(null)
+                }}
+                placeholder={field === 'url' ? 'https://…' : undefined}
+                aria-invalid={field === 'url' && !!urlError}
                 className="rounded-md border border-slate-300 px-2 py-1.5"
               />
             </label>
@@ -117,6 +142,7 @@ export default function Tracker() {
           <button disabled={add.isPending} className="rounded-md bg-brand-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
             Add as applied
           </button>
+          {urlError && <span className="text-sm text-red-600">{urlError}</span>}
           {add.isError && <span className="text-sm text-red-600">{(add.error as Error).message}</span>}
         </form>
       )}
@@ -125,6 +151,13 @@ export default function Tracker() {
       {apps.data && all.length === 0 && (
         <p className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">
           Nothing tracked yet. On the Feed, click <b>Applied</b> on a job to add it here.
+        </p>
+      )}
+
+      {all.length > 0 && shown.length === 0 && (
+        <p className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">
+          No jobs with this status.{' '}
+          <button onClick={() => setStatusFilter('all')} className="font-semibold text-brand-700 hover:underline">Show all</button>
         </p>
       )}
 

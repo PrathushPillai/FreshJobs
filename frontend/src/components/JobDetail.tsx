@@ -386,16 +386,27 @@ export default function JobDetail({ id, onClose }: { id: number; onClose: () => 
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+  // The page behind doesn't scroll while the drawer is open (on a phone it did, under the finger).
+  useEffect(() => {
+    const before = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = before
+    }
+  }, [])
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-ink/40 backdrop-blur-sm" onClick={onClose}>
-      <aside className="relative h-full w-full max-w-2xl animate-rise overflow-y-auto bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <button
-          onClick={onClose}
-          className="absolute right-4 top-4 z-10 rounded-full bg-white/90 px-3 py-1 text-sm font-semibold text-slate-600 shadow ring-1 ring-slate-200 hover:text-slate-900"
-        >
-          Close ✕
-        </button>
+    <div className="fixed inset-0 z-50 flex justify-end bg-ink/40 backdrop-blur-sm" onClick={onClose}>
+      <aside className="relative h-full w-full max-w-2xl animate-rise overflow-y-auto overscroll-contain bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        {/* Sticky, zero height: Close stays at the top right however far the job is scrolled. */}
+        <div className="sticky top-2 z-10 flex h-0 items-start justify-end">
+          <button
+            onClick={onClose}
+            className="-mr-2 -mt-2 rounded-full bg-white/95 px-3 py-1 text-sm font-semibold text-slate-600 shadow ring-1 ring-slate-200 hover:text-slate-900"
+          >
+            Close ✕
+          </button>
+        </div>
         <JobDetailContent id={id} inDrawer />
       </aside>
     </div>
@@ -561,7 +572,8 @@ function VisaSnapshot({ job }: { job: JobDetailType }) {
       sub: latest
         ? `new workers approved in FY${latest.fiscal_year}${latest.new_denials ? ` · ${Math.round((100 * latest.new_denials) / (latest.new_approvals + latest.new_denials))}% denied` : ''}`
         : job.h1b_filings ? 'H-1B filings (DOL)' : 'no H-1B record found',
-      tone: latest || job.h1b_filings ? 'from-brand-500/15 to-fuchsia-500/10 text-brand-800 ring-brand-200' : 'from-slate-100 to-slate-50 text-slate-500 ring-slate-200',
+      // 0 new workers approved is no good news: neutral, not the brand colour.
+      tone: (latest ? latest.new_approvals > 0 : job.h1b_filings) ? 'from-brand-500/15 to-fuchsia-500/10 text-brand-800 ring-brand-200' : 'from-slate-100 to-slate-50 text-slate-500 ring-slate-200',
     },
     {
       label: 'E-Verify (STEM OPT)',
@@ -629,7 +641,7 @@ function AiVisaRead({ job }: { job: JobDetailType }) {
       <p className="text-[11px] font-bold uppercase tracking-wider opacity-70">✦ AI read of the posting</p>
       <p className="mt-1 font-display text-base font-bold">{s.text}{extras.length ? ` · ${extras.join(' · ')}` : ''}</p>
       {ai.evidence && <blockquote className="mt-2 border-l-2 border-current/30 pl-3 text-sm italic opacity-90">“{ai.evidence}”</blockquote>}
-      <p className="mt-2 text-[11px] opacity-60">Read by Claude from the posting&apos;s own words. Check the posting before you rely on it.</p>
+      <p className="mt-2 text-[11px] opacity-60">Read by AI from the posting&apos;s own words. Check the posting before you rely on it.</p>
     </div>
   )
 }

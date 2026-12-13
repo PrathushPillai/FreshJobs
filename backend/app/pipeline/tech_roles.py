@@ -67,7 +67,10 @@ _NOT_TECH = _words(
     r"maintenance|pest|pool|appliance|plumbing|electrical|install|installation|fiber|solar|wind|elevator|"
     r"engineering|"
     # 2026-12-11: hospital cleaning and care jobs from the E-Verify pass ("Floor Tech", "Trash Tech", "Med-Tech")
-    r"floor|trash|linen|housekeeping|environmental services|evs|janitorial|custodial|kitchen|dietary|med)[ -]techs?",
+    r"floor|trash|linen|housekeeping|environmental services|evs|janitorial|custodial|kitchen|dietary|med|"
+    # 2026-12-13 audit: "Archery Tech" (Bass Pro), "Theater Tech Counselor", "Computed Tomography Tech"
+    r"archery|theater|theatre|stage|computed tomography|tomography|firearms?|bike|bicycle|ski)[ -]techs?",
+    r"(?:commercial|domestic|residential) gas engineer|gas safe engineer",  # heating and plumbing, not software
 )
 
 # Machine-tool and inspection programmers (2026-12-12: "CNC Programmer" matched "programmer" and added machine shops

@@ -212,8 +212,9 @@ async def verify_due(session: Session, client: httpx.AsyncClient, limit: int, no
 # SWEEP_PER_RUN of a source's open jobs an hour in id order from a cursor (probe_cache "sweep:<company id>"), wrapping
 # around, so every job is looked at about every day and a half; gone ones close and stay closed (the poller
 # doesn't reopen a closed job of such a source). Any refusal (429/403) ends the run, leaving the cursor there.
-SWEEP_PER_RUN = 3000
-SWEEP_CONCURRENCY = 4
+SWEEP_PER_RUN = 2000
+SWEEP_CONCURRENCY = 2
+SWEEP_SPACING = 0.5  # seconds each slot waits after a page: 4 at a time with no pause drew 429s after ~570 pages
 SWEEP_PREFIX = "sweep:"  # + the source's company id: the last job id read
 _REFUSED = ("HTTP 429", "HTTP 403")
 
@@ -250,6 +251,7 @@ async def sweep_source(session: Session, client: httpx.AsyncClient, ats: str, no
                 is_open, why = await check(client, job.url)
                 if why in _REFUSED:
                     refused.set()
+                await asyncio.sleep(SWEEP_SPACING)
                 return job, is_open, why
 
         last = after

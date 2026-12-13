@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type Profile as ProfileData, type ProfileEdit } from '../api'
 import { AtsCheckCard } from './ResumeAts'
 import { PageHeader, Toggle } from './ui'
@@ -138,7 +138,7 @@ function Upload({ onFile, busy, error, compact = false }: { onFile: (f: File) =>
       <p className={`${compact ? '' : 'mt-3'} font-display font-bold text-slate-800`}>
         {busy ? 'Reading your resume…' : compact ? 'Drop a new resume here' : 'Drop your resume here'}
       </p>
-      {!compact && <p className="mt-1 text-sm text-slate-500">PDF, Word (.docx) or plain text, up to 5 MB. It stays on this server.</p>}
+      {!compact && <p className="mt-1 text-sm text-slate-500">PDF, Word (.docx) or plain text, up to 5 MB. The file is stored on this server; for the ATS check and tailoring its text is sent to Groq, an AI service.</p>}
       <button
         type="button"
         disabled={busy}
@@ -156,13 +156,25 @@ function Upload({ onFile, busy, error, compact = false }: { onFile: (f: File) =>
   )
 }
 
+const WATCH_MS = 90_000
+const MAX_YEARS = 60
+
 export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) {
   const queryClient = useQueryClient()
+  // After an upload or a save the scoring process takes a few seconds to start, and the reply says
+  // running: false. Keep asking for a while (WATCH_MS) so its progress shows once it starts.
+  const [watchUntil, setWatchUntil] = useState(0)
+  const watching = () => Date.now() < watchUntil
+  useEffect(() => {
+    if (!watchUntil) return
+    const t = setTimeout(() => setWatchUntil(0), Math.max(0, watchUntil - Date.now()))
+    return () => clearTimeout(t)
+  }, [watchUntil])
   const profile = useQuery({
     queryKey: ['profile'],
     queryFn: api.profile,
-    // While the feed is being scored, refresh the progress.
-    refetchInterval: (q) => (q.state.data?.scoring.running ? 3000 : false),
+    // While the feed is being scored (or about to be), refresh the progress.
+    refetchInterval: (q) => (q.state.data?.scoring.running || watching() ? 3000 : false),
   })
   const p = profile.data
   const [edit, setEdit] = useState<ProfileEdit | null>(null)
@@ -171,6 +183,7 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
   const set = (patch: ProfileEdit) => setEdit((e) => ({ ...(e ?? {}), ...patch }))
 
   const refreshAll = (data: ProfileData) => {
+    setWatchUntil(Date.now() + WATCH_MS)
     queryClient.setQueryData(['profile'], data)
     ;['jobs', 'fresh-counts', 'job', 'top-matches', 'resumeAts', 'resumeFit'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
   }
@@ -200,6 +213,49 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
   const scoring = p.scoring
   const scoredPct = scoring.total ? Math.round((100 * scoring.scored) / scoring.total) : 100
 
+  // Visa status, sponsorship, OPT end and places can be saved before any resume (the backend takes only
+  // these four without one); everything else needs a resume.
+  const situation = (
+    <Card title="Your situation" hint="Jobs that rule out sponsorship rank lower when you need it; jobs outside your places rank a little lower.">
+      <Field label="Visa status">
+        <select value={view.visa_status ?? ''} onChange={(e) => set({ visa_status: e.target.value })} className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm">
+          {VISAS.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
+        </select>
+      </Field>
+      <Field label="Sponsorship">
+        <Toggle label="I'll need visa sponsorship now or later" checked={view.needs_sponsorship ?? true} onChange={(v) => set({ needs_sponsorship: v })} />
+      </Field>
+      {(view.visa_status === 'f1_opt' || view.visa_status === 'stem_opt') && (
+        <Field label="OPT ends on">
+          <input type="date" value={view.opt_end ?? ''} onChange={(e) => set({ opt_end: e.target.value || null })} className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm" />
+          {view.visa_status === 'f1_opt' && <p className="mt-1 text-xs text-slate-500">For a STEM OPT extension, your employer must use E-Verify: look for the E-Verify badge.</p>}
+        </Field>
+      )}
+      <Field label="Preferred places">
+        <ChipEditor values={view.locations ?? []} onChange={(locations) => set({ locations })} placeholder="+ State or city (e.g. CA, Boston)" tone="slate" />
+        <p className="mt-1 text-xs text-slate-500">Leave empty for anywhere in the US. Remote jobs always count as a fit.</p>
+      </Field>
+    </Card>
+  )
+  const saveButtons = (
+    <>
+      <button
+        disabled={!changed || save.isPending}
+        onClick={() => {
+          if (!edit) return
+          if (p.has_resume) return save.mutate(edit)
+          const { needs_sponsorship, visa_status, opt_end, locations } = edit
+          save.mutate(Object.fromEntries(Object.entries({ needs_sponsorship, visa_status, opt_end, locations }).filter(([, v]) => v !== undefined)))
+        }}
+        className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand-600/25 hover:brightness-110 disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
+      >
+        {save.isPending ? 'Saving…' : p.has_resume ? 'Save and rescore' : 'Save'}
+      </button>
+      {changed && <button onClick={() => setEdit(null)} className="text-sm font-medium text-slate-500 hover:text-slate-800">Discard changes</button>}
+      {save.isError && <p role="alert" className="w-full text-sm text-rose-700">Couldn&apos;t save: {(save.error as Error).message}</p>}
+    </>
+  )
+
   return (
     <div className="space-y-5">
       <PageHeader icon="🎯" title="My profile">
@@ -208,7 +264,11 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
       </PageHeader>
 
       {!p.has_resume ? (
-        <Upload onFile={(f) => upload.mutate(f)} busy={upload.isPending} error={(upload.error as Error | null)?.message} />
+        <>
+          <Upload onFile={(f) => upload.mutate(f)} busy={upload.isPending} error={(upload.error as Error | null)?.message} />
+          {situation}
+          <div className="flex flex-wrap items-center gap-3">{saveButtons}</div>
+        </>
       ) : (
         <>
           <section className="flex flex-wrap items-center gap-4 rounded-3xl bg-gradient-to-r from-brand-50 to-emerald-50 p-5 ring-1 ring-brand-100">
@@ -220,6 +280,11 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
                   <span className="inline-flex items-center gap-2">
                     <span className="h-3 w-3 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" />
                     Scoring your jobs… {scoring.scored.toLocaleString()} of {scoring.total.toLocaleString()} ({scoredPct}%)
+                  </span>
+                ) : watching() && !p.scored ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" />
+                    Starting to score your jobs…
                   </span>
                 ) : (
                   <>✓ {(p.scored ?? 0).toLocaleString()} jobs scored against it</>
@@ -253,10 +318,13 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
               <input
                 type="number"
                 min={0}
-                max={50}
+                max={MAX_YEARS}
                 step={0.5}
                 value={view.years ?? ''}
-                onChange={(e) => set({ years: e.target.value === '' ? null : Number(e.target.value) })}
+                onChange={(e) => {
+                  const v = e.target.value === '' ? null : Number(e.target.value)
+                  set({ years: v === null || Number.isNaN(v) ? null : Math.min(MAX_YEARS, Math.max(0, v)) })
+                }}
                 className="w-28 rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
               />
               <span className="ml-2 text-xs text-slate-500">Estimated from the dates of your roles; internships count.</span>
@@ -281,36 +349,10 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
             </Field>
           </Card>
 
-          <Card title="Your situation" hint="Jobs that rule out sponsorship rank lower when you need it; jobs outside your places rank a little lower.">
-            <Field label="Visa status">
-              <select value={view.visa_status ?? ''} onChange={(e) => set({ visa_status: e.target.value })} className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm">
-                {VISAS.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
-              </select>
-            </Field>
-            <Field label="Sponsorship">
-              <Toggle label="I'll need visa sponsorship now or later" checked={view.needs_sponsorship ?? true} onChange={(v) => set({ needs_sponsorship: v })} />
-            </Field>
-            {(view.visa_status === 'f1_opt' || view.visa_status === 'stem_opt') && (
-              <Field label="OPT ends on">
-                <input type="date" value={view.opt_end ?? ''} onChange={(e) => set({ opt_end: e.target.value || null })} className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm" />
-                {view.visa_status === 'f1_opt' && <p className="mt-1 text-xs text-slate-500">For a STEM OPT extension, your employer must use E-Verify: look for the E-Verify badge.</p>}
-              </Field>
-            )}
-            <Field label="Preferred places">
-              <ChipEditor values={view.locations ?? []} onChange={(locations) => set({ locations })} placeholder="+ State or city (e.g. CA, Boston)" tone="slate" />
-              <p className="mt-1 text-xs text-slate-500">Leave empty for anywhere in the US. Remote jobs always count as a fit.</p>
-            </Field>
-          </Card>
+          {situation}
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              disabled={!changed || save.isPending}
-              onClick={() => edit && save.mutate(edit)}
-              className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand-600/25 hover:brightness-110 disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none"
-            >
-              {save.isPending ? 'Saving…' : 'Save and rescore'}
-            </button>
-            {changed && <button onClick={() => setEdit(null)} className="text-sm font-medium text-slate-500 hover:text-slate-800">Discard changes</button>}
+            {saveButtons}
             <div className="ml-auto w-full sm:w-80">
               <Upload compact onFile={(f) => upload.mutate(f)} busy={upload.isPending} error={(upload.error as Error | null)?.message} />
             </div>

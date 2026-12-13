@@ -81,8 +81,10 @@ def _lane_busy(lane: str) -> bool:
 def _after_poll(lane: str, summary: dict) -> None:
     """The API process's share of a finished poll (the worker does scoring and alerts)."""
     _last_poll[lane] = summary
-    _jobs_cache.clear()  # cached result pages would miss this poll's jobs
     if lane == "fast":
+        # Cached result pages would miss this poll's jobs. Only the fast lane's: pages live JOBS_CACHE_SECONDS (60)
+        # anyway, and with five lanes finishing every few minutes the cache rarely lived a minute (2026-12-13).
+        _jobs_cache.clear()
         _place_counts(force=True)  # location picker counts include this poll's jobs
         threading.Thread(target=_warm_suggestions, daemon=True).start()
 
@@ -801,7 +803,7 @@ def list_jobs(
         sized = select(JobLocation.job_id).where(*where).limit(PLACE_WALK_MIN + 1).subquery()
         place_walk = session.scalar(select(func.count()).select_from(sized)) > PLACE_WALK_MIN
 
-    def build(fts_first: bool, with_search: bool = True, repeats_part: str = ""):
+    def build(fts_first: bool, with_search: bool = True, repeats_part: str = "", count: bool = False):
         """The filtered query. With fts_first, status filters are written so SQLite starts from the search's
         full-text matches instead of walking the open-jobs index (see FTS_FIRST_MAX)."""
 
@@ -852,7 +854,9 @@ def list_jobs(
             # "+jobs.h1b_filings" except when sorting by filings: as a plain range SQLite started from
             # ix_jobs_by_sponsor, read every sponsored open job and sorted them all by date (5 s warm,
             # 32 s while polls loaded the disk, 2026-11-11) instead of walking the sort index for one page.
-            stmt = stmt.where(Job.h1b_filings > 0 if sort == "sponsor" else text("+jobs.h1b_filings > 0"))
+            # For the capped count the order doesn't matter, so the plain range serves it (0.41 s -> 0.002 s).
+            plain = sort == "sponsor" or (count and not fts_first)
+            stmt = stmt.where(Job.h1b_filings > 0 if plain else text("+jobs.h1b_filings > 0"))
         if sponsor_likely in ("likely", "possible"):  # the same rules as sponsor_likelihood(), in SQL
             signs = [Job.sponsors_text.is_(True), Job.h1b_filings >= LIKELY_FILINGS]
             if sponsor_likely == "possible":
@@ -884,7 +888,7 @@ def list_jobs(
             # But a big state or city (California: ~150k jobs) is better walked: looking each job up by id reads
             # its row, and it_role sits past the description, so every lookup read the whole description
             # (state CA: 54 s, 2026-11-19). "+jobs.id" makes SQLite walk the sort index, index-only (0.2 s).
-            job_id = literal_column("+jobs.id") if place_walk else Job.id
+            job_id = literal_column("+jobs.id") if place_walk and not count else Job.id
             in_place = (job_id.in_(select(JobLocation.job_id).where(*place)) if states or cities
                         else exists().where(JobLocation.job_id == Job.id, *place))
             if include_unplaced_remote and not (states or cities):
@@ -948,7 +952,14 @@ def list_jobs(
         return {"total": min(day, COUNT_CAP), "total_capped": day > COUNT_CAP, "related_terms": related_terms,
                 "items": [], "fresh": {"1": min(hour, COUNT_CAP), "6": min(six, COUNT_CAP), "24": min(day, COUNT_CAP)}}
     # Counting every match of a broad query (800k open jobs) takes seconds, so stop at COUNT_CAP ("2,000+").
-    total = session.scalar(select(func.count()).select_from(ids.limit(COUNT_CAP + 1).subquery()))
+    # The count has its own plan when no search is typed: order doesn't matter to it, so a state or city is
+    # counted from its job_locations ids checked in ix_jobs_id_feed (status filters as "+jobs.col"), and
+    # "sponsors only" as a plain range of ix_jobs_by_sponsor. Walking the sort index for them read most of the
+    # 2.4M open jobs' entries: Boston 0.39 -> 0.02 s, CA 0.33 -> 0.04 s, sponsors 0.41 -> 0.002 s (2026-12-13).
+    count_ids = ids
+    if not q and sort != "match" and (place_walk or sponsors_only):
+        count_ids = build(fts_first or place_walk, count=True).with_only_columns(Job.id)
+    total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
     order = {
         "newest": (Job.first_seen_at.desc(), Job.id.desc()),
         # listed_at is set whenever the source gives a date; undated jobs (NULL) sort last in DESC order.
@@ -1562,11 +1573,15 @@ class ProfileIn(BaseModel):
     locations: list[str] | None = None
 
 
+_SITUATION = ("needs_sponsorship", "visa_status", "opt_end", "locations")  # profile fields that need no resume
+
+
 def _profile_out(session: Session, profile: UserProfile | None, user: User) -> dict:
     prefs = get_prefs(session, user.id)
     if not profile or not profile.resume_text:
+        situation = {k: getattr(profile, k, None) for k in _SITUATION} if profile else {}
         return {"has_resume": False, "scoring": scoring.status(), "your_roles": prefs.include_keywords,
-                "vocabulary": list(matching.SKILLS)}
+                "vocabulary": list(matching.SKILLS), **situation}
     roles = {r.lower() for r in prefs.include_keywords}
     return {
         "has_resume": True, "filename": profile.filename, "uploaded_at": profile.uploaded_at,
@@ -1630,9 +1645,16 @@ def upload_resume(body: ResumeIn, session: Session = Depends(get_session), user:
 def update_profile(body: ProfileIn, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Correct what was read from the resume, or set visa status and places; the feed is rescored."""
     profile = get_profile(session, user.id)
+    changes = body.model_dump(exclude_unset=True)
     if not profile or not profile.resume_text:
-        raise HTTPException(400, "Upload a resume first.")
-    for field, value in body.model_dump(exclude_unset=True).items():
+        # Visa status, sponsorship need, OPT end and places don't need a resume (a student may have none yet);
+        # what's read from a resume does.
+        if set(changes) - set(_SITUATION):
+            raise HTTPException(400, "Upload a resume first.")
+        if not profile:
+            profile = UserProfile(user_id=user.id, version=0)
+            session.add(profile)
+    for field, value in changes.items():
         setattr(profile, field, value)
     profile.version += 1
     session.commit()
