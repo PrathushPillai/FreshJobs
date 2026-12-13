@@ -560,7 +560,7 @@ def process_company(
                 to_close.append(row.id)
                 session.add(JobEvent(job_id=row.id, kind="closed", at=now))
             missed.setdefault(misses, []).append(row.id)
-        elif ((not ADAPTERS[company.ats].complete_feed or ADAPTERS[company.ats].capped_ages_out)
+        elif ((not ADAPTERS[company.ats].complete_feed or ADAPTERS[company.ats].ages_out(company.slug))
               and row.last_seen_at < now - timedelta(days=settings.stale_days)):
             # Aggregators (and capped newest-N feeds) only list recent jobs, so age jobs out instead.
             to_close.append(row.id)

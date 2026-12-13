@@ -27,6 +27,9 @@ from app.pipeline.normalize import html_to_text
 from app.sources import http_util
 from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
+# 20 jobs a page, so a scan reads at most 2,000 jobs. A bigger portal (Allied Universal's) lists them in no fixed order,
+# so each scan saw a different 2,000 and the rest closed and reopened every hour (5,424 reopens in a day, 2026-12-13).
+# A capped scan is incomplete (closes nothing), and the portal's unseen jobs close after stale_days instead.
 MAX_PAGES = 100
 DETAIL_CONCURRENCY = 4
 _LINK = re.compile(r'<a\b[^>]*href="(https?://[^"/]+)?/jobs/(\d+)/([^"/?]*)/job[^"]*"[^>]*>(.*?)</a>', re.S | re.I)
@@ -72,6 +75,15 @@ class ICIMSAdapter(Adapter):
     min_interval_minutes = 30
     lane = "slow"
 
+    def __init__(self) -> None:
+        self._capped: dict[str, bool] = {}
+
+    def last_fetch_complete(self, slug: str) -> bool:
+        return not self._capped.get(slug, False)
+
+    def ages_out(self, slug: str) -> bool:
+        return self._capped.get(slug, False)
+
     async def fetch(
         self, client: httpx.AsyncClient, slug: str, *, full: bool = True, known_ids: Set[str] = frozenset(), **_
     ) -> list[NormalizedJob]:
@@ -88,6 +100,7 @@ class ICIMSAdapter(Adapter):
                 break
             listed.update((j["id"], j) for j in fresh)
             page += 1
+        self._capped[slug] = page >= MAX_PAGES and pages > MAX_PAGES
 
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
 

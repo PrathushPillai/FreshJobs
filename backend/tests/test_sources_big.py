@@ -740,3 +740,75 @@ async def test_successfactors_unify_site():
     assert job.description.startswith("At Wipro")
     other = next(j for j in jobs if j.external_id == "167546")
     assert other.locations == ["Dallas, United States"] and other.posted_at == datetime(2026, 11, 2, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_icims_capped_portal_closes_nothing_and_ages_jobs_out(monkeypatch, session):
+    """A portal with more pages than MAX_PAGES lists its jobs in no fixed order, so each capped scan saw a different
+    set and the rest closed and reopened every hour (Allied Universal, 2026-12-13). A capped scan is incomplete and
+    its unseen jobs close only after stale_days."""
+    from datetime import timedelta
+
+    from app.config import settings
+    from app.models import Company, Job
+    from app.pipeline.poller import process_company
+    from app.prefs import get_prefs
+    from app.sources import icims
+
+    monkeypatch.setattr(icims, "MAX_PAGES", 1)
+    adapter = ADAPTERS["icims"]
+    respx.get("https://careers-peraton.icims.com/jobs/search").mock(
+        return_value=httpx.Response(200, text=ICIMS_LIST))  # "Page 1 of 2": one page read of two
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "peraton", known_ids={"173139", "173168"})
+    assert len(jobs) == 2
+    assert not adapter.last_fetch_complete("peraton") and adapter.ages_out("peraton")
+
+    portal = Company(name="Peraton", ats="icims", slug="peraton")
+    session.add(portal)
+    session.flush()
+    prefs, now = get_prefs(session), datetime.now(timezone.utc)
+    from app.sources import NormalizedJob
+    process_company(session, portal, [NormalizedJob(external_id=i, title=f"Analyst {i}", url=f"https://x/{i}")
+                                      for i in ("1", "2")], prefs, now - timedelta(days=30))  # first scan
+    for job in session.query(Job).filter(Job.company_id == portal.id):  # two jobs the capped scan won't list
+        job.last_seen_at = now - timedelta(days=3 if job.external_id == "1" else settings.stale_days + 1)
+    session.flush()
+    process_company(session, portal, jobs, prefs, now, complete=adapter.last_fetch_complete("peraton"))
+    state = {j.external_id: j.closed_at is not None for j in session.query(Job).filter(Job.company_id == portal.id)}
+    assert state == {"1": False, "2": True, "173139": False, "173168": False}
+
+    respx.get("https://careers-peraton.icims.com/jobs/search").mock(
+        return_value=httpx.Response(200, text=ICIMS_LIST.replace("Page 1 of 2", "Page 1 of 1")))
+    async with httpx.AsyncClient() as client:
+        await adapter.fetch(client, "peraton", known_ids={"173139", "173168"})
+    assert adapter.last_fetch_complete("peraton") and not adapter.ages_out("peraton")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_successfactors_full_scan_reads_past_a_repeated_page_and_knows_when_it_saw_too_few(monkeypatch):
+    """Pages overlap, so a page with nothing new isn't the end of a full scan; a scan that saw too few of the
+    reported total is incomplete, so it closes nothing (Wipro closed and reopened ~2,500 jobs that way)."""
+    from app.sources import successfactors
+
+    monkeypatch.setattr(successfactors, "UNIFY_PAGE", 2)
+
+    def page(*ids):
+        return {"totalJobs": 8, "jobSearchResult": [
+            {"response": {"id": i, "urlTitle": "x", "unifiedStandardTitle": f"Job {i}"}} for i in ids]}
+
+    # page 1 repeats page 0 (the old scan stopped there); the last page carries the jobs the repeat pushed down
+    pages = {0: page(1, 2), 1: page(1, 2), 2: page(3, 4), 3: page(5, 6, 7, 8)}
+    respx.post("https://careers.wipro.com/services/recruiting/v1/jobs").mock(side_effect=lambda req: httpx.Response(
+        200, json=pages.get(json.loads(req.content)["pageNumber"], page())))
+    adapter = SuccessFactorsAdapter()
+    known = {str(i) for i in range(1, 9)}
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "careers.wipro.com", full=True, known_ids=known)
+        assert sorted(j.external_id for j in jobs) == [str(i) for i in range(1, 9)]
+        assert adapter.last_fetch_complete("careers.wipro.com")
+        pages[2] = pages[3] = page(1, 2)  # the site keeps answering the first page: too few of 8
+        jobs = await adapter.fetch(client, "careers.wipro.com", full=True, known_ids=known)
+        assert len(jobs) == 2 and not adapter.last_fetch_complete("careers.wipro.com")

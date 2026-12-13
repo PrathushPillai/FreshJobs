@@ -74,6 +74,11 @@ class Adapter(ABC):
         """False if the last full fetch of this slug was truncated (e.g. a result cap), so nothing may be closed."""
         return True
 
+    def ages_out(self, slug: str) -> bool:
+        """True if jobs this source didn't list are closed only after stale_days unseen (capped_ages_out, or a
+        last fetch that hit a cap: iCIMS portals past MAX_PAGES)."""
+        return self.capped_ages_out
+
     def is_configured(self) -> bool:
         """False if the adapter needs API keys that aren't set; it's then skipped."""
         return True

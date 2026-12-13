@@ -36,6 +36,12 @@ CLASSIC_PAGE = 25
 UNIFY_PAGE = 10
 MAX_PAGES = 400
 MAX_PARTIAL_PAGES = 4
+# Pages overlap (equal dates change order between requests), so a page with nothing new isn't the end: a full scan
+# reads on past up to STALE_PAGES of them, and counts as complete only when it saw COMPLETE_SHARE of the total the
+# site reports. Stopping at the first such page made Wipro's scans close ~2,500 open jobs and reopen them hours later
+# (2,663 reopens in a day, 2026-12-13).
+STALE_PAGES = 3
+COMPLETE_SHARE = 0.98
 DETAIL_CONCURRENCY = 4
 _ROW_LINK = re.compile(r'href="(/(?:[^"/]+/)?job/[^"]+?/(\d+)/)"[^>]*>(.*?)</a>', re.S)
 _ROW = re.compile(r'<tr class="data-row[^"]*">(.*?)</tr>', re.S)
@@ -159,6 +165,10 @@ class SuccessFactorsAdapter(Adapter):
 
     def __init__(self) -> None:
         self._flavor: dict[str, str] = {}  # host -> "unify" | "classic"
+        self._complete: dict[str, bool] = {}
+
+    def last_fetch_complete(self, slug: str) -> bool:
+        return self._complete.get(slug, True)
 
     async def _unify_page(self, client, host, filters, page: int) -> tuple[list[dict], int] | None:
         facets: dict[str, list[str]] = {}
@@ -210,16 +220,22 @@ class SuccessFactorsAdapter(Adapter):
     ) -> list[NormalizedJob]:
         host, filters = parse_slug(slug)
         listed: dict[str, dict] = {}
+        total, stale = 0, 0
         for page in range(MAX_PAGES if full else MAX_PARTIAL_PAGES):
             jobs, total, size = await self._page(client, host, filters, page)
+            if not jobs:
+                break
             fresh = [j for j in jobs if j["id"] not in listed]
-            if not fresh:
+            stale = 0 if fresh else stale + 1
+            if stale >= (STALE_PAGES if full else 1):
                 break
             listed.update((j["id"], j) for j in fresh)
             if (page + 1) * size >= total:
                 break
             if not full and all(j["id"] in known_ids for j in fresh):
                 break
+        if full:
+            self._complete[slug] = len(listed) >= COMPLETE_SHARE * total
 
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
 

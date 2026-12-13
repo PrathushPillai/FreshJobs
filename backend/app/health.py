@@ -364,6 +364,11 @@ DUPLICATES_ALLOWED = 5  # one posting shown twice (from two sources)
 SLUG_NAME_SHARE = 0.15  # employers shown by a board's code name ("Tjx", "Acadiahealthcare")
 BLAST_SAMPLE_COPIES = 5  # an employer with this many same-title jobs among the newest is checked for blasting
 BLAST_FEED_MIN = 20  # copies of one employer's blasted postings among the newest US jobs that warn
+CODE_NAME_MIN = 14  # a one-word board name this long that is just its slug ("Sanmaremployeeopenings") is a code name
+COPY_BOARD_PAIRS = 3  # two boards under different employers sharing this many (title, place) among the newest jobs
+REOPEN_HOURS = 24
+REOPEN_TOTAL_WARN = 3000  # jobs reopened in REOPEN_HOURS (closed by a scan, then listed again): scans missing jobs
+REOPEN_BOARD_WARN = 300  # ...or this many on one board
 
 
 def _feed_sample(session) -> list:
@@ -419,6 +424,8 @@ def check_feed_content(session) -> list[Check]:
                      + (f", e.g. {dups[0][1]!r} at {dups[0][2]} (job {dups[0][0]})" if dups else ""),
                      {"examples": dups[:10]}))
 
+    out.append(_copy_boards(rows, normalize_title))
+
     # Per employer: a single-employer board counts as itself, and a multi-employer source (JazzHR, Workable,
     # SimplifyJobs...) counts per employer it lists. Counting per source exempted those sources entirely and named
     # the flood after whichever employer came first: on 2026-11-17 JazzHR's daily batch (1,331 of the newest 2,000
@@ -453,14 +460,84 @@ def check_feed_content(session) -> list[Check]:
 
     # Boards still named after their slug that source_names hasn't asked for a real name yet ("Viatris" may be the
     # real name: once asked, a board counts as named either way).
+    # A long one-word name that is just the slug is a code name even after asking ("Sanmaremployeeopenings",
+    # "Corporatecareers Aus" is two words and stays with the asked rule): the audit of 2026-12-13 found 33 such boards.
     asked = {k for (k,) in session.execute(text("SELECT company_key FROM probe_cache WHERE company_key LIKE 'name:%'"))}
     slug_named = [r for r in rows if r.ats not in _MULTI_EMPLOYER and r.company_name == r.name == name_from_slug(r.slug)
-                  and f"name:{r.company_id}" not in asked]
+                  and (f"name:{r.company_id}" not in asked or _code_name(r.name))]
     share = len(slug_named) / n
     out.append(Check("employer names", "warn" if n >= 200 and share > SLUG_NAME_SHARE else "ok",
                      f"{len(slug_named)} of the newest {n} jobs show the employer by a board's code name ({share:.0%})"
                      + (f", e.g. {slug_named[0].name!r}" if slug_named else "")))
     return out
+
+
+def _code_name(name: str) -> bool:
+    return bool(name) and " " not in name.strip() and len(name) >= CODE_NAME_MIN and name[1:].islower()
+
+
+def _copy_boards(rows, normalize_title) -> Check:
+    """One employer's jobs tracked twice under different names (dedupe matches by employer name, so neither copy is
+    hidden): two single-employer boards whose newest jobs share the same title in the same place again and again.
+    The audit of 2026-12-13 found Goldman Sachs, Urban Outfitters, Extreme Networks and Allied Universal this way;
+    the duplicates check (same employer only) couldn't see them."""
+    multi = _multi_employer()
+    by_posting: dict[tuple, set] = {}
+    names: dict[int, str] = {}
+    for r in rows:
+        if r.ats in multi or not r.location:
+            continue
+        names[r.company_id] = r.company_name or r.name
+        by_posting.setdefault((normalize_title(r.title or ""), r.location.strip().lower()), set()).add(
+            (r.company_id, r.company_key))
+    pairs: dict[tuple, int] = {}
+    for boards in by_posting.values():
+        boards = sorted(boards)
+        for i, (a, ka) in enumerate(boards):
+            for b, kb in boards[i + 1:]:
+                if ka != kb:
+                    pairs[(a, b)] = pairs.get((a, b), 0) + 1
+    copies = sorted(((n, a, b) for (a, b), n in pairs.items() if n >= COPY_BOARD_PAIRS), reverse=True)
+    if not copies:
+        return Check("copy boards", "ok", f"no two employers share {COPY_BOARD_PAIRS}+ of the same postings among "
+                                          f"the newest {len(rows)} jobs")
+    shown = [f"{names[a]} (board {a}) and {names[b]} (board {b}): {n}" for n, a, b in copies[:3]]
+    return Check("copy boards", "warn", "boards that look like one employer under two names, same title and place: "
+                 + "; ".join(shown), {"pairs": [[a, b, n] for n, a, b in copies[:10]]})
+
+
+def _event_id_at(session, when: datetime) -> int:
+    """The first job_events id at or after `when` (ids grow with time): a binary search by id, ~20 lookups."""
+    lo = 1
+    hi = session.execute(text("SELECT coalesce(max(id), 0) + 1 FROM job_events")).scalar()
+    target = when.replace(tzinfo=None).isoformat(sep=" ")
+    while lo < hi:
+        mid = (lo + hi) // 2
+        at = session.execute(text("SELECT at FROM job_events WHERE id >= :i ORDER BY id LIMIT 1"), {"i": mid}).scalar()
+        if at is None or str(at) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def check_reopens(session, now: datetime) -> Check:
+    """Jobs a scan closed and a later scan listed again. A few are normal (a job re-posted); thousands mean scans
+    that miss jobs: a listing cap read in no fixed order (Allied Universal's iCIMS portal, 5,424 in a day) or
+    full scans that stop early (Wipro's SuccessFactors site, 2,663), found by hand on 2026-12-13 (136,750 reopens
+    in 11 days). The reopens are counted index-only (ix_job_events_kind_job); only they are joined to boards."""
+    start = _event_id_at(session, now - timedelta(hours=REOPEN_HOURS))
+    rows = session.execute(text(
+        "SELECT c.id, c.name, c.ats, count(*) FROM job_events e INDEXED BY ix_job_events_kind_job "
+        "JOIN jobs j ON j.id = e.job_id JOIN companies c ON c.id = j.company_id "
+        "WHERE e.kind = 'reopened' AND e.id >= :start GROUP BY c.id ORDER BY 4 DESC"), {"start": start}).all()
+    total = sum(r[3] for r in rows)
+    top = [f"{r[1]} ({r[2]}, board {r[0]}): {r[3]:,}" for r in rows[:3]]
+    bad = total >= REOPEN_TOTAL_WARN or (rows and rows[0][3] >= REOPEN_BOARD_WARN)
+    return Check("reopened jobs", "warn" if bad else "ok",
+                 f"{total:,} jobs reopened in {REOPEN_HOURS} h" + (", most on " + "; ".join(top) if top else "")
+                 + (" (scans missing jobs: closed, then listed again)" if bad else ""),
+                 {"total": total, "boards": [[r[0], r[1], r[3]] for r in rows[:10]]})
 
 
 def check_blasting(session, rows) -> Check:
@@ -698,6 +775,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks.append(check_email(session, now))
             checks += check_feed_content(session)
             checks.append(check_derived_drift(session, now))
+            checks.append(check_reopens(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)

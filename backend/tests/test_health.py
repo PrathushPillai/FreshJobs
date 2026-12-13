@@ -191,3 +191,67 @@ def test_a_new_boards_first_scan_is_not_a_flood(session):
     session.commit()
     check = next(c for c in health.check_feed_content(session) if c.name == "one source flooding")
     assert check.level == "ok" and "20 of the newest 300" in check.detail
+
+
+def _board_jobs(session, name: str, slug: str, postings: list[tuple[str, str]], start: int = 0):
+    from app.models import Company, Job
+
+    board = Company(name=name, ats="greenhouse", slug=slug, enabled=True)
+    session.add(board)
+    session.flush()
+    now = datetime.now(timezone.utc)
+    for i, (title, place) in enumerate(postings, start):
+        session.add(Job(company_id=board.id, external_id=str(i), title=title, url=f"https://{slug}/{i}",
+                        company_name=name, company_key=name.lower(), location=place, us_eligible=True,
+                        fingerprint=f"{slug}{i}", first_seen_at=now, last_seen_at=now))
+    session.flush()
+    return board
+
+
+def test_one_employer_tracked_under_two_names_is_a_copy_board_warning(session):
+    """Same titles in the same places on two boards with different employer names (Goldman Sachs and its code-named
+    copy, 2026-12-13): the per-employer duplicates check can't see it; two firms sharing one common title can't warn."""
+    postings = [("Associate, Engineering", "New York, NY"), ("Vice President, Risk", "Dallas, TX"),
+                ("Analyst, Operations", "Salt Lake City, UT"), ("Software Engineer", "Seattle, WA")]
+    _board_jobs(session, "Goldman Sachs", "gs", postings)
+    _board_jobs(session, "Higher", "higher", postings[3:], start=100)  # another firm: one shared generic posting
+    session.commit()
+    check = next(c for c in health.check_feed_content(session) if c.name == "copy boards")
+    assert check.level == "ok"
+    copy = _board_jobs(session, "Goldmansachsgroup", "goldmansachsgroup", postings[:3], start=200)
+    session.commit()
+    check = next(c for c in health.check_feed_content(session) if c.name == "copy boards")
+    assert check.level == "warn" and "Goldmansachsgroup" in check.detail and check.data["pairs"][0][2] == 3
+    assert copy.id in check.data["pairs"][0][:2]
+
+
+def test_a_board_reopening_many_jobs_warns_and_names_it(session, monkeypatch):
+    """Jobs closed by one scan and listed again by the next mean scans that miss jobs (Allied Universal's capped
+    iCIMS portal: 5,424 reopens in a day). Old reopens don't count; a handful is normal."""
+    from datetime import timedelta
+
+    from app.models import JobEvent
+
+    monkeypatch.setattr(health, "REOPEN_BOARD_WARN", 5)
+    board = _board_jobs(session, "Allied Universal", "allied", [(f"Guard {i}", "Austin, TX") for i in range(8)])
+    other = _board_jobs(session, "Acme", "acme", [("Analyst", "Austin, TX")], start=50)
+    now = datetime.now(timezone.utc)
+    jobs = list(board.jobs)
+    for job in jobs:
+        session.add(JobEvent(job_id=job.id, kind="reopened", at=now - timedelta(days=3)))  # before the window
+    session.add(JobEvent(job_id=other.jobs[0].id, kind="reopened", at=now - timedelta(hours=1)))
+    session.commit()
+    check = health.check_reopens(session, now)
+    assert check.level == "ok" and check.data["total"] == 1
+    for job in jobs[:6]:
+        session.add(JobEvent(job_id=job.id, kind="reopened", at=now - timedelta(hours=2)))
+    session.commit()
+    check = health.check_reopens(session, now)
+    assert check.level == "warn" and check.data["total"] == 7 and "Allied Universal" in check.detail
+    assert check.data["boards"][0] == [board.id, "Allied Universal", 6]
+
+
+def test_a_long_one_word_slug_name_is_a_code_name_even_after_asking():
+    assert health._code_name("Sanmaremployeeopenings") and health._code_name("Acadiahealthcarecareers")
+    assert not health._code_name("Microsoft") and not health._code_name("Corporatecareers Aus")
+    assert not health._code_name("TotalEnergiesSE")  # mixed case: someone typed it
