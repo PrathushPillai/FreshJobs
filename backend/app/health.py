@@ -563,7 +563,7 @@ DRIFT_FIELDS = {"described": "a description", "place": "a parsed place", "posted
 
 def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str, int]]:
     """Per platform: how many jobs, and how many of them have each of DRIFT_FIELDS, over open new jobs (not a board's first
-    scan) found between start and end. Ids come index-only from ix_jobs_by_found_v2; then at most DRIFT_SAMPLE rows,
+    scan, not labelled non-IT) found between start and end. Ids come index-only from ix_jobs_by_found_v2; then at most DRIFT_SAMPLE rows,
     evenly spread, are read by id in batches, and their places index-only from ix_job_locations_job_place."""
     ids = [i for (i,) in session.execute(text(
         "SELECT id FROM jobs INDEXED BY ix_jobs_by_found_v2 WHERE closed_at IS NULL AND is_repost = 0 "
@@ -584,7 +584,9 @@ def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str
             f"SELECT DISTINCT job_id FROM job_locations INDEXED BY ix_job_locations_job_place WHERE job_id IN ({marks})"),
             params)}
         for jid, ats, described, posted, role, baseline in rows:
-            if baseline:
+            # Non-IT jobs are hidden from the feed and keep no description on purpose; one employer's burst of
+            # them (Starbucks' 1,119 store jobs at once, read 300 descriptions a fetch) is not an adapter breaking.
+            if baseline or role == "other":
                 continue
             f = out.setdefault(ats, {k: 0 for k in ("jobs", *DRIFT_FIELDS)})
             f["jobs"] += 1

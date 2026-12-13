@@ -153,6 +153,15 @@ def test_a_non_it_description_dropped_on_purpose_still_counts_as_described(sessi
     assert health.check_derived_drift(session, datetime.now(timezone.utc)).level == "ok"
 
 
+def test_a_burst_of_non_it_jobs_waiting_for_descriptions_does_not_warn(session):
+    """Starbucks' Eightfold board posted 1,119 store jobs at once (2026-12-13); the adapter reads 300 descriptions a
+    fetch, so most waited for enrichment. Non-IT jobs never show in the feed: not a broken adapter."""
+    _jobs(session, "eightfold", 100, timedelta(days=3))
+    _jobs(session, "eightfold", 50, timedelta(hours=5))
+    _jobs(session, "eightfold", 200, timedelta(hours=4), described=False, it_role="other")
+    assert health.check_derived_drift(session, datetime.now(timezone.utc)).level == "ok"
+
+
 def test_small_samples_first_scans_and_fields_never_filled_do_not_warn(session):
     # Too few new jobs today to judge.
     _jobs(session, "ashby", 100, timedelta(days=3))
