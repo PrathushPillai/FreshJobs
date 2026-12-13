@@ -77,6 +77,23 @@ _NOT_TECH = _words(
     r"registered nurse", r"paid ai training", r"ai (?:writing|training) specialist",
     r"(?:vascular|logistics|warehouse|distribution|packaging|process|quality|mic|production|assembly|"
     r"manufacturing|molding|moulding)[ -]techs?",
+    # 2026-12-13, an AI second opinion (Groq gpt-oss-20b) over the most common titles labelled IT, read by hand:
+    # pet grooming, site project managers, clinical research staff, and sales/HR titles that the description second
+    # look kept because a software company's posting names cloud and APIs ("Account Executive" at a SaaS firm).
+    r"groom(?:er|ing)?(?: tech| student)?", r"bather",
+    r"(?:construction|civil|water|wastewater|environmental|transportation|survey|surveying|structural|geotechnical|"
+    r"landscape|interior|architectural|mep|hvac|utility|utilities) project manager", r"project manager\W+construction",
+    r"clinical research (?:coordinator|associate|assistant|nurse)", r"water resources", r"architectural designer",
+    r"digital coach", r"digital marketing (?:manager|coordinator|specialist|associate)",
+    r"(?:enterprise |strategic |senior |sr\.? )?account executive", r"(?:business|sales) development representative",
+    r"customer success manager", r"hr manager", r"facebook administrator", r"fb page",
+    r"nursing assistant", r"trailer tech", r"ranger", r"accountant", r"tax (?:manager|senior|associate|director)",
+    r"actuarial", r"valuations? analyst", r"inside sales", r"(?<!technical )(?<!it )account manager",
+    r"fire sprinkler", r"hotel maintenance", r"environmental scientist", r"revenue operations", r"sourcer",
+    r"project manager\W+(?:water|wastewater|land development|construction|substation|transmission|furniture)",
+    r"(?:field|land development|reconstruction|mitigation|on-site|onsite) project manager",
+    r"roadway", r"civil design", r"substation", r"transmission line", r"office engineer",
+    r"clinical lab(?:oratory)? scientist",
 )
 
 # Machine-tool and inspection programmers (2026-12-12: "CNC Programmer" matched "programmer" and added machine shops

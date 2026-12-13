@@ -4,7 +4,7 @@ so "other" (the only group that may be dropped) must be clearly non-IT."""
 
 import pytest
 
-from app.pipeline.tech_roles import classify, keep
+from app.pipeline.tech_roles import classify, classify_job, keep
 
 TECH = [
     "Staff Software Engineer, CNC Programming", "Technical Data Analyst - CMM", "Automation Engineer (Cisco CNC Upgrade)",
@@ -133,3 +133,30 @@ def test_feed_audit_2026_12_13_non_it_titles():
     for t in ["QA Engineer - Cypress", "Appian Developer", "Cheminformatics Scientist",
               "Software Engineer, AI Training Infrastructure", "AI Trainer Platform Engineer", "IT Tech"]:
         assert classify(t) == "tech", t
+
+
+def test_ai_second_opinion_2026_12_13_non_it_titles():
+    """Titles an AI second opinion called non-IT, confirmed by hand; real IT look-alikes stay."""
+    for t in ["Account Executive", "Enterprise Account Executive", "Business Development Representative",
+              "Customer Success Manager", "Construction Project Manager", "Project Manager, Construction",
+              "Clinical Research Coordinator", "Groom Tech in Training, Petsense", "Groom Student / Groom Tech (Bather)",
+              "Water Resources Engineer", "Digital Marketing Manager", "Architectural Designer", "(USA) Digital Coach",
+              "Facebook Administrator - Paid Internship"]:
+        assert classify(t) == "other", t
+    assert classify_job("Account Executive", "Python, SQL, AWS cloud, Kubernetes, CI/CD, machine learning") == "other"
+    for t in ["Data Center Technician", "Business Systems Analyst", "IT Project Manager", "Software Project Manager"]:
+        assert classify(t) == "tech", t
+    for t in ["Project Manager", "Solutions Engineer", "Sales Engineer", "Technical Account Manager"]:
+        assert classify(t) == "edge", t
+
+
+def test_ai_second_opinion_2026_12_13_more_non_it_titles():
+    for t in ["Certified Nursing Assistant / Aide C.N.A.", "Senior Accountant", "Tax Manager - Technology Industry",
+              "Actuarial Analyst", "Valuations Analyst", "Inside Sales Representative", "Account Manager",
+              "Senior Substation Engineer 2 - Grid", "Lead Transmission Line Engineer 2 - Grid", "Roadway Engineer",
+              "Project Manager - Water/Wastewater", "Field Project Manager", "Office Engineer", "Technical Sourcer",
+              "Clinical Laboratory Scientist I - 3rd Shift", "Engineer (Hotel Maintenance)", "Fire Sprinkler Designer"]:
+        assert classify(t) == "other", t
+    for t in ["Technical Account Manager", "Senior Software Engineer (Onsite)", "IT Technician", "Senior FPGA Engineer",
+              "Data Center Technician Night Role"]:
+        assert classify(t) != "other", t
