@@ -217,6 +217,25 @@ async def test_adp_429_is_not_retried_pauses_and_ends_descriptions(monkeypatch):
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_adp_burst_of_500s_pauses_like_a_429_but_a_lone_500_does_not(monkeypatch):
+    """2026-12-13: ADP answered 500 to ~370 board checks in 3 minutes at each slow pass's start, and 200 a minute later."""
+    monkeypatch.setattr(adp, "_spacer", http_util.Spacer(0))
+    monkeypatch.setattr(adp, "_pace", {"seconds": 0, "ok": 0})
+    monkeypatch.setattr(adp, "_recent_500", [])
+    respx.get(ADP_API).mock(return_value=httpx.Response(500, json={"developerMessage": "An internal server error"}))
+    with pytest.raises(httpx.HTTPStatusError) as e:
+        await run(ADPAdapter(), CID)  # a lone 500: a failed board, ADP keeps its pace
+    assert e.value.refused is False and adp._spacer._paused_until == 0
+    for _ in range(adp.BURST_500 - 1):
+        with pytest.raises(httpx.HTTPStatusError) as e:
+            await run(ADPAdapter(), CID)
+    assert e.value.refused is True
+    assert adp._spacer._paused_until > 0 and adp._spacer.seconds == adp.REQUEST_SPACING * adp.SLOWER_FACTOR
+    assert adp._recent_500 == []
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_adp_reads_at_most_a_budget_of_descriptions(monkeypatch):
     monkeypatch.setattr(adp, "_spacer", http_util.Spacer(0))
     monkeypatch.setattr(adp, "DETAILS_PER_FETCH", 1)
