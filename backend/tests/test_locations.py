@@ -86,3 +86,83 @@ def test_us_feed_keeps_only_us_places(text, us):
     from app.pipeline.filters import is_us_location
 
     assert is_us_location(text, False) is us
+
+
+@pytest.mark.parametrize("text, places", [
+    # Washington state written out: was Renton with no state plus a phantom Washington, DC (2026-12-12).
+    ("Renton, Washington, United States", [("Renton", "WA")]),
+    ("Spokane, Washington, US", [("Spokane", "WA")]),
+    ("Seattle, Washington", [("Seattle", "WA")]),
+    ("United States, Washington, Redmond", [("Redmond", "WA")]),
+    ("Washington - Pullman", [("Pullman", "WA")]),
+    ("Remote - Washington", [(None, "WA")]),
+    # The capital stays the capital.
+    ("Washington, DC", [("Washington", "DC")]),
+    ("Washington, D.C.", [("Washington", "DC")]),
+    ("Washington D.C.", [("Washington", "DC")]),
+    ("Washington, District of Columbia, United States", [("Washington", "DC")]),
+    ("Washington, DC, US", [("Washington", "DC")]),
+    ("Washington", [("Washington", "DC")]),
+    ("Washington, United States", [("Washington", "DC")]),
+    ("Washington, VA", [("Washington", "VA")]),  # a town called Washington elsewhere
+    ("Washington, Dist. of Columbia, United States", [("Washington", "DC")]),
+    ("Washington, D.C. 20009", [("Washington", "DC")]),
+    ("Washington, DC 18th", [("Washington", "DC")]),
+    ("Washington - 1053 31st Street Northwest", [("Washington", "DC")]),  # a street address in the capital
+    ("1908 L St Northwest, Washington, 20036", [("Washington", "DC")]),  # a DC ZIP code
+    ("Seattle Metro Area, Washington, United States", [("Seattle", "WA")]),
+])
+def test_washington_the_state_and_washington_dc(text, places):
+    assert [(p.city, p.state) for p in parse_locations(text)] == places
+
+
+def test_two_washington_state_cities_are_not_one_place():
+    from app.pipeline.dedupe import same_posting
+
+    assert not same_posting("https://a.example/1", "Renton, Washington, United States",
+                            "https://a.example/2", "Bremerton, Washington, United States")
+
+
+def test_fix_washington_places_re_places_only_the_misread_jobs(session):
+    """scripts/fix_washington_places.py: a job saved with the old Washington, DC place gets its Washington state city;
+    a job really in DC, and one whose places are already right, are left alone."""
+    import importlib.util
+    from pathlib import Path
+
+    from app.models import Company, Job, JobLocation
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "fix_washington_places.py"
+    spec = importlib.util.spec_from_file_location("fix_washington_places", path)
+    fix = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fix)
+
+    board = Company(name="Acme", ats="greenhouse", slug="acme")
+    session.add(board)
+    session.flush()
+    dc = ("Washington", "DC", "United States")
+
+    def saved(ext, location, places):
+        j = Job(company_id=board.id, external_id=ext, title="Data Engineer", location=location, url=f"https://x/{ext}",
+                fingerprint=ext)
+        j.places = [JobLocation(city=c, state=s, country=n) for c, s, n in places]
+        session.add(j)
+        return j
+
+    renton = saved("1", "Renton, Washington, United States", [("Renton", None, None), dc])
+    in_dc = saved("2", "Washington, DC", [dc])
+    seattle = saved("3", "Seattle, WA", [("Seattle", "WA", "United States")])
+    session.commit()
+
+    found = fix.changes(session)
+    assert [(jid, now) for jid, _, now in found] == [(renton.id, [("Renton", "WA", "United States")])]
+
+    def write(fn):  # the test's in-memory database, not the server's retrying writer
+        fn(session)
+        session.commit()
+
+    fix.apply(found, write=write)
+    session.expire_all()
+    assert [(p.city, p.state, p.country) for p in session.get(Job, renton.id).places] == [("Renton", "WA", "United States")]
+    assert [(p.city, p.state, p.country) for p in session.get(Job, in_dc.id).places] == [dc]
+    assert [(p.city, p.state) for p in session.get(Job, seattle.id).places] == [("Seattle", "WA")]
+    assert fix.changes(session) == []

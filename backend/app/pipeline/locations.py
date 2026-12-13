@@ -184,6 +184,30 @@ def _from_code_form(part: str) -> Place | None:
     return _city_place(rest, state, country)
 
 
+# DC however it's written: "DC", "D.C.", "D. C.", "Dist. of Columbia", "District of Colombia", also inside a longer
+# token ("Washington, D.C. United States", "Washington, DC (Wharf)"), the metro area ("Washington Metro, VA Home"),
+# or a DC ZIP code ("1908 L St Northwest, Washington, 20036").
+_DC_MENTION = re.compile(r"\bd\.?\s?c\b|\bdist(?:rict|\.)?\s+of\s+colu?o?mbia\b|\bwashington\s+metro|\b20[0-5]\d\d\b",
+                         re.I)
+_DC_TOKEN = re.compile(r"^(?:d\.?\s?c\.?|dist(?:rict|\.)?\s+of\s+columbia)$", re.I)
+
+
+def _washington_is_the_state(part: str, tokens: list[str]) -> bool:
+    """"Washington" in a place is the state unless the place mentions DC ("Washington, DC", "Washington, Dist. of
+    Columbia") or it leads and nothing that reads as a city follows ("Washington", "Washington, United States",
+    "Washington, VA": a town; "Washington - 80 M Street Southeast": a street address in the capital).
+    "Renton, Washington, United States" was read as Renton (no state) and Washington, DC until 2026-12-12: 18,066 open
+    jobs in Washington state were filed under DC, and any two of its cities in that form were "the same place"."""
+    lows = [t.lower() for t in tokens]
+    if "washington" not in lows or _DC_MENTION.search(part):
+        return False
+    i = lows.index("washington")
+    if i > 0:
+        return True
+    return any(t not in COUNTRIES and t not in STATE_NAME_TO_CODE and not (len(raw) == 2 and raw.upper() in US_STATES)
+               and not any(ch.isdigit() for ch in raw) for t, raw in zip(lows[1:], tokens[1:]))
+
+
 def _parse_part(part: str) -> list[Place]:
     if (m := _STORE_FORM.match(part.strip())) and m.group(1) in US_STATES:
         return [Place(_canonical_city(m.group(2)), m.group(1), "United States")]
@@ -198,6 +222,7 @@ def _parse_part(part: str) -> list[Place]:
     is_remote = "remote" in part.lower()
     tokens = [_clean(t) for t in re.split(r",|\s[-–—]\s|\s/\s|:|\s&\s", part)]
     tokens = [t for t in tokens if t]
+    washington_state = _washington_is_the_state(part, tokens)
     state = country = None
     leftovers = []
     for i, raw in enumerate(tokens):
@@ -211,7 +236,9 @@ def _parse_part(part: str) -> list[Place]:
             country = foreign  # "Hyderabad, IN" is India, not Indiana (filters.FOREIGN_CITIES)
         elif len(raw) == 2 and raw.upper() in US_STATES and (raw.isupper() or i > 0) and country in (None, "United States"):
             state, country = raw.upper(), "United States"
-        elif low in STATE_NAME_TO_CODE and (low not in CITIES or (is_remote and low == "washington")):
+        elif _DC_TOKEN.match(raw) and country in (None, "United States"):
+            state, country = "DC", "United States"  # "Washington, D.C." (not a city called "D.C")
+        elif low in STATE_NAME_TO_CODE and (low not in CITIES or (low == "washington" and (is_remote or washington_state))):
             state, country = STATE_NAME_TO_CODE[low], country or "United States"
         elif len(raw) == 2 and raw.isupper() and raw in CA_PROVINCES and country in (None, "Canada"):
             state, country = raw, "Canada"
