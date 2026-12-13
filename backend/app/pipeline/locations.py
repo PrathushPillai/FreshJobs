@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from app.pipeline.filters import US_STATES, foreign_country
+from app.pipeline.filters import FOREIGN_CITIES, US_STATES, foreign_country
 
 STATE_NAME_TO_CODE = {name: code for code, name in US_STATES.items()}
 
@@ -280,11 +280,50 @@ def _parse_part(part: str) -> list[Place]:
 _BRACKET_CODE = re.compile(r"(?<=\w)\s*\(([A-Z]{2})\)(\s*,\s*(?=[^,()|]*\([A-Z]{2}\))|\s*$)?")
 
 
+_CA_PREFIX = re.compile(r"^\s*CA\s+-\s+(.+?)\s*$")
+_US_PREFIX = re.compile(r"^\s*US\s+-\s+")
+_PROVINCE_FIRST = re.compile(r"^(AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s*,\s*(.+)$")
+
+
+def country_first(location: str) -> str:
+    """Boards that put the country code first ("CA - ON, Toronto", "CA - Edmonton - Plant (PVC) | US - Pineville")
+    mean Canada by CA, which was read as California. A "CA - " part is Canada when it names a province first, a
+    Canadian city, or sits beside another Canadian or a "US - " part of the same list; it becomes "Toronto, ON,
+    Canada" (a remote one "Remote, Canada"). "CA - Los Angeles" on its own stays California."""
+    if not location or "CA - " not in location:
+        return location or ""
+    parts = re.split(r"(\s*\|\s*)", location)
+    canadian_cities = FOREIGN_CITIES["CA"][1]
+
+    def canadian(rest: str) -> bool:
+        return bool(_PROVINCE_FIRST.match(rest)) or re.split(r"\s+-\s+|,", rest)[0].strip().lower() in canadian_cities
+
+    cas = [m.group(1) for p in parts if (m := _CA_PREFIX.match(p))]
+    if not cas:
+        return location
+    listed = any(canadian(r) for r in cas) or any(_US_PREFIX.match(p) for p in parts)
+    out = []
+    for p in parts:
+        m = _CA_PREFIX.match(p)
+        if m and (listed or canadian(m.group(1))):
+            rest = m.group(1)
+            if pm := _PROVINCE_FIRST.match(rest):
+                p = f"{pm.group(2).strip()}, {pm.group(1)}, Canada"
+            elif rest.lower().startswith("remote"):
+                p = "Remote, Canada"
+            else:
+                city = re.split(r"\s+-\s+|\s*\(", rest)[0].strip()
+                p = f"{city}, Canada"
+        out.append(p)
+    return "".join(out)
+
+
 def bracket_codes(location: str) -> str:
     """"Tel Aviv (IL)" -> "Tel Aviv, IL", so the code is read the way "City, XX" is (a city abroad whose country code is
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
-    return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location or "")
+    location = country_first(location or "")
+    return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location)
 
 
 def parse_locations(location: str) -> list[Place]:

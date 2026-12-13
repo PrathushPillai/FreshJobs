@@ -650,3 +650,13 @@ def test_a_job_its_board_stopped_listing_carries_unseen_days(client, session):
     job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=40)
     job.closed_at = datetime.now(timezone.utc)
     assert unseen_days(job) is None
+
+
+def test_a_repeated_place_part_is_shown_once():
+    from app.main import tidy_location
+
+    assert tidy_location("Austin, TX, TX, US") == "Austin, TX, US"
+    assert tidy_location("San Antonio, TX, TX") == "San Antonio, TX"
+    assert tidy_location("New York, New York, NY") == "New York, NY"  # still readable
+    assert tidy_location("Remote") == "Remote"
+    assert tidy_location("") == ""

@@ -204,6 +204,16 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
   const selected = selectedId === job.id
   const onSelect = () => onPick(job.id)
   const places = [first, ...others]
+  // The same title in one place more than once (one board listing several openings): "Austin", "Austin #2".
+  const labels = new Map<number, string>()
+  const seen = new Map<string, number>()
+  for (const p of places) {
+    const name = shortPlace(p)
+    const n = (seen.get(name) ?? 0) + 1
+    seen.set(name, n)
+    labels.set(p.id, n > 1 ? `${name} #${n}` : name)
+  }
+  const distinctPlaces = seen.size
   return (
     <li
       onClick={onSelect}
@@ -234,14 +244,16 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
           </p>
           {others.length > 0 && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[12px] text-slate-500">
-              <span className="font-semibold text-slate-600">Open in ({places.length} places):</span>
+              <span className="font-semibold text-slate-600">
+                {distinctPlaces === places.length ? `Open in (${places.length} places):` : `${places.length} postings:`}
+              </span>
               {/* Buttons have no hand cursor by default in Tailwind v4, so these read as plain tags (2026-11-12). */}
               {places.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onPick(p.id) }}
-                  title={p.id === job.id ? `Showing the ${shortPlace(p)} posting` : `Open the ${shortPlace(p)} posting`}
+                  title={p.id === job.id ? `Showing the ${labels.get(p.id)} posting` : `Open the ${labels.get(p.id)} posting`}
                   aria-pressed={p.id === job.id}
                   className={`cursor-pointer rounded-full px-2.5 py-0.5 ring-1 ring-inset transition ${
                     p.id === job.id
@@ -249,7 +261,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
                       : 'bg-white text-brand-700 ring-brand-200 hover:bg-brand-50 hover:ring-brand-400'
                   }`}
                 >
-                  📍 {shortPlace(p)}
+                  📍 {labels.get(p.id)}
                 </button>
               ))}
             </div>

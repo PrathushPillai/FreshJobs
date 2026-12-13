@@ -358,7 +358,22 @@ class JobOut(BaseModel):
     @model_validator(mode="after")
     def _sponsor_likely(self):
         self.sponsor_likely = sponsor_likelihood(self.no_sponsor, self.sponsors_text, self.h1b_filings, self.everify)
+        self.location = tidy_location(self.location)
         return self
+
+
+def tidy_location(location: str) -> str:
+    """A place part repeated right after itself, as some boards send it ("Austin, TX, TX, US"), shown once.
+    Only for display: the stored text feeds fingerprints and place parsing."""
+    parts = (location or "").split(",")
+    if len(parts) < 2:
+        return location
+    out = [parts[0]]
+    for p in parts[1:]:
+        if p.strip() and p.strip().lower() == out[-1].strip().lower():
+            continue
+        out.append(p)
+    return ",".join(out)
 
 
 class EventOut(BaseModel):

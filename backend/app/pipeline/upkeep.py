@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import blasting, board_lists, icims_jibe, liveness, phenom_rollout, source_names, visa_reader
+    from app.pipeline import ai_titles, blasting, board_lists, icims_jibe, liveness, phenom_rollout, source_names, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
 
     out: dict = {}
@@ -39,7 +39,9 @@ def run() -> dict:
                     ("named_from_aggregators", lambda s: source_names.name_from_aggregators(s)),
                     ("named", lambda s: source_names.name_some(s, limit=100)),
                     # once a day at night: new boards on the community lists (board_lists.refresh_step)
-                    ("board_lists", lambda s: board_lists.refresh_step(s))):
+                    ("board_lists", lambda s: board_lists.refresh_step(s)),
+                    # once a night: the AI's second opinion on new titles the rules hid (only ever keeps jobs)
+                    ("ai_titles", lambda s: ai_titles.step(s))):
         try:
             with SessionLocal() as session:
                 out[key] = fn(session)

@@ -196,3 +196,21 @@ def test_bracket_code_keeps_a_following_country():
     assert bracket_codes("Oslo (NO), Hamburg (DE)") == "Oslo, NO | Hamburg, DE"
     for place in ["Cordoba (CO), Argentina", "Ontario (CA), Canada", "Lagos (LA), Nigeria"]:
         assert not is_us_location(place, False), place
+
+
+def test_country_code_first_lists_are_canada():
+    """"CA - ON, Toronto": CA is Canada when the list writes the country first (2026-12-13, read as California)."""
+    from app.pipeline.filters import is_us_location
+
+    def places(t):
+        return [(p.city, p.state, p.country) for p in parse_locations(t)]
+
+    assert places("CA - ON, Toronto | CA - Remote (Any Location)") == [("Toronto", "ON", "Canada"), (None, None, "Canada")]
+    assert places("CA - Edmonton - Plant (PVC)")[0][2] == "Canada"
+    assert places("CA - Calgary - Office | CA - Edmonton (Canplas) - Office")[1][:1] == ("Edmonton",)
+    assert not is_us_location("CA - Ottawa", False)
+    assert not is_us_location("CA - ON, Oakville | CA - QC, Montreal", False)
+    assert is_us_location("CA - Clarkson - Office | US - Pineville 1 - Plant (EXT)", False)  # one US place
+    # a state-first list stays California
+    assert places("CA - Los Angeles") == [("Los Angeles", "CA", "United States")]
+    assert is_us_location("CA - San Diego | CA - Irvine", False)

@@ -53,6 +53,17 @@ LAST_SEEN_RESOLUTION = timedelta(hours=24)  # was 6 h: on the cloud server's slo
 
 UNDATED_BASELINE_AGE = timedelta(days=7)  # a first-scan job with no date: see process_company
 
+def _ai_rescued(session: Session, title: str) -> bool:
+    """Whether pipeline/ai_titles' nightly review called this title IT (cached; never fails a save)."""
+    from app.pipeline import ai_titles
+
+    try:
+        with session.no_autoflush:
+            return ai_titles.rescued(session, title)
+    except Exception:
+        return False
+
+
 def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     """Compute every derived field of a job from its raw data."""
     # A blank line (Lever) or a stub ("Category: … Terms: …" from the SimplifyJobs list) isn't a description.
@@ -79,6 +90,8 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     job.listing_flag = listing_flag(job.title, job.description) or ("blast" if job.listing_flag == "blast" else None)
     if job.it_role != "kept":  # a person marked it as IT ("This is an IT job"): never relabelled
         job.it_role = classify_job(job.title, job.description)
+        if job.it_role == "other" and _ai_rescued(session, job.title):  # the nightly AI review called this title IT
+            job.it_role = "edge"
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 
