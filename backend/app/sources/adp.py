@@ -22,6 +22,7 @@ ADP Recruiting Management) is a separate app and isn't covered.
 import asyncio
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import Set
 from urllib.parse import parse_qs, urlparse
@@ -47,9 +48,18 @@ log = logging.getLogger(__name__)
 # pauses all ADP requests PAUSE_AFTER_429 and makes the spacing SLOWER_FACTOR slower (up to MAX_SPACING); RELAX_AFTER
 # successes in a row bring it back down to FLOOR_SPACING; a fetch reads at most DETAILS_PER_FETCH descriptions (the
 # rest are saved without one, and enrichment fills them in later polls), and a refused description ends that fetch's.
+#
+# 500s in a burst are a refusal too (2026-12-13): from 2026-12-12 06:21 UTC about half of ~1,840 ADP boards failed each
+# slow pass with HTTP 500 (500-1,500 an hour), in bursts of ~370 in 3 minutes at the start of a pass, while single
+# requests to the same boards a minute later answered 200 on every list page and description. A 500 comes back at once,
+# so the pace never slowed and the pass raced through every due board. A lone 500 is still just a failed board (a
+# switched-off career center answers 500 for good), but BURST_500 of them within BURST_WINDOW seconds pause and slow
+# ADP like a 429. The floor went from 0.1 to 0.25 s, the pace the boards had when the 500s began.
 REQUEST_SPACING = 0.3
-FLOOR_SPACING = 0.1
+FLOOR_SPACING = 0.25
 PAUSE_AFTER_429 = 60.0
+BURST_500 = 3
+BURST_WINDOW = 60.0
 SLOWER_FACTOR = 1.5
 MAX_SPACING = 10.0
 RELAX_AFTER = 100
@@ -57,6 +67,30 @@ RELAX_FACTOR = 0.9
 DETAILS_PER_FETCH = 30
 _spacer = http_util.Spacer(REQUEST_SPACING)
 _pace = {"seconds": REQUEST_SPACING, "ok": 0}
+_recent_500: list[float] = []
+
+
+def _slow_down(why: str) -> None:
+    _pace["seconds"] = min(MAX_SPACING, max(REQUEST_SPACING, _pace["seconds"]) * SLOWER_FACTOR)
+    _pace["ok"] = 0
+    _spacer.seconds = _pace["seconds"]
+    _spacer.pause(PAUSE_AFTER_429)
+    log.warning("ADP %s: pausing %.0f s, spacing now %.2f s", why, PAUSE_AFTER_429, _pace["seconds"])
+
+
+def _refused(status: int) -> bool:
+    """True when this answer means ADP is refusing our pace (a 429, or a burst of 500s); slows and pauses ADP then."""
+    if status == 429:
+        _slow_down("429")
+        return True
+    if status == 500:
+        now = time.monotonic()
+        _recent_500[:] = [t for t in _recent_500 if now - t < BURST_WINDOW] + [now]
+        if len(_recent_500) >= BURST_500:
+            _recent_500.clear()
+            _slow_down(f"{BURST_500} HTTP 500s within {BURST_WINDOW:.0f} s")
+            return True
+    return False
 
 
 async def _get(client: httpx.AsyncClient, url: str, params: dict, headers: dict) -> httpx.Response:
@@ -64,12 +98,7 @@ async def _get(client: httpx.AsyncClient, url: str, params: dict, headers: dict)
     try:
         resp = await http_util.get(client, url, params=params, headers=headers, retry_statuses=(503,))
     except httpx.HTTPStatusError as e:
-        if e.response.status_code == 429:
-            _pace["seconds"] = min(MAX_SPACING, max(REQUEST_SPACING, _pace["seconds"]) * SLOWER_FACTOR)
-            _pace["ok"] = 0
-            _spacer.seconds = _pace["seconds"]
-            _spacer.pause(PAUSE_AFTER_429)
-            log.warning("ADP 429: pausing %.0f s, spacing now %.2f s", PAUSE_AFTER_429, _pace["seconds"])
+        e.refused = _refused(e.response.status_code)
         raise
     _pace["ok"] += 1
     if _pace["ok"] >= RELAX_AFTER and _pace["seconds"] > FLOOR_SPACING:
@@ -206,7 +235,7 @@ class ADPAdapter(Adapter):
                         resp = await _get(client, f"{API}/{item}", params, headers)
                         job.description = html_to_text(resp.json().get("requisitionDescription") or "")
                     except httpx.HTTPStatusError as e:
-                        if e.response.status_code == 429:
+                        if e.response.status_code in (429, 500):
                             budget["refused"] = True  # no more descriptions this fetch
                     except (httpx.HTTPError, ValueError):
                         pass  # listed without a description; enrichment retries later
