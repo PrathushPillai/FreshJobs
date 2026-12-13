@@ -72,3 +72,40 @@ def test_only_jazzhr_lists_gone_jobs():
     from app.sources import ADAPTERS
 
     assert [ats for ats, a in ADAPTERS.items() if a.lists_gone_jobs] == ["jazzhr"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_open_pages_whose_text_mentions_closing_stay_open():
+    """Phrases found in open postings by the 2026-12-13 audit: they closed ~1,300 open jobs in 6 days."""
+    from app.pipeline.liveness import check
+
+    ld = '<script type="application/ld+json">{"@type": "JobPosting", "title": "Data Analyst"}</script>'
+    pages = {
+        "https://a.applytojob.com/apply/1": ld + "<p>Review continues until the position is filled.</p>",
+        "https://a.applytojob.com/apply/2": "<p>Applicants will be notified that the position has been filled.</p>",
+        "https://a.applytojob.com/apply/3": "<h1>Nurse</h1><p>Don't see the job you are looking for?</p>",
+        "https://jobs.acme.com/us/en/job/4": ('<script>phApp.ddo = {"jobDetail": {"status": 200, "data": {"job": '
+                                             '{"title": "Engineer"}}}};</script><div>We\'re sorry, the job you are '
+                                             'trying to apply for has been filled</div>'),
+        "https://a.applytojob.com/apply/5": "<h1>Sorry</h1><p>This position has been filled.</p>",
+    }
+    for url, html in pages.items():
+        respx.get(url).mock(return_value=httpx.Response(200, text=html))
+    async with httpx.AsyncClient() as client:
+        got = {url[-1]: (await check(client, url))[0] for url in pages}
+    assert got == {"1": True, "2": True, "3": True, "4": True, "5": False}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_sweep_closes_only_pages_that_are_gone(session, now):
+    """A listing that keeps gone jobs never reopens a closed one, so the sweep must not act on a phrase."""
+    _, _, jobs = _jazz(session, now)
+    respx.get(jobs[0].url).mock(return_value=httpx.Response(200, text="<p>This position has been filled.</p>"))
+    respx.get(jobs[1].url).mock(return_value=httpx.Response(404))
+    for job in jobs[2:]:
+        respx.get(job.url).mock(return_value=httpx.Response(200, text="Apply"))
+    async with httpx.AsyncClient() as client:
+        counts = await sweep_source(session, client, "jazzhr", now, limit=10)
+    assert counts["closed"] == 1 and jobs[0].closed_at is None and jobs[1].closed_at is not None

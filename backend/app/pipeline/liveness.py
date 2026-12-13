@@ -33,9 +33,12 @@ _CLOSED = re.compile(
     r"(job|position|posting|vacancy|requisition|role|opening)\s+(has|have)\s+(been\s+)?(expired|closed|filled|removed)|"
     r"(this|the) (job|position|posting|opportunity|role) (is|has been) (closed|filled|no longer)|"
     r"job (posting )?(was )?not found|position (is )?(now )?closed|applications (are|have) (now )?closed|"
-    r"job you('re| are) (looking for|trying to (view|find|apply))",
+    r"job you('re| are) trying to (view|find|apply)",
     re.I,
 )
+# Words just before a match that make it part of an open posting's own text: "review continues until the position
+# is filled", "applicants will be notified that the position has been filled" (JazzHR descriptions, 2026-12-13).
+_OPEN_CONTEXT = re.compile(r"(until|once|when|that|after|if|before|unless)\s+$", re.I)
 _LOCALE = re.compile(r"^[a-z]{2}-[A-Z]{2}$")
 _HIDDEN = re.compile(r"<(script|style|noscript|template)\b.*?</\1\s*>", re.I | re.S)
 _TAG = re.compile(r"<[^>]+>")
@@ -80,10 +83,34 @@ async def check(client: httpx.AsyncClient, url: str) -> tuple[bool | None, str]:
         return None, f"HTTP {r.status_code}"
     if "error=true" in str(r.url):
         return False, "apply page redirects to an error"
-    m = _CLOSED.search(visible_text(r.text[:600_000]))
-    if m:
-        return False, f'apply page says "{m.group(0)}"'
+    html = r.text[:600_000]
+    if _posting_data(html):
+        # The page still carries the posting as data (JSON-LD JobPosting, Phenom's jobDetail): open. Phrases are
+        # only a fallback: matched in descriptions, "job you are looking for" and "until the position is filled"
+        # closed ~1,300 open jobs in 6 days (JazzHR, Jibe, Phenom's static "job expired" block), 2026-12-13.
+        return True, "open"
+    text_ = visible_text(html)
+    for m in _CLOSED.finditer(text_):
+        if not _OPEN_CONTEXT.search(text_[max(0, m.start() - 12):m.start()]):
+            return False, f'apply page says "{m.group(0)}"'
     return True, "open"
+
+
+def _posting_data(html: str) -> bool:
+    from app.sources import phenom
+    from app.sources.http_util import json_ld_job
+
+    ld = json_ld_job(html)
+    if ld.get("title"):
+        return True
+    if "phApp.ddo" in html:
+        detail = phenom.ddo(html).get("jobDetail") or {}
+        return detail.get("status") == 200 and bool(((detail.get("data") or {}).get("job") or {}).get("title"))
+    return False
+
+
+# The only answers a sweep (and a source whose listing keeps gone jobs) acts on: the page itself is gone.
+GONE = ("apply page is gone", "taken down")
 
 
 def close(session: Session, job: Job, why: str, now: datetime) -> None:
@@ -213,9 +240,6 @@ async def sweep_source(session: Session, client: httpx.AsyncClient, ats: str, no
             taken = set(ids)
             ids += [i for i in _sweep_ids(session, company_id, 0, limit - len(ids)) if i not in taken]
             counts["wrapped"] = True
-        jobs = list(session.scalars(select(Job).where(Job.id.in_(ids)))) if ids else []
-        order = {i: n for n, i in enumerate(ids)}
-        jobs.sort(key=lambda j: order[j.id])
         sem = asyncio.Semaphore(SWEEP_CONCURRENCY)
         refused = asyncio.Event()
 
@@ -229,21 +253,28 @@ async def sweep_source(session: Session, client: httpx.AsyncClient, ats: str, no
                 return job, is_open, why
 
         last = after
-        for job, is_open, why in await asyncio.gather(*(one(j) for j in jobs)):
-            if why == "skipped" or why in _REFUSED:
-                counts["refused"] = True  # stop the cursor at the first job not read; the rest wait an hour
+        for k in range(0, len(ids), _CHUNK):  # read and save 500 at a time, so a stopped run keeps what it did
+            chunk = ids[k:k + _CHUNK]
+            rows = {j.id: j for j in session.scalars(select(Job).where(Job.id.in_(chunk)))}
+            jobs = [rows[i] for i in chunk if i in rows]
+            for job, is_open, why in await asyncio.gather(*(one(j) for j in jobs)):
+                if why == "skipped" or why in _REFUSED:
+                    counts["refused"] = True  # stop the cursor at the first job not read; the rest wait an hour
+                    break
+                counts["checked"] += 1
+                last = job.id
+                gone = is_open is False and why.startswith(GONE)  # a 404/410 only: never a phrase on the page
+                counts["closed" if gone else "unclear" if is_open is None else "open"] += 1
+                if dry_run:
+                    continue
+                job.checked_at = now
+                if gone:
+                    close(session, job, why, now)
+            if not dry_run:
+                session.merge(ProbeCache(company_key=key, probed_at=now, found=str(last)))
+                session.commit()
+            if counts.get("refused"):
                 break
-            counts["checked"] += 1
-            last = job.id
-            counts["closed" if is_open is False else "unclear" if is_open is None else "open"] += 1
-            if dry_run:
-                continue
-            job.checked_at = now
-            if is_open is False:
-                close(session, job, why, now)
-        if not dry_run:
-            session.merge(ProbeCache(company_key=key, probed_at=now, found=str(last)))
-            session.commit()
     return counts
 
 
