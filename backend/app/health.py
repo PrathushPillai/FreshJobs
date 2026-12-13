@@ -449,6 +449,7 @@ def check_feed_content(session) -> list[Check]:
                          {"source": first.company_id, "employer": top_name}))
 
     out.append(check_blasting(session, rows))
+    out.append(check_salaries(session, rows))
 
     # Boards still named after their slug that source_names hasn't asked for a real name yet ("Viatris" may be the
     # real name: once asked, a board counts as named either way).
@@ -493,6 +494,134 @@ def check_blasting(session, rows) -> Check:
                  f"({len(mine)} postings, e.g. {big.title!r} {len(big.job_ids)} times in {big.places} places; "
                  f"{big.reason})", {"employer": name, "company_key": key, "copies_in_feed": k,
                                      "postings": len(mine), "copies": sum(len(b.job_ids) for b in mine)})
+
+
+SALARY_MIN_WITH_PAY = 100  # jobs with pay text in the sample before the overall share means anything
+SALARY_BAD_SHARE = 0.05  # of the jobs with pay text, this share implausible warns
+SALARY_PLATFORM_MIN = 20  # a platform with this many jobs with pay text in the sample...
+SALARY_PLATFORM_BAD_SHARE = 0.5  # ...and this share of them implausible: that platform's text is read wrong
+
+
+def check_salaries(session, rows) -> Check:
+    """Salary sanity over the newest US jobs. Jobs carry no structured salary (no adapter saves one), so this reads
+    the pay written in their descriptions (pipeline/pay: "$120,000 - $150,000 per year", "$45/hr"), normalized to a
+    year, and counts what can't be right: low above high, an hourly figure the size of a salary or the reverse, a
+    year's pay under $10k or over $2M. Employers' own typos ("$141,000-$208,00") are a steady ~0.5%; a platform whose
+    pay is mostly implausible means its descriptions are converted wrong (numbers merged or cut when HTML is turned
+    into text), which garbles what people read."""
+    from app.pipeline.pay import pay_problem
+
+    ids = [r.id for r in rows]
+    ats = {r.id: r.ats for r in rows}
+    descriptions: dict[int, str] = {}
+    for i in range(0, len(ids), 500):  # by id, in batches: only the sample's own rows
+        batch = ids[i:i + 500]
+        marks = ",".join(f":i{k}" for k in range(len(batch)))
+        descriptions.update(session.execute(text(f"SELECT id, description FROM jobs WHERE id IN ({marks})"),
+                                            {f"i{k}": v for k, v in enumerate(batch)}).all())
+    with_pay: dict[str, int] = {}
+    bad: dict[str, list] = {}
+    for jid in ids:
+        found, problem = pay_problem(descriptions.get(jid))
+        if not found:
+            continue
+        with_pay[ats[jid]] = with_pay.get(ats[jid], 0) + 1
+        if problem:
+            bad.setdefault(ats[jid], []).append((jid, found[0].text.strip(), problem))
+    n_pay, n_bad = sum(with_pay.values()), sum(len(v) for v in bad.values())
+    examples = [e for v in bad.values() for e in v][:10]
+    platforms = sorted(((p, len(v), with_pay[p]) for p, v in bad.items()
+                        if with_pay[p] >= SALARY_PLATFORM_MIN and len(v) / with_pay[p] >= SALARY_PLATFORM_BAD_SHARE),
+                       key=lambda t: -t[1])
+    detail = (f"{n_pay} of the newest {len(rows)} US jobs state pay in the description (no structured salary is "
+              f"saved); {n_bad} of them implausible")
+    if examples:
+        detail += f", e.g. {examples[0][1]!r} ({examples[0][2]}, job {examples[0][0]})"
+    level = "ok"
+    if platforms:
+        level = "warn"
+        detail += "; mostly implausible on: " + ", ".join(f"{p} ({b} of {w})" for p, b, w in platforms)
+    elif n_pay >= SALARY_MIN_WITH_PAY and n_bad / n_pay > SALARY_BAD_SHARE:
+        level = "warn"
+        detail += f" ({n_bad / n_pay:.0%}; worst: " + ", ".join(
+            f"{p} {len(v)}" for p, v in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:3]) + ")"
+    return Check("salary sanity", level, detail, {"with_pay": n_pay, "implausible": n_bad, "examples": examples,
+                                                  "platforms": [list(p) for p in platforms]})
+
+
+DRIFT_RECENT_HOURS = 24  # new jobs found in this long...
+DRIFT_BASELINE_DAYS = 7  # ...against the same platform's new jobs in the days before
+DRIFT_SAMPLE = 6000  # at most this many jobs read per window (evenly spread over its ids)
+DRIFT_MIN_JOBS = 40  # a platform needs this many new jobs in both windows
+DRIFT_MIN_BASELINE = 0.6  # a field this platform usually fills on this share of its new jobs...
+DRIFT_DROP = 0.5  # ...now filled on under this fraction of that share: its adapter stopped reading it
+# What each derived field means for a job. A non-IT job's description is dropped on purpose once read
+# (poller.drop_description_if_not_it: described 1 -> NULL), so a job came with one unless described is 0.
+DRIFT_FIELDS = {"described": "a description", "place": "a parsed place", "posted": "the source's posting date",
+                "it_role": "an IT-role label"}
+
+
+def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str, int]]:
+    """Per platform: how many jobs, and how many of them have each of DRIFT_FIELDS, over open new jobs (not a board's first
+    scan) found between start and end. Ids come index-only from ix_jobs_by_found_v2; then at most DRIFT_SAMPLE rows,
+    evenly spread, are read by id in batches, and their places index-only from ix_job_locations_job_place."""
+    ids = [i for (i,) in session.execute(text(
+        "SELECT id FROM jobs INDEXED BY ix_jobs_by_found_v2 WHERE closed_at IS NULL AND is_repost = 0 "
+        "AND first_seen_at >= :a AND first_seen_at < :b"),
+        {"a": start.strftime("%Y-%m-%d %H:%M:%S"), "b": end.strftime("%Y-%m-%d %H:%M:%S")})]
+    if len(ids) > DRIFT_SAMPLE:
+        step = len(ids) / DRIFT_SAMPLE
+        ids = [ids[int(k * step)] for k in range(DRIFT_SAMPLE)]
+    out: dict[str, dict[str, list[int]]] = {}
+    for i in range(0, len(ids), 500):
+        batch = ids[i:i + 500]
+        marks = ",".join(f":i{k}" for k in range(len(batch)))
+        params = {f"i{k}": v for k, v in enumerate(batch)}
+        rows = session.execute(text(
+            "SELECT j.id, c.ats, j.described, j.posted_at, j.it_role, j.baseline FROM jobs j "
+            f"JOIN companies c ON c.id = j.company_id WHERE j.id IN ({marks})"), params).all()
+        placed = {i for (i,) in session.execute(text(
+            f"SELECT DISTINCT job_id FROM job_locations INDEXED BY ix_job_locations_job_place WHERE job_id IN ({marks})"),
+            params)}
+        for jid, ats, described, posted, role, baseline in rows:
+            if baseline:
+                continue
+            f = out.setdefault(ats, {k: 0 for k in ("jobs", *DRIFT_FIELDS)})
+            f["jobs"] += 1
+            f["described"] += described is None or bool(described)
+            f["place"] += jid in placed
+            f["posted"] += posted is not None
+            f["it_role"] += role is not None
+    return out
+
+
+def check_derived_drift(session, now: datetime) -> Check:
+    """Per-platform drift of derived fields: for each platform, the share of its new jobs in the last
+    DRIFT_RECENT_HOURS that have a description, a parsed place, the source's posting date and an IT-role label,
+    against its own share in the DRIFT_BASELINE_DAYS before. A sharp drop on one platform means its adapter quietly
+    stopped reading a field (the ATS changed its JSON): jobs still arrive, so the volume and failure checks stay
+    green, but they show with no text, no place or no date."""
+    recent = _drift_window(session, now - timedelta(hours=DRIFT_RECENT_HOURS), now)
+    start = now - timedelta(hours=DRIFT_RECENT_HOURS)
+    before = _drift_window(session, start - timedelta(days=DRIFT_BASELINE_DAYS), start)
+    drops, compared = [], 0
+    for ats, now_f in sorted(recent.items()):
+        was_f = before.get(ats)
+        if not was_f or now_f["jobs"] < DRIFT_MIN_JOBS or was_f["jobs"] < DRIFT_MIN_JOBS:
+            continue
+        compared += 1
+        of = now_f["jobs"]
+        for name in DRIFT_FIELDS:
+            share, usual = now_f[name] / of, was_f[name] / was_f["jobs"]
+            if usual >= DRIFT_MIN_BASELINE and share < usual * DRIFT_DROP:
+                drops.append({"platform": ats, "field": name, "now": round(share, 3), "usual": round(usual, 3),
+                              "jobs": of})
+    if drops:
+        return Check("derived fields", "warn", "new jobs suddenly missing a field: " + "; ".join(
+            f"{d['platform']} {DRIFT_FIELDS[d['field']]} on {d['now']:.0%} of {d['jobs']} (usually {d['usual']:.0%})"
+            for d in drops), {"drops": drops, "platforms": sorted({d["platform"] for d in drops})})
+    return Check("derived fields", "ok", f"{compared} platforms with enough new jobs fill description, place, posting "
+                 f"date and IT label as in the last {DRIFT_BASELINE_DAYS} days", {"compared": compared})
 
 
 def _multi_employer() -> set[str]:
@@ -566,6 +695,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks.append(check_volume(session, now))
             checks.append(check_email(session, now))
             checks += check_feed_content(session)
+            checks.append(check_derived_drift(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)
@@ -599,7 +729,8 @@ def _one_alert_per_incident(checks: list[Check]) -> list[Check]:
     for c in checks:
         if c.level != "warn":
             continue
-        if c.name == "platform freshness" and set(c.data.get("platforms", [])) <= failing:
+        # A platform refusing most requests also saves new jobs without details (Workday's 429s on detail pages).
+        if c.name in ("platform freshness", "derived fields") and set(c.data.get("platforms", [])) <= failing:
             c.level, c.detail = "ok", c.detail + " (part of the job platforms outage)"
         elif c.name.endswith(" polls") and c.name.split()[0] in lanes_hit and c.detail.endswith("(the lane can't keep up)"):
             c.level, c.detail = "ok", c.detail + " (part of the job platforms outage)"
