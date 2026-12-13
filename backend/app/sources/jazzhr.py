@@ -60,6 +60,7 @@ def _with_details(job: NormalizedJob, page: str) -> NormalizedJob:
 class JazzHRAdapter(Adapter):
     ats = "jazzhr"
     aggregator = True
+    lists_gone_jobs = True  # its sitemaps keep listing jobs whose page answers 410 Gone
     min_interval_minutes = 30
     lane = "bulk"  # its first save is ~110k jobs: kept away from the fast boards
 

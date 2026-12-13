@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import blasting, board_lists, icims_jibe, phenom_rollout, source_names, visa_reader
+    from app.pipeline import blasting, board_lists, icims_jibe, liveness, phenom_rollout, source_names, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
 
     out: dict = {}
@@ -29,6 +29,8 @@ def run() -> dict:
                     ("closed_from_disabled", lambda s: close_stale_of_disabled(s, datetime.now(timezone.utc))),
                     # jobs whose own apply-by date has passed, unless a working complete board still lists them
                     ("closed_past_deadline", lambda s: close_past_deadline(s, datetime.now(timezone.utc))),
+                    # JazzHR's sitemaps keep jobs whose page is gone: read 3,000 of its open jobs' pages an hour
+                    ("closed_gone_listed", lambda s: liveness.sweep_step(s)),
                     ("phenom_rollout", lambda s: phenom_rollout.step(s)),
                     ("radancy_rollout", lambda s: phenom_rollout.step(s, platform="radancy")),
                     ("icims_to_jibe", lambda s: icims_jibe.step(s)),

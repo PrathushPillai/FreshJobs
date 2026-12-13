@@ -423,6 +423,7 @@ def process_company(
     pending: deque[Job] = deque()  # new jobs whose ids haven't been moved into same_poll_ids yet
     deadlines: dict[datetime, list[int]] = {}  # apply-by date -> known jobs to give it (written with other changes)
     vouches = board_vouches(company.ats)
+    lists_gone = bool(getattr(ADAPTERS.get(company.ats), "lists_gone_jobs", False))
 
     for nj in fetched:
         if nj.external_id in seen_ids:
@@ -431,7 +432,7 @@ def process_company(
         row = existing.get(nj.external_id)
         valid_through = sane_deadline(nj.valid_through, now, nj.posted_at)
         if row is not None:
-            if (row.closed_at is not None and not vouches and deadline_passed(valid_through, now)):
+            if row.closed_at is not None and (lists_gone or (not vouches and deadline_passed(valid_through, now))):
                 continue  # closed, and still listed only by a source whose listing doesn't vouch for it
             # Only write when something changed. Rewriting last_seen_at on every job every poll rewrote
             # ~900k rows (with their descriptions) per pass and held the write lock for tens of seconds.

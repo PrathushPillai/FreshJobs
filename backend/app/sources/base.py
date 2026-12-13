@@ -41,6 +41,10 @@ class Adapter(ABC):
     # True for sources listing many employers' jobs (set company_name on every job). Their employers and
     # job links are used to find company boards we don't track yet.
     aggregator: bool = False
+    # True for a listing that keeps jobs whose page is gone (JazzHR's sitemaps: ~28% of listed jobs answered
+    # 410, 2026-12-13). Its listing is then no proof a job is open: a closed job it still lists isn't reopened,
+    # and liveness.sweep_step reads its open jobs' pages in rotation to close the gone ones.
+    lists_gone_jobs: bool = False
     # Minimum minutes between polls of one source (rate limits / provider etiquette). 0 = every poll.
     min_interval_minutes: int = 0
 
