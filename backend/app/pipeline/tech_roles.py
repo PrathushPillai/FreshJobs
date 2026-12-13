@@ -31,7 +31,16 @@ def _words(*patterns: str) -> re.Pattern:
 # before it.
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",  # "eDiscovery Litigation Technologist" is legal IT
                      r"information (?:systems? )?security", r"isso", r"issm", r"chief information security officer",
-                     r"ciso", r"informatic\w*")  # "Nurse Informaticist", "Clinical Informatics Specialist"
+                     r"ciso", r"informatic\w*",  # "Nurse Informaticist", "Clinical Informatics Specialist"
+                     # 2026-12-13, IT jobs an AI second opinion found labelled "other" (read by hand): "IT Security
+                     # Specialist" hit the security-guard rule; desk-side and server support; Amazon data-center ops.
+                     r"(?:it|cyber|cloud|application|network|sap|endpoint|data) security", r"deskside",
+                     r"desktop (?:technician|support|engineer)", r"pc (?:technician|support)", r"server support",
+                     r"infraops")
+
+# Could be IT, and a word in _NOT_TECH or _NON_IT_KIND would otherwise drop it: kept as "edge", checked right after.
+_EDGE_FIRST = _words(r"operations research", r"production support", r"hardware technician", r"lms administrator",
+                     r"configuration management", r"systems engineering")
 
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
@@ -88,7 +97,7 @@ _NOT_TECH = _words(
     r"(?:enterprise |strategic |senior |sr\.? )?account executive", r"(?:business|sales) development representative",
     r"customer success manager", r"hr manager", r"facebook administrator", r"fb page",
     r"nursing assistant", r"trailer tech", r"ranger", r"accountant", r"tax (?:manager|senior|associate|director)",
-    r"actuarial", r"valuations? analyst", r"inside sales", r"(?<!technical )(?<!it )account manager",
+    r"valuations? analyst", r"inside sales", r"(?<!technical )(?<!it )account manager",
     r"fire sprinkler", r"hotel maintenance", r"environmental scientist", r"revenue operations", r"sourcer",
     r"project manager\W+(?:water|wastewater|land development|construction|substation|transmission|furniture)",
     r"(?:field|land development|reconstruction|mitigation|on-site|onsite) project manager",
@@ -211,6 +220,8 @@ def classify(title: str) -> str:
         return "other"
     if _TECH_FIRST.search(t):
         return "tech"
+    if _EDGE_FIRST.search(t):
+        return "edge"
     if _NOT_TECH.search(t):
         return "other"
     if _MACHINING.search(t) and not _MACHINING_IT.search(t):

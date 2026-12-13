@@ -152,7 +152,7 @@ def test_ai_second_opinion_2026_12_13_non_it_titles():
 
 def test_ai_second_opinion_2026_12_13_more_non_it_titles():
     for t in ["Certified Nursing Assistant / Aide C.N.A.", "Senior Accountant", "Tax Manager - Technology Industry",
-              "Actuarial Analyst", "Valuations Analyst", "Inside Sales Representative", "Account Manager",
+              "Valuations Analyst", "Inside Sales Representative", "Account Manager",
               "Senior Substation Engineer 2 - Grid", "Lead Transmission Line Engineer 2 - Grid", "Roadway Engineer",
               "Project Manager - Water/Wastewater", "Field Project Manager", "Office Engineer", "Technical Sourcer",
               "Clinical Laboratory Scientist I - 3rd Shift", "Engineer (Hotel Maintenance)", "Fire Sprinkler Designer"]:
@@ -160,3 +160,16 @@ def test_ai_second_opinion_2026_12_13_more_non_it_titles():
     for t in ["Technical Account Manager", "Senior Software Engineer (Onsite)", "IT Technician", "Senior FPGA Engineer",
               "Data Center Technician Night Role"]:
         assert classify(t) != "other", t
+
+
+def test_ai_second_opinion_2026_12_13_hidden_it_titles():
+    """IT titles an AI second opinion found among jobs labelled "other" (read by hand)."""
+    for t in ["IT Security Specialist", "Deskside Support", "Dynamic Server Support", "PC Technician",
+              "Desktop Technician", "Engineering Operations Technician, ADC InfraOps DCEO",
+              "Contractor SAP Security Officer (CSSO)", "Data Security Analyst"]:
+        assert classify(t) == "tech", t
+    for t in ["Production Support", "Hardware Technician", "LMS Administrator", "Configuration Management Specialist",
+              "Operations Research Analyst", "Systems Engineering Intern", "Actuarial Analyst"]:
+        assert classify(t) == "edge", t
+    for t in ["Security Officer", "Security Officer Part Time Access Control"]:
+        assert classify(t) == "other", t
