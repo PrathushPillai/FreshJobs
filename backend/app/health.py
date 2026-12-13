@@ -567,7 +567,7 @@ def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str
     evenly spread, are read by id in batches, and their places index-only from ix_job_locations_job_place."""
     ids = [i for (i,) in session.execute(text(
         "SELECT id FROM jobs INDEXED BY ix_jobs_by_found_v2 WHERE closed_at IS NULL AND is_repost = 0 "
-        "AND first_seen_at >= :a AND first_seen_at < :b"),
+        "AND first_seen_at >= :a AND first_seen_at < :b AND it_role IS NOT 'other'"),  # it_role is in the index
         {"a": start.strftime("%Y-%m-%d %H:%M:%S"), "b": end.strftime("%Y-%m-%d %H:%M:%S")})]
     if len(ids) > DRIFT_SAMPLE:
         step = len(ids) / DRIFT_SAMPLE
