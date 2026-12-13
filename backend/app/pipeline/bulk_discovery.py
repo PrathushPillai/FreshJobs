@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import html
 import json
+import os
 import logging
 import re
 from urllib.parse import quote, urlparse
@@ -510,18 +511,32 @@ def _workday_url(slug: str) -> str:
     return f"{board_host(parts[0], parts[1])}/{parts[2]}" if len(parts) == 3 else ""
 
 
+CC_REQUEST_LIMIT = 300  # seconds for one index request, start to finish
+
+
 async def _cc_get(client: httpx.AsyncClient, url: str, tries: int = 4) -> httpx.Response | None:
     for attempt in range(tries):
         try:
-            r = await client.get(url, timeout=180)
+            # A whole-request limit too (2026-12-12): a read that trickled or a socket left dead by sleep kept one
+            # laptop run waiting on one page for 2 hours, and the boards found until then were lost.
+            r = await asyncio.wait_for(client.get(url, timeout=180), CC_REQUEST_LIMIT)
             if r.status_code == 200:
                 return r
             if r.status_code == 404:
                 return None
-        except httpx.HTTPError:
+        except (httpx.HTTPError, asyncio.TimeoutError):
             pass
         await asyncio.sleep(10 * (attempt + 1))
     return None
+
+
+def _save_boards(links: list[str], path: str) -> None:
+    from app.pipeline.harvest import board_candidates
+
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(board_candidates(links), f)
+    os.replace(tmp, path)
 
 
 async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: list[str] | None = None,
@@ -559,6 +574,8 @@ async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: li
             if it_only:
                 found.extend(u for _, u in links)
                 log.info("Common Crawl %s %s: %d links", index, pattern, len(links))
+                if save_to:  # kept as it goes, so a run that dies keeps what it read
+                    _save_boards(found, save_to)
             else:
                 total += _save(links, f"Common Crawl {index} {pattern}")
     if it_only:
@@ -568,8 +585,7 @@ async def from_commoncrawl(client: httpx.AsyncClient, indexes: int, patterns: li
         boards = board_candidates(found)
         log.info("Common Crawl: %d boards linked", len(boards))
         if save_to:
-            with open(save_to, "w", encoding="utf-8") as f:
-                json.dump(boards, f)
+            _save_boards(found, save_to)
             return len(boards)
         total = await board_lists.from_board_lists(client, candidates=boards, it_only=True, max_add=max_add,
                                                    dry_run=dry_run)
