@@ -40,6 +40,11 @@ _NOT_TECH = _words(
     r"agent|screener|professional|shift|manager|associate|specialist)", r"armed|unarmed", r"network marketing",
     r"(?:qa|quality) (?:inspector|technician|auditor|control)", r"cable (?:technician|installer)",
     r"loss prevention", r"medical (?:coder|coding)", r"technologist", r"med tech", r"radiology tech",
+    # 2026-12-13, from the overnight Common Crawl boards: hospital iCIMS portals counted as IT for "Physician Coder II",
+    # "Remote Hospital Inpatient Coder III", "Coder Audit/Educator (OBGYN/MFM)" (medical billing coders).
+    r"(?:inpatient|outpatient|physician|professional|profee|pro fee|risk adjustment|hcc|surgical|surgery|emergency|"
+    r"ed|facility|hospital|clinical|certified|hierarchical condition|e/m|radiology|oncology|obgyn) coder",
+    r"coder (?:audit\w*|educator|auditor|reviewer)",
     r"(?:product|event) demonstrat\w*", r"retail display installer",
     # 2026-12-12, from the nightly board-list check: "Manager at Bongo Java Coffee Shop", "Corporate Attorney - M&A, AI",
     # "Reporter, Cybersecurity", a "PHP/IOP" (partial hospitalisation) internship, "Sr. MCAT Curriculum Developer",

@@ -97,3 +97,15 @@ def test_care_and_trade_techs_are_not_it(title):
                                    "Tech Lead", "Data Center Tech"])
 def test_it_techs_are_still_kept(title):
     assert classify(title) != "other"
+
+
+@pytest.mark.parametrize("title", ["Physician Coder II", "Remote Hospital Inpatient Coder III - Ascension",
+                                   "Coder Audit/Educator (OBGYN/MFM)", "Outpatient Coder", "Risk Adjustment Coder",
+                                   "Certified Professional Coder"])
+def test_medical_billing_coders_are_not_it(title):
+    assert classify(title) == "other"
+
+
+@pytest.mark.parametrize("title", ["Python Coder", "Software Coder"])
+def test_software_coders_stay_it(title):
+    assert classify(title) == "tech"
