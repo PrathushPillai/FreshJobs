@@ -105,3 +105,17 @@ def test_pay_label_reads_like_the_feed():
     assert pay_label(45, 60, "hour") == "$45–$60 / hr"
     assert pay_label(32.5, None, "hour") == "$32.5 / hr"
     assert pay_label(None, None, None) is None
+
+
+def test_yearly_pay_is_only_for_plausible_us_dollar_salaries():
+    """2026-12-14, live: Highest pay was topped by INR/COP ranges, freelance $375/hr gigs and test postings."""
+    from app.pipeline.pay import per_year
+    assert per_year(150_000, 200_000, "year") == 200_000
+    assert per_year(40, 60, "hour") == 60 * 2080
+    assert per_year(8_000_000, 12_000_000, "year", "INR") is None  # another currency: shown, never compared
+    assert per_year(90_000, 120_000, "year", "EUR") is None
+    assert per_year(125, 375, "hour") is None  # a gig's hourly rate, not a salary
+    assert per_year(72_000, 100_000, "hour") is None  # a yearly figure filed as hourly
+    assert per_year(150_000, 1_111_111, "year") is None  # a test posting
+    assert per_year(100, 200, "year") is None
+    assert per_year(9_000, 12_000, "month") == 144_000

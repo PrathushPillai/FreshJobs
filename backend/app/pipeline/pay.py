@@ -119,11 +119,24 @@ def pay_ranges(text: str | None) -> list[Pay]:
     return out
 
 
-def per_year(pay_min: float | None, pay_max: float | None, period: str | None) -> float | None:
-    """The top of a stated pay range, a year: what the feed's minimum-pay filter compares ("pays up to $X")."""
-    if pay_min is None:
+HOURLY_ANNUALIZE_MAX = 150  # an hourly top above this is a contract or gig rate, not a salary: not annualized
+SORT_YEAR_MAX = 1_000_000  # a yearly top above this is a test posting or a misread unit (2026-12-14, live)
+
+
+def per_year(pay_min: float | None, pay_max: float | None, period: str | None,
+             currency: str | None = "USD") -> float | None:
+    """The top of a stated pay range, a year: what the feed's minimum-pay filter and Highest-pay sort compare.
+
+    None (so the job is left out of both, its pay still shown) for pay in another currency (INR, COP and EUR
+    ranges topped the sort), an hourly rate over HOURLY_ANNUALIZE_MAX (freelance "AI Trainer" gigs at $375/hr,
+    8-20 hours a week, read as $780K a year), or a year outside ANNUAL_MIN..SORT_YEAR_MAX (Reteam's test jobs)."""
+    if pay_min is None or (currency or "USD").upper() != "USD":
         return None
-    return round((pay_max or pay_min) * PER_YEAR.get(period or "year", 1), 2)
+    top = pay_max or pay_min
+    if period == "hour" and top > HOURLY_ANNUALIZE_MAX:
+        return None
+    year = round(top * PER_YEAR.get(period or "year", 1), 2)
+    return year if ANNUAL_MIN <= year <= SORT_YEAR_MAX else None
 
 
 def pay_label(pay_min: float | None, pay_max: float | None, period: str | None) -> str | None:

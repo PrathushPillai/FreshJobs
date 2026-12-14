@@ -1034,6 +1034,12 @@ def list_jobs(
         "match": (JobMatch.score.desc().nulls_last(), Job.listed_at.desc(), Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
+    def by_id(stmt, from_matches: bool):
+        """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
+        (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
+        rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan."""
+        return indexed_by(stmt, "ix_jobs_id_feed") if from_matches and sort in ("newest", "posted", "sponsor") else stmt
+
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping
         # after a page. Sorting every matching job by a joined score took 12 s for "For you". Jobs not scored
@@ -1052,27 +1058,31 @@ def list_jobs(
         page_ids = repeats_page(session, [build(False, repeats_part=p).with_only_columns(Job.id) for p in ("normal", "chosen")],
                                 order, sort, limit, offset)
     elif not tiers:
-        page_ids = list(session.scalars(ids.order_by(*order).limit(limit).offset(offset)))
+        page_ids = list(session.scalars(by_id(ids, fts_first).order_by(*order).limit(limit).offset(offset)))
     else:
         # Ranked search: exact phrase, then every word, then related roles, each in the chosen sort. Ranking
         # every match before taking a page sorted tens of thousands of rows ("software engineer" 7-14 s), so
         # the page is filled tier by tier instead, each tier walking the sort index and stopping when full.
         page_ids, to_skip, wanted = [], offset, limit
         for i, tier in enumerate(tiers):
-            tier_ids = ids.where(tier)
+            tier_ids, from_matches = ids.where(tier), fts_first
             if tier_matches and not fts_first and tier_matches[i]:
                 few = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m LIMIT :cap)"),
                                      {"m": tier_matches[i], "cap": FTS_FIRST_MAX + 1}) <= FTS_FIRST_MAX
                 if few:  # start this tier from its own matches, like a narrow search
                     # Without the whole search's (broad) match set, so SQLite starts from this tier's few.
                     tier_ids = with_match(build(True, with_search=False).with_only_columns(Job.id)).where(tier)
+                    from_matches = True
             if to_skip:
                 counted = indexed_by(tier_ids, "ix_jobs_id_feed") if tier_matches else tier_ids
                 in_tier = session.scalar(select(func.count()).select_from(counted.limit(to_skip).subquery()))
                 if in_tier < to_skip:
                     to_skip -= in_tier
                     continue
-            got = list(session.scalars(tier_ids.order_by(*order).limit(wanted).offset(to_skip)))
+            # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
+            # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
+            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities))
+                                       .order_by(*order).limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)
             to_skip = 0
@@ -1198,7 +1208,7 @@ def _save_description(job_id: int, text: str, pay: dict | None = None) -> dict:
         if pay and pay.get("pay_min") is not None and job.pay_source != "ats":
             job.pay_min, job.pay_max = pay["pay_min"], pay.get("pay_max")
             job.pay_period, job.pay_currency, job.pay_source = pay.get("pay_period"), pay.get("pay_currency"), "ats"
-            job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period)
+            job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period, job.pay_currency)
         if len(text.strip()) > len((job.description or "").strip()):
             job.description = text
             with session.no_autoflush:

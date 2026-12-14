@@ -63,7 +63,8 @@ async def from_api(ats: str, dry_run: bool) -> None:
                 pay = read(j)
                 if pay.get("pay_min") is not None:
                     rows.append({**pay, "cid": cid, "ext": str(j["id"]),
-                                 "py": per_year(pay["pay_min"], pay.get("pay_max"), pay.get("pay_period"))})
+                                 "py": per_year(pay["pay_min"], pay.get("pay_max"), pay.get("pay_period"),
+                                                 pay.get("pay_currency"))})
             if rows and not dry_run:
                 with SessionLocal() as s:
                     _write(s, "update jobs set pay_min = :pay_min, pay_max = :pay_max, pay_period = :pay_period,"

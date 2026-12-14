@@ -116,7 +116,7 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
         if found := stated_pay(job.description):
             job.pay_min, job.pay_max, job.pay_period = found
             job.pay_currency, job.pay_source = "USD", "text"
-    job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period)
+    job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period, job.pay_currency)
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 
 

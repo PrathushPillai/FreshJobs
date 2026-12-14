@@ -202,3 +202,12 @@ def test_feed_audit_2026_12_14():
     assert "web" in description_signals("Build UIs in React and TypeScript")
     for t in ["Security Training and Support Supervisor AI Company", "AI Creative Strategist, Paid Social"]:
         assert classify(t) == "other", t
+
+
+def test_ai_trainer_gigs_are_not_it_unless_the_work_is_code():
+    from app.pipeline.tech_roles import classify
+    assert classify("Notary / Candidate Notary - AI Trainer - Freelance - 8-20 hrs/week - Remote") == "other"
+    assert classify("Surgeon - AI Trainer") == "other"
+    assert classify("AI Tutor - Chemistry") == "other"
+    assert classify("Python Developer - AI Trainer") == "tech"
+    assert classify("AI Engineer") == "tech"

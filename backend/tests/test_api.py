@@ -766,3 +766,6 @@ def test_search_count_reads_the_id_index_not_job_rows(client, session):
     assert counts and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in counts)
     plan = " ".join(row[-1] for row in session.execute(sql_text("EXPLAIN QUERY PLAN " + counts[0].replace("?", "NULL"))))
     assert "ix_jobs_id_feed" in plan
+    # The page itself, started from the (few) matches, reads its sort column from the same index.
+    pages = [st for st in sent if "jobs_fts" in st and "ORDER BY" in st and "count_1" not in st]
+    assert pages and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in pages)

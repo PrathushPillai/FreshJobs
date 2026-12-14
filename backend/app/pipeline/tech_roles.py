@@ -94,6 +94,11 @@ _NOT_TECH = _words(
     r"medical records? coder", r"chemist", r"mechanical engineering (?:manager|director|lead|supervisor)",
     r"barista", r"retail sales", r"sales ambassador", r"data input", r"medical laboratory scientist",
     r"registered nurse", r"paid ai training", r"ai (?:writing|training) specialist",
+    # 2026-12-14: freelance gigs training AI models on a profession ("Notary - AI Trainer - Freelance", "Surgeon -
+    # AI Trainer"), 10x Team's postings topped the Highest-pay sort. Coding ones ("Python Developer - AI Trainer")
+    # stay: the work is code.
+    r"^(?!.*(?:python|java|software|develop|cod(?:er|ing)|programm|engineer|data scien|sql|full[ -]?stack))"
+    r".*ai (?:model )?(?:trainer|tutor)",
     r"(?:vascular|logistics|warehouse|distribution|packaging|process|quality|mic|production|assembly|"
     r"manufacturing|molding|moulding)[ -]techs?",
     # 2026-12-13, an AI second opinion (Groq gpt-oss-20b) over the most common titles labelled IT, read by hand:
