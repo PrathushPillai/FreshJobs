@@ -106,3 +106,45 @@ def test_only_at_night_and_health_reports_it(session):
     copy_boards.step(session, now=NIGHT)
     assert health.check_copy_board_step(session, NIGHT + timedelta(hours=1)).level == "ok"
     assert health.check_copy_board_step(session, NIGHT + timedelta(hours=60)).level == "warn"
+
+
+# --- new boards reviewed after their first scan (pipeline/board_review) ---
+
+from app.pipeline import board_review  # noqa: E402
+
+
+def test_board_review_rules():
+    v = board_review.verdict
+    assert v([]) is None
+    assert v([(True, "tech", True, 3), (True, "other", True, 40)]) is None
+    assert v([(True, "edge", True, 3), (True, "other", True, 40)]) == "no US IT job"
+    assert v([(False, "tech", True, 30)]) == "no US IT job"  # IT jobs, all abroad
+    assert v([(False, "tech", False, 30)]) is None  # no place stated (Taleo, Avature): not known to be abroad
+    assert v([(True, "tech", True, 19), (True, "other", True, 1965)]) is None  # FedEx: few, but real IT jobs
+    assert v([(True, "kept", True, 1), (True, "other", True, 9)]) is None  # a person said it's IT
+
+
+def test_new_boards_are_reviewed_once_after_their_first_scan(session):
+    old = _board(session, "old|wd1|x", "Old Co")
+    session.commit()
+    assert board_review.step(session, now=NIGHT) == {"switched_off": [], "kept": 0}  # sets the watermark
+    good = _board(session, "good|wd1|x", "Good Co")
+    bad = _board(session, "bad|wd1|x", "Fruit Co")
+    fresh = _board(session, "fresh|wd1|x", "Not Scanned Yet")
+    for c in (good, bad):
+        c.poll_count = 1
+    old.poll_count = 1
+    _jobs(session, good, ["G1"])[0].it_role = "tech"
+    for j in _jobs(session, bad, ["B1", "B2"]):
+        j.it_role = "other"
+    _jobs(session, old, ["O1"])[0].it_role = "other"
+    session.commit()
+    out = board_review.step(session, now=NIGHT)
+    assert out["switched_off"] == [(bad.id, "Fruit Co", "no US IT job")] and out["kept"] == 1
+    session.expire_all()
+    assert not session.get(Company, bad.id).enabled
+    assert session.get(Company, good.id).enabled and session.get(Company, old.id).enabled
+    assert session.get(Company, fresh.id).enabled
+    assert all(j.closed_at for j in session.query(Job).filter(Job.company_id == bad.id))
+    assert board_review.step(session, now=NIGHT) == {"switched_off": [], "kept": 0}  # each board once
+    assert health.check_board_review(session, NIGHT).level == "ok"

@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, blasting, board_lists, copy_boards, icims_jibe, liveness, phenom_rollout, source_names, visa_reader
+    from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, icims_jibe, liveness, phenom_rollout, source_names, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
 
     out: dict = {}
@@ -43,7 +43,9 @@ def run() -> dict:
                     # once a night: the AI's second opinion on new titles the rules hid (only ever keeps jobs)
                     ("ai_titles", lambda s: ai_titles.step(s)),
                     # once a night: one board tracked twice (same platform and host, same jobs): the copy goes off
-                    ("copy_boards", lambda s: copy_boards.step(s))):
+                    ("copy_boards", lambda s: copy_boards.step(s)),
+                    # every hour: new boards that finished their first scan, checked once by rule (board_review)
+                    ("board_review", lambda s: board_review.step(s))):
         try:
             with SessionLocal() as session:
                 out[key] = fn(session)

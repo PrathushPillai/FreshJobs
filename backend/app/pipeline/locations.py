@@ -221,6 +221,22 @@ def _washington_is_the_state(part: str, tokens: list[str]) -> bool:
                and not any(ch.isdigit() for ch in raw) for t, raw in zip(lows[1:], tokens[1:]))
 
 
+_ZIP_TAIL = re.compile(r"\s+\d{5}(?:-\d{4})?$")
+
+
+def _state_follows(tokens: list[str], country: str) -> bool:
+    """A country's name first and a US state right after it is a US town: "Mexico, MO", "Poland, OH", "Jamaica, NY",
+    "Peru, Indiana 46970". Rule, not a list (2026-12-14, the user: "teach the data to behave"): adding "jamaica" to
+    COUNTRIES had sent Jamaica, Queens abroad, and Mexico, Poland, Denmark, China, Chile, Peru, Brazil and Canada
+    towns all read as countries. Not when the code is that country's own ("Canada, CA", "India, IN")."""
+    if len(tokens) < 2 or country == "United States":  # "United States, Washington, Redmond"
+        return False
+    nxt = _ZIP_TAIL.sub("", tokens[1]).strip()
+    if len(nxt) == 2 and nxt.isupper() and nxt in US_STATES:
+        return not (nxt in FOREIGN_CITIES and FOREIGN_CITIES[nxt][0] == country)
+    return nxt.lower() in STATE_NAME_TO_CODE
+
+
 def _parse_part(part: str) -> list[Place]:
     if (m := _STORE_FORM.match(part.strip())) and m.group(1) in US_STATES:
         return [Place(_canonical_city(m.group(2)), m.group(1), "United States")]
@@ -240,7 +256,8 @@ def _parse_part(part: str) -> list[Place]:
     leftovers = []
     for i, raw in enumerate(tokens):
         low = raw.lower()
-        if low in COUNTRIES and not (low == "us" and raw != raw.upper()):
+        if low in COUNTRIES and not (low == "us" and raw != raw.upper()) and not (
+                i == 0 and _state_follows(tokens, COUNTRIES[low])):
             country = COUNTRIES[low]
         elif len(raw) == 2 and i > 0 and country is None and (
                 foreign := next((f for t in tokens[:i] if (f := foreign_country(t, raw))), None)):

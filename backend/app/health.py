@@ -559,6 +559,18 @@ def check_copy_board_step(session, now: datetime) -> Check:
                  {"hours": round(hours, 1)})
 
 
+def check_board_review(session, now: datetime) -> Check:
+    """New boards checked by rule after their first scan (pipeline/board_review): what it last switched off."""
+    from app.models import ProbeCache
+    from app.pipeline.board_review import LAST
+
+    row = session.get(ProbeCache, LAST)
+    if row is None:
+        return Check("new-board review", "skip", "no new board reviewed yet")
+    hours = (now - row.probed_at).total_seconds() / 3600
+    return Check("new-board review", "ok", f"{hours:.0f} h ago: {row.found or ''}", {"hours": round(hours, 1)})
+
+
 def check_blasting(session, rows) -> Check:
     """Location blasting among the newest US jobs: one employer's posting copied word for word across many places
     (pipeline/blasting, by description hash; the flooding check above goes by titles and share). AO Garcia Agency
@@ -796,6 +808,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks.append(check_derived_drift(session, now))
             checks.append(check_reopens(session, now))
             checks.append(check_copy_board_step(session, now))
+            checks.append(check_board_review(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)

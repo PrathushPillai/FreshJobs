@@ -5,6 +5,8 @@ and "Bolivia, NC" out of the US feed. This reads open non-US jobs whose location
 the current rules call US get us_eligible back and their places re-parsed.
 
 PYTHONPATH=. .venv/bin/python scripts/restore_us_places.py --words jamaica,bolivia [--dry-run]
+PYTHONPATH=. .venv/bin/python scripts/restore_us_places.py --country-first [--dry-run]   # after the
+    town-before-state rule (locations._state_follows): "Mexico, MO", "Poland, OH", "Peru, Indiana 46970"
 """
 
 import argparse
@@ -16,12 +18,14 @@ from sqlalchemy.exc import OperationalError
 from app.db import SessionLocal
 from app.models import Job, JobLocation
 from app.pipeline.filters import is_us_location
-from app.pipeline.locations import parse_locations
+from app.pipeline.locations import COUNTRIES, parse_locations
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--words", required=True)
+    ap.add_argument("--words", default="", help="comma-separated words the location must contain")
+    ap.add_argument("--country-first", action="store_true",
+                    help="locations whose first part is a country's name ('Mexico, MO', 'Poland, OH')")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     words = [w.strip().lower() for w in args.words.split(",") if w.strip()]
@@ -35,7 +39,9 @@ def main() -> None:
                 "AND us_eligible = 0"), {"lo": lo, "hi": lo + 50_000}).all()
         for jid, location, remote in rows:
             low = (location or "").lower()
-            if any(w in low for w in words) and is_us_location(location or "", bool(remote)):
+            first = low.split(",")[0].strip()
+            hit = any(w in low for w in words) or (args.country_first and first in COUNTRIES and "," in low)
+            if hit and is_us_location(location or "", bool(remote)):
                 back.append(jid)
                 print("  back in the US:", location, flush=True)
     if args.dry_run:

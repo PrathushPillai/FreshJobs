@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.pipeline.locations import parse_locations
+from app.pipeline.locations import Place, parse_locations
 
 
 @pytest.mark.parametrize("text, place, us", [
@@ -238,5 +238,11 @@ def test_english_counties_are_abroad():
 def test_us_towns_named_like_countries_stay_us():
     from app.pipeline.filters import is_us_location
 
-    for place in ("Jamaica, NY", "Jamaica, New York, United States", "Bolivia, NC", "Lebanon, PA", "Georgia"):
+    for place in ("Jamaica, NY", "Jamaica, New York, United States", "Bolivia, NC", "Lebanon, PA", "Georgia",
+                  "Mexico, MO", "Poland, OH", "Denmark, WI", "China, TX", "Norway, ME", "Peru, IL", "Canada, KY",
+                  "Chile, NY", "Brazil, IN", "Mexico, New York", "Peru, Indiana 46970", "Poland, Ohio, United States"):
         assert is_us_location(place, False), place
+    assert parse_locations("Mexico, MO") == [Place("Mexico", "MO", "United States")]
+    # the country's own code, or a city in that country, is still abroad
+    for place in ("Canada, CA", "India, IN", "Germany, DE", "Mexico City, Mexico", "Toronto, Canada", "Mexico"):
+        assert not is_us_location(place, False), place
