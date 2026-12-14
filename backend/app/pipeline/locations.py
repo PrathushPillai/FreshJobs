@@ -36,10 +36,11 @@ COUNTRIES = {
     "japan": "Japan", "south korea": "South Korea", "korea": "South Korea", "australia": "Australia",
     "new zealand": "New Zealand",
     # 2026-12-14: country-first lists of boards abroad ("Mauritius, Phoenix" was Arizona). Names that are also common
-    # US towns (Lebanon, Jordan, Malta, Georgia, Cuba) are left out.
+    # US towns (Lebanon, Jordan, Malta, Georgia, Cuba; Jamaica in Queens, NY and Bolivia, NC, which a re-check of
+    # saved jobs moved abroad the same night) are left out.
     "mauritius": "Mauritius", "dominican republic": "Dominican Republic", "guatemala": "Guatemala",
     "el salvador": "El Salvador", "honduras": "Honduras", "nicaragua": "Nicaragua", "ecuador": "Ecuador",
-    "bolivia": "Bolivia", "paraguay": "Paraguay", "venezuela": "Venezuela", "jamaica": "Jamaica",
+    "paraguay": "Paraguay", "venezuela": "Venezuela",
     "trinidad and tobago": "Trinidad and Tobago", "slovakia": "Slovakia", "slovenia": "Slovenia",
     "bosnia and herzegovina": "Bosnia and Herzegovina", "north macedonia": "North Macedonia", "albania": "Albania",
     "armenia": "Armenia", "azerbaijan": "Azerbaijan", "kazakhstan": "Kazakhstan", "uzbekistan": "Uzbekistan",

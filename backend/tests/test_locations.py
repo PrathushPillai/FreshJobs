@@ -233,3 +233,10 @@ def test_english_counties_are_abroad():
     assert not is_us_location("Leeds, West Yorkshire", False)
     assert is_us_location("Cambridge, Cambridgeshire | Boston, MA", False)
     assert is_us_location("Concord, New Hampshire", False)
+
+
+def test_us_towns_named_like_countries_stay_us():
+    from app.pipeline.filters import is_us_location
+
+    for place in ("Jamaica, NY", "Jamaica, New York, United States", "Bolivia, NC", "Lebanon, PA", "Georgia"):
+        assert is_us_location(place, False), place
