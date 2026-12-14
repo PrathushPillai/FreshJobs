@@ -375,7 +375,7 @@ def _feed_sample(session) -> list:
     """The newest jobs the US feed shows, as people see them."""
     return session.execute(text(
         "SELECT j.id, j.title, j.url, j.location, j.remote, j.company_key, j.company_name, j.company_id, "
-        "c.name, c.slug, c.ats, j.baseline FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
+        "c.name, c.slug, c.ats, j.baseline, j.listing_flag FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
         "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.us_eligible = 1 AND j.it_role IS NOT 'other' "
         "ORDER BY j.first_seen_at DESC LIMIT :n"), {"n": FEED_SAMPLE}).all()
 
@@ -608,9 +608,14 @@ def check_blasting(session, rows) -> Check:
     keys = sorted(k for k, c in titles.items() if max(c.values()) >= BLAST_SAMPLE_COPIES)
     blasts = blasting.find_blasts(session, keys) if keys else []
     copies = {j: b for b in blasts for j in b.job_ids}
-    in_feed = Counter(r.company_key for r in rows if r.id in copies)
+    # Copies already flagged "blast" carry the amber "Same ad in many cities" badge and More can hide them: the
+    # rule did its job, so they don't warn every 12 hours (Geeks On Site, 2026-12-14). Only unflagged copies do.
+    badged = Counter(r.company_key for r in rows if r.id in copies and r.listing_flag == "blast")
+    in_feed = Counter(r.company_key for r in rows if r.id in copies and r.listing_flag != "blast")
     if not in_feed:
-        return Check("location blasting", "ok", f"no employer lists one posting in many places among the newest {n} jobs")
+        note = (f"; {sum(badged.values())} badged copies of {len(badged)} employer(s) (\"Same ad in many cities\")"
+                if badged else "")
+        return Check("location blasting", "ok", f"no employer lists one posting in many places among the newest {n} jobs{note}")
     key, k = in_feed.most_common(1)[0]
     mine = [b for b in blasts if b.company_key == key]
     big = max(mine, key=lambda b: len(b.job_ids))

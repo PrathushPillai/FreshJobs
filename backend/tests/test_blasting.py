@@ -217,6 +217,17 @@ def test_health_warns_when_an_employer_blasts_among_the_newest_jobs(session):
         in check.detail and check.data["copies"] == 25
 
 
+def test_health_is_ok_once_the_copies_carry_the_badge(session):
+    # The upkeep flagged them "blast" (amber badge, More can hide them): no warning every 12 hours.
+    from sqlalchemy import update
+
+    _feed(session)
+    session.execute(update(Job).where(Job.title == "Java Developer").values(listing_flag="blast"))
+    session.commit()
+    check = next(c for c in health.check_feed_content(session) if c.name == "location blasting")
+    assert check.level == "ok" and "25 badged copies of 1 employer" in check.detail
+
+
 def test_health_is_ok_with_a_few_copies(session):
     check = _feed(session, copies=12)
     assert check.level == "ok" and "12 of the newest 212" in check.detail

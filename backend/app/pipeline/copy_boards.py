@@ -42,6 +42,13 @@ REPORT_SHARE = 0.5
 MAX_PER_NIGHT = 20
 RECLOSE_HOURS = 30
 SKIP_ATS = {"icims"}
+# Platforms whose job ids are unique across the whole platform (numbers or uuids one backend hands out): two boards
+# listing the same ids list the same postings, whatever their names. Certus' Recruitee board and its old address
+# "americansafetycouncil" (a redirect) listed the same 7 jobs, too few for MIN_SHARED and named unlike each other
+# (2026-12-14, found by the health check). Their boards are compared all together, and an identical job list of
+# MIN_SHARED_GLOBAL+ jobs is a copy without the name check.
+GLOBAL_ID_ATS = {"greenhouse", "lever", "ashby", "recruitee", "smartrecruiters", "rippling", "workable"}
+MIN_SHARED_GLOBAL = 3
 STATUS = "switched off: a copy (the same board is tracked as board {keep})"
 DETAIL = "a copy: the same board is tracked as {name}"
 LAST = "copyboards:last"
@@ -74,7 +81,8 @@ def find_pairs(session: Session) -> list[dict]:
     for c in session.execute(select(Company.id, Company.ats, Company.slug, Company.name, Company.fail_streak)
                              .where(Company.enabled.is_(True))):
         if c.ats in ok_ats:
-            groups[(c.ats, "*" if c.ats in SKIP_ATS else host_of(c.ats, c.slug))].append(c.id)
+            whole = c.ats in SKIP_ATS or c.ats in GLOBAL_ID_ATS
+            groups[(c.ats, "*" if whole else host_of(c.ats, c.slug))].append(c.id)
             boards[c.id] = c
     pairs: list[dict] = []
     for (ats, _host), ids in groups.items():
@@ -100,15 +108,16 @@ def find_pairs(session: Session) -> list[dict]:
                     for b in who[i + 1:]:
                         shared_by[(min(a, b), max(a, b))] += 1
         for (a, b), shared in shared_by.items():
-            if shared < MIN_SHARED:
-                continue
             na, nb = len(keys[a]), len(keys[b])
+            identical = ats in GLOBAL_ID_ATS and keys[a] == keys[b]
+            if shared < MIN_SHARED and not (identical and shared >= MIN_SHARED_GLOBAL):
+                continue
             # the copy: the board with fewer open jobs (all of them on the other), on a tie the newer one
             copy = (a if na < nb else b) if na != nb else max(a, b)
             keep = b if copy == a else a
             pairs.append({"copy": copy, "keep": keep, "shared": shared, "share": round(shared / min(na, nb), 3),
                           "ats": ats, "copy_name": boards[copy].name, "keep_name": boards[keep].name,
-                          "keep_failing": bool(boards[keep].fail_streak)})
+                          "keep_failing": bool(boards[keep].fail_streak), "identical": identical})
     pairs.sort(key=lambda p: (-p["share"], -p["shared"]))
     return pairs
 
@@ -311,7 +320,7 @@ def step(session: Session, now: datetime | None = None, dry_run: bool = False, f
         if p["copy"] in gone or p["keep"] in gone:
             continue
         if (p["share"] >= AUTO_SHARE and not p["keep_failing"] and len(off) < MAX_PER_NIGHT
-                and names_agree(p["copy_name"], p["keep_name"])):
+                and (names_agree(p["copy_name"], p["keep_name"]) or p.get("identical"))):
             gone.add(p["copy"])
             off.append(p)
             if not dry_run:

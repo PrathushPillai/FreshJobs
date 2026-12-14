@@ -210,3 +210,25 @@ def test_cross_platform_names_agree_on_a_distinctive_word_only():
     assert agree("Arcadis", "Arcadis U.S., Inc.") and agree("RAYA", "Raya App, Inc.")
     assert not agree("Alexion Pharmaceuticals, Inc.", "AstraZeneca Pharmaceuticals LP")
     assert not agree("Luna Physical Therapy", "ATI Physical Therapy")
+
+
+def test_a_small_board_under_another_name_listing_the_same_global_ids_is_a_copy(session):
+    # Certus' Recruitee board and its old address "americansafetycouncil" (a redirect): the same 7 offers.
+    keep = _board(session, "certus", "Certus", ats="recruitee")
+    copy = _board(session, "americansafetycouncil", "Americansafetycouncil", ats="recruitee")
+    partial = _board(session, "otherco", "Other Co", ats="recruitee")
+    _jobs(session, keep, [f"9{i}" for i in range(7)])
+    _jobs(session, copy, [f"9{i}" for i in range(7)])
+    _jobs(session, partial, ["90", "91", "92", "x1", "x2"])  # some shared ids, not the same list: never switched off
+    session.commit()
+    result = copy_boards.step(session, NIGHT)
+    assert session.get(Company, copy.id).enabled is False and session.get(Company, keep.id).enabled
+    assert session.get(Company, partial.id).enabled
+    # Workday ids are per tenant: the same ids on two tenants are two employers' postings.
+    a = _board(session, "acme|wd5|External", "Acme")
+    b = _board(session, "zeta|wd1|Careers", "Zeta")
+    _jobs(session, a, [f"R{i}" for i in range(12)])
+    _jobs(session, b, [f"R{i}" for i in range(12)])
+    session.commit()
+    assert not [p for p in copy_boards.find_pairs(session) if {p["copy"], p["keep"]} == {a.id, b.id}]
+    assert result
