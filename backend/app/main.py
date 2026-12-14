@@ -85,7 +85,7 @@ def _after_poll(lane: str, summary: dict) -> None:
         # Cached result pages would miss this poll's jobs. Only the fast lane's: pages live JOBS_CACHE_SECONDS (60)
         # anyway, and with five lanes finishing every few minutes the cache rarely lived a minute (2026-12-13).
         _jobs_cache.clear()
-        _place_counts(force=True)  # location picker counts include this poll's jobs
+        _refresh_place_counts_if_old()  # location picker counts catch up with new jobs, at most every 20 minutes
         threading.Thread(target=_warm_suggestions, daemon=True).start()
 
 
@@ -117,7 +117,7 @@ def run_poll(lane: str) -> dict:
         _checkpoint()
         _jobs_cache.clear()  # cached result pages would miss this poll's jobs
         if lane == "fast":
-            _place_counts(force=True)  # location picker counts include this poll's jobs
+            _refresh_place_counts_if_old()
             threading.Thread(target=_warm_suggestions, daemon=True).start()
             scoring.refresh_in_background()  # score this poll's new jobs against the resume
             deliver_alerts()  # each user's due alerts (opt-in, per their frequency and daily cap)
@@ -1231,20 +1231,33 @@ async def job_recruiters(job_id: int, lookup: bool = False, refresh: bool = Fals
     }
 
 
-FACETS_MAX_AGE = timedelta(minutes=10)
+FACETS_MAX_AGE = timedelta(minutes=30)
+PLACE_COUNTS_EVERY = timedelta(minutes=20)
 _facets: dict = {"at": None, "rows": []}
 _facets_lock = threading.Lock()
+
+
+def _refresh_place_counts_if_old() -> None:
+    """After a fast poll: recount places in the background if the snapshot is PLACE_COUNTS_EVERY old. Recounting
+    after every fast poll (every ~5 minutes) cost 5.4 s of the API process each time (2026-12-13), for counts a
+    picker shows rounded to the job."""
+    at = _facets["at"]
+    if at is None or datetime.now(timezone.utc) - at >= PLACE_COUNTS_EVERY:
+        threading.Thread(target=_place_counts, kwargs={"force": True}, daemon=True).start()
 
 
 def _place_counts(force: bool = False) -> list[tuple]:
     """(country, state, city, open jobs) for every place, from a snapshot at most FACETS_MAX_AGE old.
 
     One grouped pass over the covering indexes (~3.5 s for 800k jobs) instead of a COUNT(DISTINCT) per
-    request, which took 65 s and left the State and City pickers empty. Refreshed at startup and after
-    each fast poll, so requests normally don't wait; while a refresh runs they get the previous snapshot.
+    request, which took 65 s and left the State and City pickers empty. Refreshed at startup and, in the
+    background, after fast polls at most every PLACE_COUNTS_EVERY; a request finding it stale starts a background
+    refresh and gets the previous snapshot at once. Only the very first request waits.
     """
     at = _facets["at"]
-    if at and not force and datetime.now(timezone.utc) - at < FACETS_MAX_AGE:
+    if at and not force:
+        if datetime.now(timezone.utc) - at >= FACETS_MAX_AGE and not _facets_lock.locked():
+            threading.Thread(target=_place_counts, kwargs={"force": True}, daemon=True).start()
         return _facets["rows"]
     if not _facets_lock.acquire(blocking=at is None):  # only wait when there's nothing to serve yet
         return _facets["rows"]

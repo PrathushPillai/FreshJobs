@@ -91,7 +91,7 @@ class Job(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"))  # indexed by ix_jobs_company_sync & co.
     external_id: Mapped[str] = mapped_column(String(200))
     title: Mapped[str] = mapped_column(String(400))
     # The employer. Equals company.name for single-company boards; aggregators (Adzuna, ...) set it per job.
@@ -105,13 +105,13 @@ class Job(Base):
     # themselves (that took 3 minutes per poll). Set by poller.apply_flags; NULL until backfilled.
     described: Mapped[bool | None] = mapped_column(Boolean)
     department: Mapped[str] = mapped_column(String(200), default="")
-    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)  # as reported by the ATS
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # as reported by the ATS
 
     # Our own timeline: first_seen_at is the "freshness" clock we trust.
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     # Best estimate of when the job went live (pipeline/normalize.listed_at): the source's timestamp when it
     # has one, our detection time when the source only gives a date. "Date posted" filters/sorts use this.
-    listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when listed_at is only a window start: the job went live between listed_at and listed_until
     # (caught after a gap in checking, e.g. the server was off). listed_earliest is the input to that.
     listed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -156,7 +156,7 @@ class Job(Base):
     # (not labelled yet: shown). FreshJobs is an IT job feed (the user, 2026-11-19). In the feed's sort indexes, so
     # hiding 78% of jobs stays index-only.
     it_role: Mapped[str | None] = mapped_column(String(8), nullable=True)
-    h1b_filings: Mapped[int | None] = mapped_column(Integer, index=True)
+    h1b_filings: Mapped[int | None] = mapped_column(Integer)
     # Found on the very first scan of a company, so it isn't "fresh" and doesn't trigger alerts.
     baseline: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -178,10 +178,10 @@ class JobLocation(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), index=True)
-    city: Mapped[str | None] = mapped_column(String(120), index=True)
-    state: Mapped[str | None] = mapped_column(String(120), index=True)  # US: two-letter code
-    country: Mapped[str | None] = mapped_column(String(80), index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"))  # indexed by ix_job_locations_job_place
+    city: Mapped[str | None] = mapped_column(String(120))  # place lookups: ix_job_locations_place_job
+    state: Mapped[str | None] = mapped_column(String(120))  # US: two-letter code
+    country: Mapped[str | None] = mapped_column(String(80))
 
     job: Mapped[Job] = relationship(back_populates="places")
 

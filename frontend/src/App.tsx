@@ -1,17 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
 import { AccountCard, AlertsCard, VerifyEmailBanner } from './components/AccountSettings'
-import Admin from './components/Admin'
 import AuthScreen from './components/AuthScreen'
 import DownScreen from './components/DownScreen'
-import Companies from './components/Companies'
-import Elsewhere from './components/Elsewhere'
 import Feed from './components/Feed'
-import Profile from './components/Profile'
-import Settings from './components/Settings'
 import { PrivacyDialog, SupportDialog } from './components/SupportDialog'
-import Tracker from './components/Tracker'
+
+// Tabs other than the Feed load when first opened (2026-12-14): most visits never leave the Feed.
+const Admin = lazy(() => import('./components/Admin'))
+const Companies = lazy(() => import('./components/Companies'))
+import Elsewhere from './components/Elsewhere'
+const Profile = lazy(() => import('./components/Profile'))
+const Settings = lazy(() => import('./components/Settings'))
+const Tracker = lazy(() => import('./components/Tracker'))
 
 const ALL_TABS = ['Feed', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
 type Tab = (typeof ALL_TABS)[number]
@@ -295,18 +297,20 @@ export default function App() {
             </p>
           ))}
         {tab === 'Feed' && <Feed stats={s} onOpenProfile={() => goTo('My profile')} />}
-        {tab === 'My profile' && (
-          <div className="space-y-5">
-            <Profile onSeeMatches={() => goTo('Feed')} />
-            <AlertsCard />
-            <AccountCard user={user} />
-          </div>
-        )}
-        {tab === 'LinkedIn & more' && <Elsewhere />}
-        {tab === 'Tracker' && <Tracker />}
-        {tab === 'Sources' && user.is_admin && <Companies />}
-        {tab === 'Settings' && <Settings status={s} isAdmin={user.is_admin} />}
-        {tab === 'Admin' && user.is_admin && <Admin />}
+        <Suspense fallback={<p className="py-16 text-center text-sm text-slate-400">Loading…</p>}>
+          {tab === 'My profile' && (
+            <div className="space-y-5">
+              <Profile onSeeMatches={() => goTo('Feed')} />
+              <AlertsCard />
+              <AccountCard user={user} />
+            </div>
+          )}
+          {tab === 'LinkedIn & more' && <Elsewhere />}
+          {tab === 'Tracker' && <Tracker />}
+          {tab === 'Sources' && user.is_admin && <Companies />}
+          {tab === 'Settings' && <Settings status={s} isAdmin={user.is_admin} />}
+          {tab === 'Admin' && user.is_admin && <Admin />}
+        </Suspense>
       </main>
       <footer className="mx-auto max-w-7xl px-4 pb-8 pt-2 text-center text-xs text-slate-400">
         <div className="mb-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm">

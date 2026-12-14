@@ -646,6 +646,7 @@ def process_company(
 
 RETRY_FAILS = 2  # failures in a row a previously working board is retried at its normal pace
 RATE_LIMITED_RETRY_MINUTES = 30  # after that, a rate-limited (429) board is retried this often, not every 3 hours
+REFUSED_MAX_MINUTES = 1440  # ...doubling each refusal, up to once a day (2026-12-14: Workday's block)
 
 
 # Activity-paced polling (2026-11-12). Checking all ~13,600 fast-lane boards every 5 minutes needed more CPU than
@@ -760,10 +761,13 @@ def _due(company: Company, now: datetime) -> bool:
     # A board refused again and again backs off (30, 60, 120, then 180 minutes): during Workday's block (from
     # 2026-11-16) ~2,800 refused Workday boards were all due every 30 minutes, the slow lane cut ~4,900 boards
     # short per pass, and the health monitor warned that it couldn't keep up.
+    # The back-off now goes on to once a day (REFUSED_MAX_MINUTES; 2026-12-14): with 3,349 Workday boards refused
+    # for weeks and all due every 3 hours, the workday lane tried ~54 boards a 45-minute pass, mostly refused
+    # ones, while the ~370 boards that still answer waited their turn behind them.
     rate_limited = failing and company.last_ok_at is not None and "HTTP 429" in status
     if rate_limited and not retry_soon:
         extra = max((company.fail_streak or 0) - RETRY_FAILS - 1, 0)
-        interval = max(interval, min(RATE_LIMITED_RETRY_MINUTES * 2 ** min(extra, 4), settings.idle_poll_minutes))
+        interval = max(interval, min(RATE_LIMITED_RETRY_MINUTES * 2 ** min(extra, 6), REFUSED_MAX_MINUTES))
     elif empty_and_slowed:
         interval = max(interval, adapter.empty_interval_minutes or settings.idle_poll_minutes)
     elif failing and not retry_soon:

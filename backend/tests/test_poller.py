@@ -762,7 +762,7 @@ def test_a_rate_limited_board_retries_within_half_an_hour(session):
 
 
 def test_a_board_refused_again_and_again_backs_off(session):
-    """30, 60, 120, then 180 minutes between tries while a board keeps answering 429 (Workday's block)."""
+    """30, 60, 120 ... doubling up to once a day while a board keeps answering 429 (Workday's block)."""
     from datetime import datetime, timedelta, timezone
 
     from app.models import Company
@@ -771,7 +771,7 @@ def test_a_board_refused_again_and_again_backs_off(session):
     now = datetime.now(timezone.utc)
     c = Company(name="Acme", ats="greenhouse", slug="acme", last_status="error: HTTP 429",
                 last_ok_at=now - timedelta(days=1), poll_count=3)
-    for streak, wait in ((3, 30), (4, 60), (5, 120), (6, 180), (40, 180)):
+    for streak, wait in ((3, 30), (4, 60), (5, 120), (6, 240), (8, 960), (9, 1440), (40, 1440)):
         c.fail_streak = streak
         c.last_polled_at = now - timedelta(minutes=wait - 5)
         assert not poller._due(c, now), streak

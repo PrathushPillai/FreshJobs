@@ -106,7 +106,15 @@ def _add_missing_columns() -> None:
 
 # Indexes replaced by new versions in models.py: dropped at startup once the new one exists.
 _OBSOLETE_INDEXES = ["ix_jobs_by_found", "ix_jobs_by_listed",
-                     "ix_jobs_feed_v2"]  # unused by any Feed plan, 804 MB of write time (2026-12-11)
+                     "ix_jobs_feed_v2",  # unused by any Feed plan, 804 MB of write time (2026-12-11)
+                     # Covered by longer indexes with the same first column(s), so no plan picks them; ~600 MB of
+                     # write time on every save (2026-12-14): company_id (ix_jobs_company_sync/_described),
+                     # job_locations job_id (ix_job_locations_job_place) and country/state/city (ix_job_locations_
+                     # place_job: a state lookup 0.04 s, a city 0.7 s, the planner's own choice either way);
+                     # posted_at, listed_at and h1b_filings (feed plans walk ix_jobs_by_listed_v2/_by_sponsor).
+                     "ix_jobs_company_id", "ix_jobs_posted_at", "ix_jobs_listed_at", "ix_jobs_h1b_filings",
+                     "ix_job_locations_job_id", "ix_job_locations_city", "ix_job_locations_state",
+                     "ix_job_locations_country"]
 
 
 # Full-text index over job titles and employer names, kept in sync with `jobs` by triggers.
