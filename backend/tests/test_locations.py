@@ -214,3 +214,22 @@ def test_country_code_first_lists_are_canada():
     # a state-first list stays California
     assert places("CA - Los Angeles") == [("Los Angeles", "CA", "United States")]
     assert is_us_location("CA - San Diego | CA - Irvine", False)
+
+
+def test_country_first_lists_abroad():
+    """"Mauritius, Phoenix": a board in Mauritius writes the country first (2026-12-14, read as Arizona)."""
+    from app.pipeline.filters import is_us_location
+
+    assert not is_us_location("Mauritius, Phoenix", False)
+    assert not is_us_location("Remote - Ghana", False)
+    assert is_us_location("Phoenix, AZ", False)
+    assert is_us_location("Nederland, TX", False)  # a real US town, not the Dutch name for the Netherlands
+
+
+def test_english_counties_are_abroad():
+    from app.pipeline.filters import is_us_location
+
+    assert not is_us_location("Cambridge, Cambridgeshire", False)
+    assert not is_us_location("Leeds, West Yorkshire", False)
+    assert is_us_location("Cambridge, Cambridgeshire | Boston, MA", False)
+    assert is_us_location("Concord, New Hampshire", False)

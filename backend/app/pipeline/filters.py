@@ -114,6 +114,12 @@ _US_NAMED = re.compile(r"(?i:\b(?:united states|u\.s\.a\.?|usa)\b)|(?<![A-Za-z])
 # Regions that never include the US: a part naming only one of these is abroad.
 _FOREIGN_REGIONS = re.compile(r"\b(latin america|latam|south america|central america|emea|apac|asia|europe|eu|"
                               r"middle east|africa|oceania|anz|caribbean|nordics|dach|benelux|uk ?& ?i)\b", re.I)
+# English counties with no US namesake: checked before the parsed places, since the city may share a US name
+# ("Cambridge, Cambridgeshire" was Cambridge, MA, 2026-12-14). Not Hampshire (New Hampshire), Berkshire or Cheshire.
+_UK_COUNTIES = re.compile(r"\b(cambridgeshire|oxfordshire|hertfordshire|buckinghamshire|bedfordshire|"
+                          r"northamptonshire|warwickshire|leicestershire|nottinghamshire|derbyshire|staffordshire|"
+                          r"gloucestershire|wiltshire|worcestershire|lincolnshire|lancashire|yorkshire|shropshire|"
+                          r"greater london|greater manchester|west midlands)\b", re.I)
 _STATE_CODE = re.compile(r",\s*(" + "|".join(US_STATES) + r")\b")
 # "Baja California" is in Mexico, not the US state inside its name.
 _STATE_NAME = re.compile(r"(?<!baja )\b(" +"|".join(US_STATES.values()) + r")\b", re.I)
@@ -136,6 +142,8 @@ def is_us_location(location: str, remote: bool) -> bool:
     for part in re.split(r"\s*\|\s*|;", bracket_codes(location)):
         # The parsed places first: a country found there settles it. Codes alone misled the checks below:
         # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
+        if _UK_COUNTIES.search(part) and not _US_NAMED.search(part):
+            continue
         countries = {p.country for p in parse_locations(part) if p.country}
         if "United States" in countries or _US_NAMED.search(part):
             return True  # a list naming the US among others: "Canada (Remote), United States (Remote), UK (Remote)"

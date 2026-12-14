@@ -68,7 +68,8 @@ _NOT_TECH = _words(
     # "Reporter, Cybersecurity", a "PHP/IOP" (partial hospitalisation) internship, "Sr. MCAT Curriculum Developer",
     # "Experienced Business Developer", "12V Vehicle Electronics Installer", a travel "Program Developer".
     r"coffee shop", r"attorney", r"reporter", r"bureau chief", r"journalist", r"php/iop", r"partial hospitali[sz]ation",
-    r"curriculum developer", r"sere\b", r"\(sere\)", r"business developer", r"vehicle electronics", r"12v", r"destination specialist",
+    r"curriculum developer", r"security training", r"creative strategist", r"paid social", r"performance creative",
+    r"sere\b", r"\(sere\)", r"business developer", r"vehicle electronics", r"12v", r"destination specialist",
     # 2026-12-12, from the first location-blasting pass: ABA "Behavior Tech / RBT", "Nail Designer/Manicurist",
     # "Per Diem Clinical Research Nurse", paid research-panel gigs, "Wind Turbine Technician".
     r"behaviou?r(?:al)? tech\w*", r"rbt", r"manicurist", r"nail (?:designer|technician|tech|artist)", r"research nurse",
@@ -256,7 +257,9 @@ def keep(title: str) -> bool:
 _DESC_SIGNALS = {
     "python": r"python", "java": r"java(?!\s*(?:cafe|coffee|house))", "javascript": r"javascript|typescript",
     "c-family": r"c\+\+|c#|golang|rust programming|scala|kotlin|swift(?:ui)?(?= development)",
-    "sql": r"sql|postgres(?:ql)?|mysql|snowflake|bigquery|redshift|databricks", "web": r"react|angular|vue\.?js|"
+    "sql": r"sql|postgres(?:ql)?|mysql|snowflake|bigquery|redshift|databricks", "web": r"react(?:\.?js| native)|(?-i:React)(?!\s+(?:calmly|quickly|appropriately|promptly|accordingly|to\b))|"
+    # "react" in any case was the React framework: "interpret, adapt, and react calmly" made dietitians IT (2026-12-14)
+    r"angular|vue\.?js|"
     r"node\.?js|django|flask|spring boot|\.net|graphql|rest(?:ful)? apis?|api (?:design|development|integrations?)",
     "cloud": r"aws|azure|gcp|google cloud|cloud (?:platform|infrastructure|computing|services)",
     "containers": r"kubernetes|docker|terraform|ansible|helm", "ci": r"ci/cd|continuous integration|jenkins|github actions", "git": r"github|gitlab|bitbucket|git (?:workflows?|repositor\w*)|version control", "linux": r"linux|unix|bash|shell scripting",

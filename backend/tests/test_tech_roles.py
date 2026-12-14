@@ -192,3 +192,13 @@ def test_relabel_review_2026_12_14_it_titles_kept():
     for t in ["Provider Network Support", "Radiologic Technologist", "Revenue Operations Manager", "Account Manager",
               "Network Estate Planning Attorney"]:
         assert classify(t) == "other", t
+
+
+def test_feed_audit_2026_12_14():
+    from app.pipeline.tech_roles import description_signals
+
+    # "react calmly" is not the React framework: a dietitian's posting made it IT
+    assert classify_job("Registered Dietitian", "Able to interpret, adapt, and react calmly under stress.") == "other"
+    assert "web" in description_signals("Build UIs in React and TypeScript")
+    for t in ["Security Training and Support Supervisor AI Company", "AI Creative Strategist, Paid Social"]:
+        assert classify(t) == "other", t

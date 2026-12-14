@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ExperienceBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { TailorPanel } from './ResumeAts'
 
 /** Apply a Hunter.io pattern like "{first}.{last}" to a name. */
@@ -153,6 +153,12 @@ function NotItNote({ id }: { id: number }) {
 
 export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawer?: boolean }) {
   const job = useQuery({ queryKey: ['job', id], queryFn: () => api.job(id) })
+  const [tab, setTab] = useState<Tab>('job')
+  const [tabFor, setTabFor] = useState(id)
+  if (tabFor !== id) {
+    setTabFor(id)
+    setTab('job')
+  }
   const j = job.data
   // Before you spend time on it: open its apply page and see if it's still up (once per 6 h per job).
   const recentlyChecked = !!j?.checked_at && Date.now() - new Date(j.checked_at).getTime() < 6 * 3600_000
@@ -202,8 +208,31 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
     )
   }
   if (!j) return null
+  const closed = !!j.closed_at || closedNow
+  const role = j.h1b_roles?.match
+  const sponsorText = { likely: 'Likely sponsors', possible: 'May sponsor', unlikely: 'No sponsor record', ruled_out: 'Rules it out' }[j.sponsor_likely] ?? '—'
+  const sponsorTone = j.sponsor_likely === 'likely' ? 'text-emerald-700' : j.sponsor_likely === 'possible' ? 'text-teal-700' : j.sponsor_likely === 'ruled_out' ? 'text-rose-700' : 'text-slate-500'
+  const expText = j.min_years != null ? `${j.min_years}+ years` : j.exp_level && j.exp_level !== 'unknown' ? j.exp_level.replace('_', ' ').replace(/^./, (c) => c.toUpperCase()) : 'Not stated'
+  // Things to know before applying: shown together, only when they apply.
+  const headsUp = (
+    <>
+      <ListingFlagBadge flag={j.listing_flag} />
+      <EmployerKindBadge kind={j.employer_kind} />
+      <StaleBadge on={j.freshness?.verdict === 'stale'} />
+      {/* Not beside "Apply page is up": the page answering beats the board's listing (walkthrough 2026-12-13). */}
+      {!(check.data?.open || recentlyChecked) && <UnseenBadge days={j.unseen_days} />}
+      <ApplyByBadge date={j.valid_through} closed={!!j.closed_at} />
+      <RepeatBadge job={j} />
+    </>
+  )
+  const tabs: { key: Tab; label: string }[] = [
+    { key: 'job', label: 'The job' },
+    { key: 'visa', label: 'Visa' },
+    { key: 'fit', label: j.match ? `Your fit · ${Math.round(j.match.score)}` : 'Your fit' },
+    { key: 'company', label: 'Company' },
+  ]
   return (
-    <div className="animate-rise space-y-6">
+    <div className="animate-rise space-y-5">
       <div className="-mx-6 -mt-6 rounded-t-3xl border-b border-slate-100 bg-gradient-to-br from-brand-50 via-white to-emerald-50/60 px-6 pb-5 pt-6">
         {/* In the phone drawer, leave room on the right for its Close button. */}
         <div className={`flex items-start gap-4 ${inDrawer ? 'pr-20' : ''}`}>
@@ -212,31 +241,13 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             <h2 className="font-display text-2xl font-extrabold leading-tight tracking-tight text-slate-900">{j.title}</h2>
             <p className="mt-1 text-sm text-slate-600">
               <span className="font-semibold text-slate-800">{j.company}</span> · {j.location || 'Location not listed'}
+              {j.remote && <span className="ml-1.5 rounded-full bg-violet-50 px-2 text-[11px] font-semibold text-violet-700 ring-1 ring-inset ring-violet-200">Remote</span>}
             </p>
             <p className="mt-0.5 text-xs text-slate-500">
               {listed ? <span title={j.listed_until ? WINDOW_HINT : undefined}>Posted {postedText(listed, j.listed_until)}</span> : 'Posting date not given'}
               {!j.baseline && ` · found by us ${timeAgo(j.first_seen_at)}`}
-              {j.department && ` · ${j.department}`}
             </p>
           </div>
-        </div>
-        <div className="mt-4 flex flex-wrap items-center gap-1.5">
-          <ExperienceBadge job={j} />
-          <SponsorLikelyBadge job={j} />
-          <SponsorBadge filings={j.h1b_filings} />
-          <VisaSignalBadges job={j} />
-          <CapExemptBadge on={j.cap_exempt} />
-          <WageLevelBadge level={j.wage_level} />
-          <MomentumBadge m={j.momentum} />
-          <EmployerKindBadge kind={j.employer_kind} />
-          <ListingFlagBadge flag={j.listing_flag} />
-          <StaleBadge on={j.freshness?.verdict === 'stale'} />
-          {/* Not beside "Apply page is up": the page answering beats the board's listing (walkthrough 2026-12-13). */}
-          {!check.data?.open && <UnseenBadge days={j.unseen_days} />}
-          <ApplyByBadge date={j.valid_through} closed={!!j.closed_at} />
-          {j.remote && <Badge tone="slate">Remote</Badge>}
-          {j.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
-          <RepeatBadge job={j} />
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <a
@@ -247,19 +258,9 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           >
             Apply on company site ↗
           </a>
-          <a
-            href={j.hiring_posts_url}
-            target="_blank"
-            rel="noreferrer"
-            title={`LinkedIn posts from the past month by people at ${j.company} (or the company) saying they're hiring for this role. Message the poster after you apply.`}
-            className="rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-brand-700 shadow-sm ring-1 ring-brand-200 transition hover:-translate-y-px hover:bg-brand-50"
-          >
-            🔎 Hiring posts on LinkedIn ↗
-          </a>
           <TrackControl job={j} />
         </div>
-        {j.it_role === 'other' && <NotItNote id={j.id} />}
-        {(j.closed_at || closedNow) ? (
+        {closed ? (
           <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700 ring-1 ring-rose-200">
             This job has closed{check.data?.detail ? ` (${check.data.detail})` : ''}. It's hidden from the feed now.
           </p>
@@ -275,110 +276,193 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           </p>
         )}
       </div>
-      {j.no_sponsor && (
-        <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-700 ring-1 ring-rose-200">
-          The description suggests this role doesn't sponsor visas, or needs US citizenship or a clearance. Some employers can still be persuaded, so it's shown anyway.
-        </p>
-      )}
-      <RepeatNote job={j} />
-      {j.match && <WhyMatch match={j.match} />}
-      <VisaSnapshot job={j} />
-      <h3 className="font-display text-sm font-bold uppercase tracking-wider text-slate-500">Details</h3>
-      <dl className="-mt-3 grid grid-cols-[auto_1fr] gap-x-5 gap-y-2.5 rounded-2xl bg-slate-50/80 p-5 text-sm ring-1 ring-slate-100">
-        <dt className="text-slate-500">Posted</dt>
-        <dd>
-          {listed ? `${formatDateTime(listed)} (${timeAgo(listed)})` : 'Not given by the source'}
-          {j.posted_at && listed && j.posted_at !== listed && (
-            <span className="block text-xs text-slate-500">The company only gives the date ({new Date(j.posted_at).toLocaleDateString()}); this is when we caught it.</span>
-          )}
-        </dd>
-        <dt className="text-slate-500">Found by us</dt>
-        <dd>{j.baseline ? 'Already listed when we started tracking this source' : `${formatDateTime(j.first_seen_at)} (${timeAgo(j.first_seen_at)})`}</dd>
-        <dt className="text-slate-500">Experience</dt>
-        <dd className="flex items-center gap-2">
-          <ExperienceBadge job={j} />
-          {j.min_years === null && j.exp_level === 'unknown' && 'Not stated'}
-        </dd>
-        <dt className="text-slate-500">H-1B sponsor</dt>
-        <dd>
-          {j.sponsor ? (
-            <span className="space-y-0.5">
-              <span className="flex items-center gap-2">
-                <SponsorBadge filings={j.sponsor.filings} />
-                {j.sponsor.filings.toLocaleString()} certified H-1B filings
-              </span>
-              <span className="block text-xs text-slate-500">
-                As {j.sponsor.employers.join(', ')}
-                {j.sponsor.top_titles.length > 0 && <> · often for: {j.sponsor.top_titles.slice(0, 5).join(', ')}</>}
-              </span>
-            </span>
-          ) : (
-            <span className="text-slate-500">No H-1B filings found (or sponsor data not imported yet)</span>
-          )}
-        </dd>
-        <dt className="text-slate-500">H-1B approvals</dt>
-        <dd><USCISApprovals job={j} /></dd>
-        <dt className="text-slate-500">E-Verify</dt>
-        <dd><EVerifyInfo job={j} /></dd>
-        {j.h1b_roles && (
-          <>
-            <dt className="text-slate-500">H-1B for this role</dt>
-            <dd><RoleHistory history={j.h1b_roles} /></dd>
-          </>
-        )}
-        {j.cap_exempt && (
-          <>
-            <dt className="text-slate-500">H-1B lottery</dt>
-            <dd>
-              <span className="font-medium text-emerald-700">Likely cap-exempt</span>: a university, college or nonprofit research institute can file an H-1B any time of year, with no lottery.
-              <span className="block text-xs text-slate-500">Decided from the employer's name and its Department of Labor industry code. Exemption depends on nonprofit status and university ties, so confirm with the employer.</span>
-            </dd>
-          </>
-        )}
-        {j.momentum && j.momentum.week > 0 && (
-          <>
-            <dt className="text-slate-500">Hiring now</dt>
-            <dd>
-              <span className="font-semibold">{j.momentum.week}</span> new IT {j.momentum.week === 1 ? 'job' : 'jobs'} found at this employer in the last 7 days
-              <span className="text-slate-500"> (usually about {j.momentum.usual} a week)</span>
-              {j.momentum.surge && <span className="font-medium text-blue-700"> · hiring more than usual</span>}
-            </dd>
-          </>
-        )}
-        {j.freshness && j.freshness.verdict !== 'closed' && (
-          <>
-            <dt className="text-slate-500">Still real?</dt>
-            <dd><FreshnessInfo f={j.freshness} /></dd>
-          </>
-        )}
-        <dt className="text-slate-500">Source</dt>
-        <dd>{SOURCE_LABELS[j.source] ?? j.source}</dd>
-        <dt className="text-slate-500">History</dt>
-        <dd>{j.events.map((e) => `${e.kind} ${timeAgo(e.at)}`).join(' → ')}</dd>
-      </dl>
-      <TailorPanel jobId={j.id} />
-      <Recruiters jobId={j.id} />
-      <div>
-        <h3 className="mb-3 font-display text-sm font-bold uppercase tracking-wider text-slate-500">About the job</h3>
-        {needsDescription && describe.isFetching ? (
-          <div className="space-y-2">
-            <p className="flex items-center gap-2 text-sm text-slate-500">
-              <span className="h-3 w-3 animate-spin rounded-full border-2 border-slate-200 border-t-brand-600" /> Loading the full description from the company's site…
-            </p>
-            {[90, 75, 85, 60].map((w) => <div key={w} className="skeleton h-3" style={{ width: `${w}%` }} />)}
-          </div>
-        ) : needsDescription && !(j.description ?? '').trim() ? (
-          <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600 ring-1 ring-slate-100">
-            The company's site didn't give a description here.{' '}
-            <a href={j.url} target="_blank" rel="noreferrer" className="font-semibold text-brand-700 hover:underline">
-              Open the posting ↗
-            </a>{' '}
-            for the details.
-          </p>
-        ) : (
-          <div className="whitespace-pre-line text-[15px] leading-relaxed text-slate-700">{j.description}</div>
-        )}
+
+      {/* At a glance: the four things most people decide on. */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <Glance label="Sponsorship" value={<span className={sponsorText === '—' ? '' : sponsorTone}>{sponsorText}</span>}
+          sub={j.no_sponsor ? 'the posting rules it out' : j.sponsors_text ? 'the posting says so'
+            : j.h1b_filings ? `${j.h1b_filings.toLocaleString()} H-1B filings` : j.everify === 'yes' ? 'E-Verify enrolled, no H-1B record' : 'no H-1B filings found'} />
+        <Glance label="Experience" value={expText} sub={j.seniority && j.seniority !== 'unknown' ? `${j.seniority} level` : 'from the posting'} />
+        <Glance label="Typical pay" value={role?.median_wage ? money(role.median_wage) : '—'} sub={role?.median_wage ? 'H-1B median, this role' : 'no H-1B wages'} />
+        <Glance label="Your match" value={j.match ? <span className="flex items-center gap-2"><MatchRing score={j.match.score} size={28} /> {Math.round(j.match.score)}</span> : '—'}
+          sub={j.match ? 'from your resume' : 'upload a resume'} />
       </div>
+
+      {(j.no_sponsor || j.listing_flag || j.employer_kind || j.repost_kind || j.freshness?.verdict === 'stale' || (j.unseen_days && !(check.data?.open || recentlyChecked)) || j.valid_through || j.it_role === 'other') && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {j.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
+            {headsUp}
+          </div>
+          {j.no_sponsor && (
+            <p className="text-xs leading-relaxed text-rose-700">
+              The description suggests this role doesn't sponsor visas, or needs US citizenship or a clearance. Some employers can still be persuaded, so it's shown anyway.
+            </p>
+          )}
+          <RepeatNote job={j} />
+          {j.it_role === 'other' && <NotItNote id={j.id} />}
+        </div>
+      )}
+
+      <div role="tablist" className="flex gap-1 overflow-x-auto rounded-2xl bg-slate-100/80 p-1 [scrollbar-width:none]">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            role="tab"
+            type="button"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`flex-1 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-semibold transition ${
+              tab === t.key ? 'bg-white text-brand-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'job' && (
+        <div>
+          {needsDescription && describe.isFetching ? (
+            <div className="space-y-2">
+              <p className="flex items-center gap-2 text-sm text-slate-500">
+                <span className="h-3 w-3 animate-spin rounded-full border-2 border-slate-200 border-t-brand-600" /> Loading the full description from the company's site…
+              </p>
+              {[90, 75, 85, 60].map((w) => <div key={w} className="skeleton h-3" style={{ width: `${w}%` }} />)}
+            </div>
+          ) : needsDescription && !(j.description ?? '').trim() ? (
+            <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600 ring-1 ring-slate-100">
+              The company's site didn't give a description here.{' '}
+              <a href={j.url} target="_blank" rel="noreferrer" className="font-semibold text-brand-700 hover:underline">
+                Open the posting ↗
+              </a>{' '}
+              for the details.
+            </p>
+          ) : (
+            <div className="whitespace-pre-line text-[15px] leading-relaxed text-slate-700">{j.description}</div>
+          )}
+        </div>
+      )}
+
+      {tab === 'visa' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <SponsorLikelyBadge job={j} />
+            <SponsorBadge filings={j.h1b_filings} />
+            <VisaSignalBadges job={j} />
+            <CapExemptBadge on={j.cap_exempt} />
+            <WageLevelBadge level={j.wage_level} />
+          </div>
+          <VisaSnapshot job={j} />
+          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm">
+            <dt className="text-slate-500">H-1B sponsor</dt>
+            <dd>
+              {j.sponsor ? (
+                <span className="space-y-0.5">
+                  <span className="block">{j.sponsor.filings.toLocaleString()} certified H-1B filings</span>
+                  <span className="block text-xs text-slate-500">
+                    As {j.sponsor.employers.join(', ')}
+                    {j.sponsor.top_titles.length > 0 && <> · often for: {j.sponsor.top_titles.slice(0, 5).join(', ')}</>}
+                  </span>
+                </span>
+              ) : (
+                <span className="text-slate-500">No H-1B filings found</span>
+              )}
+            </dd>
+            <dt className="text-slate-500">H-1B approvals</dt>
+            <dd><USCISApprovals job={j} /></dd>
+            <dt className="text-slate-500">E-Verify</dt>
+            <dd><EVerifyInfo job={j} /></dd>
+            {j.h1b_roles && (
+              <>
+                <dt className="text-slate-500">H-1B for this role</dt>
+                <dd><RoleHistory history={j.h1b_roles} /></dd>
+              </>
+            )}
+            {j.cap_exempt && (
+              <>
+                <dt className="text-slate-500">H-1B lottery</dt>
+                <dd>
+                  <span className="font-medium text-emerald-700">Likely cap-exempt</span>: a university, college or nonprofit research institute can file an H-1B any time of year, with no lottery.
+                  <span className="block text-xs text-slate-500">Decided from the employer's name and its Department of Labor industry code. Exemption depends on nonprofit status and university ties, so confirm with the employer.</span>
+                </dd>
+              </>
+            )}
+          </dl>
+        </div>
+      )}
+
+      {tab === 'fit' && (
+        <div className="space-y-5">
+          {j.match ? <WhyMatch match={j.match} /> : (
+            <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600 ring-1 ring-slate-100">
+              Upload your resume in My profile to see how well you match this job, skill by skill.
+            </p>
+          )}
+          <TailorPanel jobId={j.id} />
+        </div>
+      )}
+
+      {tab === 'company' && (
+        <div className="space-y-5">
+          {(j.momentum?.surge || j.employer_kind) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <MomentumBadge m={j.momentum} />
+              <EmployerKindBadge kind={j.employer_kind} />
+            </div>
+          )}
+          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm">
+            {j.momentum && j.momentum.week > 0 && (
+              <>
+                <dt className="text-slate-500">Hiring now</dt>
+                <dd>
+                  <span className="font-semibold">{j.momentum.week}</span> new IT {j.momentum.week === 1 ? 'job' : 'jobs'} found at this employer in the last 7 days
+                  <span className="text-slate-500"> (usually about {j.momentum.usual} a week)</span>
+                  {j.momentum.surge && <span className="font-medium text-blue-700"> · hiring more than usual</span>}
+                </dd>
+              </>
+            )}
+            {j.freshness && j.freshness.verdict !== 'closed' && (
+              <>
+                <dt className="text-slate-500">Still real?</dt>
+                <dd><FreshnessInfo f={j.freshness} /></dd>
+              </>
+            )}
+            <dt className="text-slate-500">Posted</dt>
+            <dd>
+              {listed ? `${formatDateTime(listed)} (${timeAgo(listed)})` : 'Not given by the source'}
+              {j.posted_at && listed && j.posted_at !== listed && (
+                <span className="block text-xs text-slate-500">The company only gives the date ({new Date(j.posted_at).toLocaleDateString()}); this is when we caught it.</span>
+              )}
+            </dd>
+            <dt className="text-slate-500">Found by us</dt>
+            <dd>{j.baseline ? 'Already listed when we started tracking this source' : `${formatDateTime(j.first_seen_at)} (${timeAgo(j.first_seen_at)})`}</dd>
+            {j.department && (
+              <>
+                <dt className="text-slate-500">Team</dt>
+                <dd>{j.department}</dd>
+              </>
+            )}
+            <dt className="text-slate-500">Source</dt>
+            <dd>{SOURCE_LABELS[j.source] ?? j.source}</dd>
+            <dt className="text-slate-500">History</dt>
+            <dd>{j.events.map((e) => `${e.kind} ${timeAgo(e.at)}`).join(' → ')}</dd>
+          </dl>
+          <Recruiters jobId={j.id} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+type Tab = 'job' | 'visa' | 'fit' | 'company'
+
+function Glance({ label, value, sub }: { label: string; value: ReactNode; sub: string }) {
+  return (
+    <div className="rounded-2xl bg-white p-3 ring-1 ring-slate-200/80">
+      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+      <div className="mt-1 font-display text-base font-extrabold leading-tight text-slate-900">{value}</div>
+      <p className="mt-0.5 truncate text-[11px] text-slate-500">{sub}</p>
     </div>
   )
 }

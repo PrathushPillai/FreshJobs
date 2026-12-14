@@ -35,6 +35,18 @@ COUNTRIES = {
     "thailand": "Thailand", "vietnam": "Vietnam", "china": "China", "hong kong": "Hong Kong", "taiwan": "Taiwan",
     "japan": "Japan", "south korea": "South Korea", "korea": "South Korea", "australia": "Australia",
     "new zealand": "New Zealand",
+    # 2026-12-14: country-first lists of boards abroad ("Mauritius, Phoenix" was Arizona). Names that are also common
+    # US towns (Lebanon, Jordan, Malta, Georgia, Cuba) are left out.
+    "mauritius": "Mauritius", "dominican republic": "Dominican Republic", "guatemala": "Guatemala",
+    "el salvador": "El Salvador", "honduras": "Honduras", "nicaragua": "Nicaragua", "ecuador": "Ecuador",
+    "bolivia": "Bolivia", "paraguay": "Paraguay", "venezuela": "Venezuela", "jamaica": "Jamaica",
+    "trinidad and tobago": "Trinidad and Tobago", "slovakia": "Slovakia", "slovenia": "Slovenia",
+    "bosnia and herzegovina": "Bosnia and Herzegovina", "north macedonia": "North Macedonia", "albania": "Albania",
+    "armenia": "Armenia", "azerbaijan": "Azerbaijan", "kazakhstan": "Kazakhstan", "uzbekistan": "Uzbekistan",
+    "belarus": "Belarus", "moldova": "Moldova", "cyprus": "Cyprus", "iceland": "Iceland", "tunisia": "Tunisia",
+    "algeria": "Algeria", "ghana": "Ghana", "ethiopia": "Ethiopia", "uganda": "Uganda", "tanzania": "Tanzania",
+    "rwanda": "Rwanda", "senegal": "Senegal", "cameroon": "Cameroon", "kuwait": "Kuwait", "bahrain": "Bahrain",
+    "oman": "Oman", "nepal": "Nepal", "cambodia": "Cambodia", "macau": "Macau",
 }
 
 # city -> (state code or None, country). Used when a location names only a city.
