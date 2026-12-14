@@ -559,6 +559,24 @@ def check_copy_board_step(session, now: datetime) -> Check:
                  {"hours": round(hours, 1)})
 
 
+def check_nightly_ai_boards(session, now: datetime) -> Check:
+    """The nightly store-board and AI staffing reviews (pipeline/store_boards, staffing_review): last summaries."""
+    from app.models import ProbeCache
+    from app.pipeline.staffing_review import LAST
+
+    parts = []
+    staffing = session.get(ProbeCache, LAST)
+    if staffing is not None:
+        parts.append(f"staffing review {(now - staffing.probed_at).total_seconds() / 3600:.0f} h ago: {staffing.found}")
+    stores = session.execute(text("SELECT found FROM probe_cache WHERE company_key >= 'stores-run:' "
+                                  "AND company_key < 'stores-run;' ORDER BY company_key DESC LIMIT 1")).scalar()
+    if stores:
+        parts.append(f"store boards: {stores}")
+    if not parts:
+        return Check("board AI reviews", "skip", "not run yet")
+    return Check("board AI reviews", "ok", "; ".join(parts))
+
+
 def check_board_review(session, now: datetime) -> Check:
     """New boards checked by rule after their first scan (pipeline/board_review): what it last switched off."""
     from app.models import ProbeCache
@@ -809,6 +827,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks.append(check_reopens(session, now))
             checks.append(check_copy_board_step(session, now))
             checks.append(check_board_review(session, now))
+            checks.append(check_nightly_ai_boards(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)

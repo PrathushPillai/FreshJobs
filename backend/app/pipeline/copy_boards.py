@@ -16,8 +16,8 @@ repeats of its jobs are shown again (`unhide`). A poll already in flight can reo
 so every hourly run re-closes the open jobs of boards switched off in the last `RECLOSE_HOURS` (probe_cache
 `copyoff:<id>`). Pairs sharing less (`REPORT_SHARE`..`AUTO_SHARE`: a US filter of a board that also lists jobs
 abroad, a tenant's internal site) are only reported in the summary (`copyboards:last`), which health shows.
-iCIMS is left out: its job ids are numbers per portal and its copies sit on different hosts (an old name that
-redirects), so they need the redirect checked by hand. Never aggregators (their ids are other boards' ids).
+iCIMS boards are compared all together by job id and title (its ids are numbers per portal, and its copies sit on
+other hosts: an old name that redirects; 38 such hosts were found by hand on 2026-12-14). Never aggregators (their ids are other boards' ids).
 """
 
 from __future__ import annotations
@@ -63,40 +63,77 @@ def _single_employer_ats() -> set[str]:
 
 
 def find_pairs(session: Session) -> list[dict]:
-    """Pairs of enabled boards on one host sharing open job ids, most shared first."""
-    ok_ats = _single_employer_ats() - SKIP_ATS
+    """Pairs of enabled boards on one host sharing open job ids, most shared first. iCIMS boards are compared all
+    together, by job id and title: a portal's copies sit on other hosts (an old name that redirects), and iCIMS
+    ids are numbers per portal, so only the id and the title together name one posting."""
+    ok_ats = _single_employer_ats()
     groups: dict[tuple[str, str], list[int]] = defaultdict(list)
     boards = {}
     for c in session.execute(select(Company.id, Company.ats, Company.slug, Company.name, Company.fail_streak)
                              .where(Company.enabled.is_(True))):
         if c.ats in ok_ats:
-            groups[(c.ats, host_of(c.ats, c.slug))].append(c.id)
+            groups[(c.ats, "*" if c.ats in SKIP_ATS else host_of(c.ats, c.slug))].append(c.id)
             boards[c.id] = c
-    shared_hosts = [ids for ids in groups.values() if len(ids) > 1]
     pairs: list[dict] = []
-    for ids in shared_hosts:
-        open_ids: dict[int, set[str]] = {}
-        for cid in ids:  # index-only: (company_id, external_id, ..., closed_at) in ix_jobs_company_sync
-            open_ids[cid] = {r[0] for r in session.execute(text(
-                "SELECT external_id FROM jobs INDEXED BY ix_jobs_company_sync "
-                "WHERE company_id = :c AND closed_at IS NULL"), {"c": cid})}
-        for i, a in enumerate(ids):
-            for b in ids[i + 1:]:
-                na, nb = len(open_ids[a]), len(open_ids[b])
-                if not na or not nb:
-                    continue
-                shared = len(open_ids[a] & open_ids[b])
-                if shared < MIN_SHARED:
-                    continue
-                # the copy: the board with fewer open jobs (all of them on the other), on a tie the newer one
-                copy = (a if na < nb else b) if na != nb else max(a, b)
-                keep = b if copy == a else a
-                pairs.append({"copy": copy, "keep": keep, "shared": shared,
-                              "share": round(shared / min(na, nb), 3),
-                              "ats": boards[a].ats, "copy_name": boards[copy].name, "keep_name": boards[keep].name,
-                              "keep_failing": bool(boards[keep].fail_streak)})
+    for (ats, _host), ids in groups.items():
+        if len(ids) < 2:
+            continue
+        keys: dict[int, set[str]] = {}
+        for cid in ids:
+            if ats in SKIP_ATS:  # reads the job rows: id and title (non-IT rows carry no description)
+                keys[cid] = {f"{e}|{(t or '').strip().lower()}" for e, t in session.execute(text(
+                    "SELECT external_id, title FROM jobs WHERE company_id = :c AND closed_at IS NULL"), {"c": cid})}
+            else:  # index-only: (company_id, external_id, ..., closed_at) in ix_jobs_company_sync
+                keys[cid] = {r[0] for r in session.execute(text(
+                    "SELECT external_id FROM jobs INDEXED BY ix_jobs_company_sync "
+                    "WHERE company_id = :c AND closed_at IS NULL"), {"c": cid})}
+        owners: dict[str, list[int]] = defaultdict(list)  # key -> boards listing it, so no pair is compared blind
+        for cid, ks in keys.items():
+            for k in ks:
+                owners[k].append(cid)
+        shared_by: dict[tuple[int, int], int] = defaultdict(int)
+        for who in owners.values():
+            if 1 < len(who) <= 20:
+                for i, a in enumerate(who):
+                    for b in who[i + 1:]:
+                        shared_by[(min(a, b), max(a, b))] += 1
+        for (a, b), shared in shared_by.items():
+            if shared < MIN_SHARED:
+                continue
+            na, nb = len(keys[a]), len(keys[b])
+            # the copy: the board with fewer open jobs (all of them on the other), on a tie the newer one
+            copy = (a if na < nb else b) if na != nb else max(a, b)
+            keep = b if copy == a else a
+            pairs.append({"copy": copy, "keep": keep, "shared": shared, "share": round(shared / min(na, nb), 3),
+                          "ats": ats, "copy_name": boards[copy].name, "keep_name": boards[keep].name,
+                          "keep_failing": bool(boards[keep].fail_streak)})
     pairs.sort(key=lambda p: (-p["share"], -p["shared"]))
     return pairs
+
+
+_PORTAL_WORDS = {"hub", "apply", "jobs", "job", "internal", "referral", "sourcing", "agency", "offer", "general",
+                 "app", "external", "global", "worldwide", "us", "all", "confidential", "indeedeasyapply", "employment"}
+
+
+def _words(name: str) -> list[str]:
+    import re
+
+    return [w for w in re.findall(r"[a-z0-9]+", (name or "").lower())]
+
+
+def portal_code(name: str) -> bool:
+    """A name made from a portal's host ("Hub Princeton", "Externalcareers Ohsu", "Rydercareers Ryder")."""
+    return any(w in _PORTAL_WORDS or "careers" in w or w.endswith("hub") for w in _words(name))
+
+
+def names_agree(a: str, b: str) -> bool:
+    """Two boards' names name one employer: a word of 3+ letters of one (not a portal word) inside the other
+    written without spaces ("Ruralking Indeedeasyapply" / "Rural King", "Hub Hochunk" / "Ho Chunk"). Hubs
+    listing other employers' jobs ("Emerus" listing Baylor Scott & White's) don't agree and are left for a look."""
+    ca, cb = "".join(_words(a)), "".join(_words(b))
+    wa = [w for w in _words(a) if len(w) >= 3 and w not in _PORTAL_WORDS and "careers" not in w]
+    wb = [w for w in _words(b) if len(w) >= 3 and w not in _PORTAL_WORDS and "careers" not in w]
+    return bool(ca and cb) and (any(w in cb for w in wa) or any(w in ca for w in wb))
 
 
 def switch_off(session: Session, copy_id: int, keep_id: int, now: datetime) -> int:
@@ -170,10 +207,19 @@ def step(session: Session, now: datetime | None = None, dry_run: bool = False, f
     for p in pairs:
         if p["copy"] in gone or p["keep"] in gone:
             continue
-        if p["share"] >= AUTO_SHARE and not p["keep_failing"] and len(off) < MAX_PER_NIGHT:
+        if (p["share"] >= AUTO_SHARE and not p["keep_failing"] and len(off) < MAX_PER_NIGHT
+                and names_agree(p["copy_name"], p["keep_name"])):
             gone.add(p["copy"])
             off.append(p)
             if not dry_run:
+                if portal_code(p["keep_name"]) and not portal_code(p["copy_name"]):
+                    # "Hub Princeton" keeps "Princeton University"'s jobs: give it the employer's name
+                    from app.pipeline.source_names import rename
+                    rename(session, session.get(Company, p["keep"]), p["copy_name"])
+                    p["keep_name"] = p["copy_name"]
+                    for q in pairs:
+                        if q["keep"] == p["keep"]:
+                            q["keep_name"] = p["copy_name"]
                 closed += switch_off(session, p["copy"], p["keep"], now)
                 log.info("copy board %s (%s) switched off: %s of its jobs are on board %s (%s)",
                          p["copy"], p["copy_name"], p["shared"], p["keep"], p["keep_name"])

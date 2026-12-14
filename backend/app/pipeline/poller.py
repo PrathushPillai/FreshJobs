@@ -64,6 +64,20 @@ def _ai_rescued(session: Session, title: str) -> bool:
         return False
 
 
+def _board_setting(session: Session, which: str, company_id: int | None):
+    """A nightly step's per-board verdict (cached in each process; never fails a save): "staffing" gives
+    staffing_review.label_for, "store" store_boards.is_store_board."""
+    try:
+        with session.no_autoflush:
+            if which == "staffing":
+                from app.pipeline.staffing_review import label_for
+                return label_for(session, company_id)
+            from app.pipeline.store_boards import is_store_board
+            return is_store_board(session, company_id)
+    except Exception:
+        return None
+
+
 def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     """Compute every derived field of a job from its raw data."""
     # A blank line (Lever) or a stub ("Category: … Terms: …" from the SimplifyJobs list) isn't a description.
@@ -85,6 +99,8 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     job.h1b_filings = sponsor_index(session).filings(job.company_name or "")
     job.employer_kind = job_employer_kind(job.company_name or "", job.company.ats if job.company else "",
                                           sponsor_index(session))
+    if (ai_kind := _board_setting(session, "staffing", job.company_id)) is not None:
+        job.employer_kind = ai_kind  # the AI staffing review's verdict on this board (pipeline/staffing_review)
     # "blast" (copies of one posting in many cities) is decided across jobs by pipeline/blasting, not from this
     # job's text: re-reading the job keeps it.
     job.listing_flag = listing_flag(job.title, job.description) or ("blast" if job.listing_flag == "blast" else None)
@@ -92,6 +108,8 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
         job.it_role = classify_job(job.title, job.description)
         if job.it_role == "other" and _ai_rescued(session, job.title):  # the nightly AI review called this title IT
             job.it_role = "edge"
+        elif job.it_role == "edge" and _board_setting(session, "store", job.company_id):
+            job.it_role = "other"  # a vague title on a store/plant chain's board (pipeline/store_boards)
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 

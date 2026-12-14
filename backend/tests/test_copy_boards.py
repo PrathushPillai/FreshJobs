@@ -148,3 +148,25 @@ def test_new_boards_are_reviewed_once_after_their_first_scan(session):
     assert all(j.closed_at for j in session.query(Job).filter(Job.company_id == bad.id))
     assert board_review.step(session, now=NIGHT) == {"switched_off": [], "kept": 0}  # each board once
     assert health.check_board_review(session, NIGHT).level == "ok"
+
+
+def test_icims_copies_on_other_hosts_match_by_id_and_title(session):
+    a = _board(session, "careers-steampunk.icims.com", "Steampunk", ats="icims")
+    b = _board(session, "careers-sesolutions.icims.com", "Sesolutions", ats="icims")
+    other = _board(session, "careers-acme.icims.com", "Acme", ats="icims")
+    _jobs(session, a, [f"{i}" for i in range(15)])
+    _jobs(session, b, [f"{i}" for i in range(12)])  # same ids and titles ("Engineer N"): a copy
+    for j in _jobs(session, other, [f"{i}" for i in range(15)]):
+        j.title = f"Nurse {j.external_id}"  # same numbers, other postings: not a copy
+    session.commit()
+    pairs = copy_boards.find_pairs(session)
+    assert [(p["copy"], p["keep"], p["shared"]) for p in pairs] == [(b.id, a.id, 12)]
+
+
+def test_names_must_agree_and_portal_names_give_way():
+    agree = copy_boards.names_agree
+    assert agree("Ruralking Indeedeasyapply", "Rural King") and agree("Hub Hochunk", "Ho Chunk")
+    assert agree("Princeton Plasma Physics Laboratory", "Hub Princeton") and agree("Offer Ccf", "CCF")
+    assert not agree("Baylor Scott & White Health", "Emerus") and not agree("QL", "PlanSys")
+    assert copy_boards.portal_code("Hub Princeton") and copy_boards.portal_code("Externalcareers Ohsu")
+    assert not copy_boards.portal_code("Princeton University")
