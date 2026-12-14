@@ -244,5 +244,7 @@ def test_us_towns_named_like_countries_stay_us():
         assert is_us_location(place, False), place
     assert parse_locations("Mexico, MO") == [Place("Mexico", "MO", "United States")]
     # the country's own code, or a city in that country, is still abroad
-    for place in ("Canada, CA", "India, IN", "Germany, DE", "Mexico City, Mexico", "Toronto, Canada", "Mexico"):
+    for place in ("Canada, CA", "India, IN", "Germany, DE", "Mexico City, Mexico", "Toronto, Canada", "Mexico",
+                  "Australia, WA, Perth", "Brazil, MA, São Luis", "Brazil, PA, Juruti", "Azerbaijan, AZ", "Macau, MO",
+                  "Germany, Hamburg"):
         assert not is_us_location(place, False), place

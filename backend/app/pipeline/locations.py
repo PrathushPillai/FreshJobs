@@ -222,6 +222,12 @@ def _washington_is_the_state(part: str, tokens: list[str]) -> bool:
 
 
 _ZIP_TAIL = re.compile(r"\s+\d{5}(?:-\d{4})?$")
+_US_TAIL = re.compile(r"^(?:|\d{5}(?:-\d{4})?|us|usa|united states(?: of america)?)$", re.I)
+# Countries whose own two-letter code is also a US state's: "Azerbaijan, AZ" and "Macau, MO" are those countries.
+_OWN_CODE = {"AZ": "Azerbaijan", "MO": "Macau", "MA": "Morocco", "CO": "Colombia", "AR": "Argentina",
+             "ID": "Indonesia", "IL": "Israel", "PA": "Panama", "AL": "Albania", "SD": "Sudan", "ME": "Montenegro",
+             "MN": "Mongolia", "MT": "Malta", "MD": "Moldova", "LA": "Laos", "TN": "Tunisia", "GA": "Gabon",
+             "NE": "Niger", "SC": "Seychelles", "KY": "Cayman Islands", "DE": "Germany", "IN": "India", "CA": "Canada"}
 
 
 def _state_follows(tokens: list[str], country: str) -> bool:
@@ -231,9 +237,13 @@ def _state_follows(tokens: list[str], country: str) -> bool:
     towns all read as countries. Not when the code is that country's own ("Canada, CA", "India, IN")."""
     if len(tokens) < 2 or country == "United States":  # "United States, Washington, Redmond"
         return False
+    # Only "Town, ST" (a ZIP or the US may follow). A city after the region is a country-first list from a board
+    # abroad: "Australia, WA, Perth", "Brazil, MA, São Luis", "Brazil, PA, Juruti" (dry run on the server).
+    if any(not _US_TAIL.match(_ZIP_TAIL.sub("", t).strip()) for t in tokens[2:]):
+        return False
     nxt = _ZIP_TAIL.sub("", tokens[1]).strip()
     if len(nxt) == 2 and nxt.isupper() and nxt in US_STATES:
-        return not (nxt in FOREIGN_CITIES and FOREIGN_CITIES[nxt][0] == country)
+        return _OWN_CODE.get(nxt) != country and not (nxt in FOREIGN_CITIES and FOREIGN_CITIES[nxt][0] == country)
     return nxt.lower() in STATE_NAME_TO_CODE
 
 

@@ -40,7 +40,7 @@ def main() -> None:
         for jid, location, remote in rows:
             low = (location or "").lower()
             first = low.split(",")[0].strip()
-            hit = any(w in low for w in words) or (args.country_first and first in COUNTRIES and "," in low)
+            hit = any(w in low for w in words) or (args.country_first and first in COUNTRIES and "," in low and "|" not in low)
             if hit and is_us_location(location or "", bool(remote)):
                 back.append(jid)
                 print("  back in the US:", location, flush=True)
