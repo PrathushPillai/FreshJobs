@@ -266,7 +266,8 @@ def parse_job_page(html: str, job_id: str) -> dict:
     title = re.sub(rf"\s*-\s*{job_id}\s*$", "", title)
     title = _SHARE_PREFIX.sub("", title)
 
-    location = first(r"locations?(\(s\))?", r"job locations?", r"work locations?", r"primary location")
+    location = first(r"locations?(\(s\))?", r"job locations?", r"work locations?", r"primary location",
+                     r"preferred location", r"states?/provinces?/cities")
     if location:
         locations = [p.strip() for p in re.split(r"\s*\|\s*|\n+", location) if p.strip()]
     else:
@@ -277,10 +278,19 @@ def parse_job_page(html: str, job_id: str) -> dict:
         header = _HEADER_PLACES.search(html)
         if header:
             locations = [t for t in (html_to_text(p).strip() for p in _PARAGRAPH.findall(header.group(1))) if t]
-    if not locations:  # the label inside an unlabeled block (EA, MetLife)
+    if not locations:  # the label inside an unlabeled block (EA, MetLife), or a few lines into it (Koch, Wilson HCG)
         for label, value in fields:
-            if not label and (locations := inline_places(value)):
+            if label:
+                continue
+            lines = value.splitlines()
+            for k, line in enumerate(lines[:10]):
+                if (k == 0 or re.match(r"\s*locations?\s*:", line, re.I)) and (
+                        locations := inline_places("\n".join(lines[k:k + 6]))):
+                    break
+            if locations:
                 break
+    if not locations:  # the page's JSON-LD (University of Phoenix, Frequentis, Maximus, Mettler Toledo, Slalom)
+        locations = [p for p in http_util.ld_locations(http_util.json_ld_job(html)) if p]
 
     description_parts = [
         value for label, value in fields

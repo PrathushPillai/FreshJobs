@@ -614,3 +614,17 @@ def test_avature_place_label_inside_an_unlabeled_block():
             '<div class="article__content__view__field "><div class="article__content__view__field__value">'
             '<div><strong>Location</strong></div><div>Austin, Texas, United States of America</div></div></div>')
     assert avature.parse_job_page(page, "1")["locations"] == ["Austin, Texas, United States of America"]
+
+
+def test_avature_place_a_few_lines_into_a_block_or_from_json_ld():
+    """Koch and Wilson HCG write "Location: ..." a few lines into the description; University of Phoenix,
+    Frequentis and Maximus pages have no fields, only JSON-LD (2026-12-14)."""
+    koch = ('<meta property="og:title" content="Engineering Manager">'
+            '<div class="article__content__view__field "><div class="article__content__view__field__value">'
+            '<p>MANAGER, ENGINEERING</p><p>Location : Lincoln, Nebraska</p><p>' + "Lead our team. " * 20 + '</p>'
+            '</div></div>')
+    assert avature.parse_job_page(koch, "1")["locations"] == ["Lincoln, Nebraska"]
+    ld = ('<meta property="og:title" content="Test Engineer"><script type="application/ld+json">'
+          '{"@type": "JobPosting", "title": "Test Engineer", "jobLocation": {"@type": "Place", "address": '
+          '{"addressLocality": "Columbia", "addressRegion": "MD", "addressCountry": "US"}}}</script>')
+    assert avature.parse_job_page(ld, "3005")["locations"] == ["Columbia, MD, US"]
