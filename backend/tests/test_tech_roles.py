@@ -179,3 +179,16 @@ def test_sere_training_roles_are_not_it():
     """Military survival training (SERE) curriculum roles, found on a new board 2026-12-13."""
     assert classify("Survive, Evade, Resist, Escape (SERE) Wing Developer") == "other"
     assert classify("Software Developer") == "tech"
+
+
+def test_relabel_review_2026_12_14_it_titles_kept():
+    """IT titles found hidden after the full relabel: network roles, IT technologists, data roles in sales teams."""
+    for t in ["Network Admin", "Senior Java Technologist - Vice President", "Data Analyst - Revenue Operations",
+              "AI & Automation Engineer, Revenue Operations", "Technical Support Account Manager"]:
+        assert classify(t) == "tech", t
+    for t in ["Network Operator", "Manager, Network Deployment", "Director of Network and Security Services",
+              "Senior Creative Technologist, AI", "Web Accessibility Evaluator"]:
+        assert classify(t) == "edge", t
+    for t in ["Provider Network Support", "Radiologic Technologist", "Revenue Operations Manager", "Account Manager",
+              "Network Estate Planning Attorney"]:
+        assert classify(t) == "other", t

@@ -36,11 +36,20 @@ _TECH_FIRST = _words(r"e-?discovery", r"litigation support",  # "eDiscovery Liti
                      # Specialist" hit the security-guard rule; desk-side and server support; Amazon data-center ops.
                      r"(?:it|cyber|cloud|application|network|sap|endpoint|data) security", r"deskside",
                      r"desktop (?:technician|support|engineer)", r"pc (?:technician|support)", r"server support",
-                     r"infraops")
+                     r"infraops",
+                     # 2026-12-14, found among titles hidden after the relabel: "network" alone isn't IT (health
+                     # plans' provider networks), but these are; "technologist" (medical) and "revenue operations"
+                     # (sales) rules hid IT titles that carry them.
+                     r"network (?:admin\w*|engineer\w*|architect|security)", r"(?:java|software|cloud|data|it) technologist",
+                     r"data (?:analyst|engineer|scientist)", r"(?:ai|automation|software|data) (?:&|and) automation engineer",
+                     r"automation engineer")
 
 # Could be IT, and a word in _NOT_TECH or _NON_IT_KIND would otherwise drop it: kept as "edge", checked right after.
 _EDGE_FIRST = _words(r"operations research", r"production support", r"hardware technician", r"lms administrator",
-                     r"configuration management", r"systems engineering")
+                     r"configuration management", r"systems engineering",
+                     r"network (?:field |equipment )?(?:technician|operator|deployment|implementation|tower)",
+                     r"network and security", r"network equipment", r"creative technologist",
+                     r"engineering technologist", r"web accessibility", r"director,? web")
 
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
@@ -97,7 +106,7 @@ _NOT_TECH = _words(
     r"(?:enterprise |strategic |senior |sr\.? )?account executive", r"(?:business|sales) development representative",
     r"customer success manager", r"hr manager", r"facebook administrator", r"fb page",
     r"nursing assistant", r"trailer tech", r"ranger", r"accountant", r"tax (?:manager|senior|associate|director)",
-    r"valuations? analyst", r"inside sales", r"(?<!technical )(?<!it )account manager",
+    r"valuations? analyst", r"inside sales", r"(?<!technical )(?<!it )(?<!support )account manager",
     r"fire sprinkler", r"hotel maintenance", r"environmental scientist", r"revenue operations", r"sourcer",
     r"project manager\W+(?:water|wastewater|land development|construction|substation|transmission|furniture)",
     r"(?:field|land development|reconstruction|mitigation|on-site|onsite) project manager",
