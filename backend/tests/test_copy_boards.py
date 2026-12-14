@@ -170,3 +170,43 @@ def test_names_must_agree_and_portal_names_give_way():
     assert not agree("Baylor Scott & White Health", "Emerus") and not agree("QL", "PlanSys")
     assert copy_boards.portal_code("Hub Princeton") and copy_boards.portal_code("Externalcareers Ohsu")
     assert not copy_boards.portal_code("Princeton University")
+
+
+def test_one_employer_on_two_platforms_under_two_names_is_a_copy(session):
+    """Arcadis's Eightfold site ("Arcadis U.S., Inc.") listed the same jobs as its Oracle HCM board ("Arcadis")
+    (2026-12-14): different employer keys, so the dedupe never paired them. The nightly step finds such pairs by
+    title and place and switches the smaller off, like a same-platform copy."""
+    ids = [f"A{i}" for i in range(30)]
+    keep = _board(session, "ebcs.fa.em2.oraclecloud.com|CX_1", "Arcadis", ats="oracle_hcm")
+    copy = _board(session, "arcadis|arcadis.com", "Arcadis U.S., Inc.", ats="eightfold")
+    _jobs(session, keep, ids + ["A99"])
+    copy_jobs = _jobs(session, copy, ids)
+    # look-alike names, different jobs: not a copy
+    a = _board(session, "acmerobotics", "Acme Robotics", ats="lever")
+    b = _board(session, "acmefoods", "Acme Foods", ats="greenhouse")
+    _jobs(session, a, [f"X{i}" for i in range(15)])
+    for j in _jobs(session, b, [f"Y{i}" for i in range(15)]):
+        j.title = "Line Cook " + j.external_id
+    # the same jobs, but the board that would be kept is failing (Workday's block): only reported
+    wd = _board(session, "acme|wd1|ext", "Acme Industries", ats="workday", fail_streak=5)
+    ph = _board(session, "careers.acmeindustries.com/us/en", "Acme Industries Group Holdings", ats="phenom")
+    _jobs(session, wd, [f"Z{i}" for i in range(20)] + ["Z99"])
+    _jobs(session, ph, [f"Z{i}" for i in range(20)])
+    session.commit()
+
+    pairs = copy_boards.find_cross_pairs(session)
+    assert {(p["copy"], p["keep"]) for p in pairs} == {(copy.id, keep.id), (ph.id, wd.id)}
+    out = copy_boards.step(session, now=NIGHT)
+    assert out["switched_off"] == [(copy.id, keep.id, 30)]
+    assert (ph.id, wd.id, 1.0) in out["for_a_look"]
+    session.expire_all()
+    assert not session.get(Company, copy.id).enabled and session.get(Company, keep.id).enabled
+    assert all(session.get(Job, j.id).closed_at for j in copy_jobs)
+    assert session.get(Company, ph.id).enabled and session.get(Company, wd.id).enabled
+
+
+def test_cross_platform_names_agree_on_a_distinctive_word_only():
+    agree = copy_boards.distinctive_names_agree
+    assert agree("Arcadis", "Arcadis U.S., Inc.") and agree("RAYA", "Raya App, Inc.")
+    assert not agree("Alexion Pharmaceuticals, Inc.", "AstraZeneca Pharmaceuticals LP")
+    assert not agree("Luna Physical Therapy", "ATI Physical Therapy")

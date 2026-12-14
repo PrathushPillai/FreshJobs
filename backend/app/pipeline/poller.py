@@ -536,7 +536,10 @@ def process_company(
             # one was already open before we looked, so it is dated UNDATED_BASELINE_AGE back and doesn't top
             # "newest found" (2026-12-13: 546 of the newest 2,000 feed jobs were first-scan jobs of new Comeet and
             # Taleo boards: VAST Data 108, UT Southwestern 129).
-            first_seen_at=(min(nj.posted_at, now) if nj.posted_at else now - UNDATED_BASELINE_AGE) if first_poll else now,
+            # A date in the future isn't a posting date (Stony Brook's Taleo board, 2026-12-14: 20 first-scan jobs
+            # "posted" Dec 24 topped "newest found"): such a job counts as undated.
+            first_seen_at=((nj.posted_at if nj.posted_at and nj.posted_at <= now + timedelta(hours=1) else
+                            now - UNDATED_BASELINE_AGE) if first_poll else now),
             last_seen_at=now,
             listed_earliest=None if first_poll else gap_start,
             baseline=first_poll,

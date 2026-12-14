@@ -16,6 +16,8 @@ repeats of its jobs are shown again (`unhide`). A poll already in flight can reo
 so every hourly run re-closes the open jobs of boards switched off in the last `RECLOSE_HOURS` (probe_cache
 `copyoff:<id>`). Pairs sharing less (`REPORT_SHARE`..`AUTO_SHARE`: a US filter of a board that also lists jobs
 abroad, a tenant's internal site) are only reported in the summary (`copyboards:last`), which health shows.
+One employer on two platforms under two names (Arcadis on Oracle HCM and Eightfold) is found by `find_cross_pairs`
+(same name word, `names_agree`, near-identical open jobs by title and place) and handled the same way.
 iCIMS boards are compared all together by job id and title (its ids are numbers per portal, and its copies sit on
 other hosts: an old name that redirects; 38 such hosts were found by hand on 2026-12-14). Never aggregators (their ids are other boards' ids).
 """
@@ -23,7 +25,7 @@ other hosts: an old name that redirects; 38 such hosts were found by hand on 202
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, text, update
@@ -107,6 +109,107 @@ def find_pairs(session: Session) -> list[dict]:
             pairs.append({"copy": copy, "keep": keep, "shared": shared, "share": round(shared / min(na, nb), 3),
                           "ats": ats, "copy_name": boards[copy].name, "keep_name": boards[keep].name,
                           "keep_failing": bool(boards[keep].fail_streak)})
+    pairs.sort(key=lambda p: (-p["share"], -p["shared"]))
+    return pairs
+
+
+CROSS_GROUP_MAX = 40  # a name word shared by more boards than this is too common to pair on ("health", "group")
+# Words too common to name an employer on their own; pairs still need names_agree and near-identical job lists.
+_COMMON_WORDS = {"the", "and", "inc", "llc", "corp", "company", "group", "services", "university", "health",
+                 "medical", "center", "national", "american", "united", "international", "global", "first",
+                 "systems", "solutions", "technologies", "technology", "state", "city", "county", "bank",
+                 # industry words: Alexion Pharmaceuticals and AstraZeneca Pharmaceuticals LP "agreed" on one
+                 "pharmaceuticals", "pharmaceutical", "pharma", "holdings", "partners", "industries", "enterprises",
+                 "healthcare", "financial", "software", "energy", "insurance", "capital", "labs", "laboratories",
+                 "operating", "operations", "management", "associates", "consulting", "communications", "networks",
+                 "products", "therapeutics", "sciences", "foods", "motor", "motors", "worldwide", "america",
+                 "usa", "north", "south", "east", "west", "new", "care", "physical", "therapy", "hospital",
+                 "school", "schools", "public", "credit", "union", "trading", "retail", "stores", "store"}
+
+
+def _distinctive(name: str) -> list[str]:
+    return [w for w in _words(name) if len(w) >= 3 and w not in _PORTAL_WORDS and w not in _COMMON_WORDS
+            and "careers" not in w]
+
+
+def distinctive_names_agree(a: str, b: str) -> bool:
+    """names_agree on a distinctive word only (cross-platform pairs): "Arcadis" / "Arcadis U.S., Inc." agree,
+    "Alexion Pharmaceuticals" / "AstraZeneca Pharmaceuticals LP" don't."""
+    ca, cb = "".join(_words(a)), "".join(_words(b))
+    return bool(ca and cb) and (any(w in cb for w in _distinctive(a)) or any(w in ca for w in _distinctive(b)))
+
+
+def _open_counts(session: Session) -> dict[int, int]:
+    """Open jobs per board, index-only (ix_jobs_company_sync carries company_id and closed_at)."""
+    return dict(session.execute(text(
+        "SELECT company_id, count(*) FROM jobs INDEXED BY ix_jobs_company_sync "
+        "WHERE closed_at IS NULL GROUP BY company_id")).all())
+
+
+def _title_place_keys(session: Session, cid: int, key: str) -> Counter:
+    """(title, places) of a board's open jobs, index-only: titles from ix_jobs_company_titles (company_key,
+    first_seen_at, closed_at, company_id, title), places from ix_job_locations_job_place."""
+    rows = session.execute(text(
+        "SELECT id, title FROM jobs INDEXED BY ix_jobs_company_titles "
+        "WHERE company_key = :k AND closed_at IS NULL AND company_id = :c"), {"k": key, "c": cid}).all()
+    places: dict[int, list[str]] = defaultdict(list)
+    ids = [r[0] for r in rows]
+    for i in range(0, len(ids), 500):
+        chunk = ",".join(map(str, ids[i:i + 500]))
+        for job_id, city, state in session.execute(text(
+                f"SELECT job_id, city, state FROM job_locations WHERE job_id IN ({chunk})")):
+            places[job_id].append(f"{(city or '').lower()},{(state or '').lower()}")
+    return Counter(f"{(t or '').strip().lower()}|{';'.join(sorted(places.get(i, [])))}" for i, t in rows)
+
+
+def find_cross_pairs(session: Session) -> list[dict]:
+    """One employer tracked on two platforms under two names (2026-12-14: Arcadis's Eightfold site, "Arcadis U.S.,
+    Inc.", listed the same 1,225 jobs as its Oracle HCM board, "Arcadis"). Their jobs have different employer keys,
+    so the dedupe never pairs them and every job showed twice; the health check found it, a person fixed it.
+    Candidates: enabled single-employer boards on different platforms with `MIN_SHARED`+ open jobs each, different
+    employer keys (one key: the dedupe already marks the copies), a distinctive name word in common and
+    `names_agree`. Compared by open jobs' title and places (index-only); the share is of the smaller board."""
+    from app.pipeline.normalize import company_key
+
+    ok_ats = _single_employer_ats()
+    counts = _open_counts(session)
+    boards = {c.id: c for c in session.execute(
+        select(Company.id, Company.ats, Company.name, Company.fail_streak).where(Company.enabled.is_(True)))
+        if c.ats in ok_ats and c.ats != "yc" and counts.get(c.id, 0) >= MIN_SHARED}  # YC pages carry visa policy
+    keys = {cid: company_key(c.name or "") for cid, c in boards.items()}
+    by_word: dict[str, list[int]] = defaultdict(list)
+    for cid, c in boards.items():
+        for w in set(_distinctive(c.name)):
+            by_word[w].append(cid)
+    candidates: set[tuple[int, int]] = set()
+    for ids in by_word.values():
+        if len(ids) > CROSS_GROUP_MAX:
+            continue
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                ca, cb = boards[a], boards[b]
+                if ca.ats != cb.ats and keys[a] and keys[b] and keys[a] != keys[b] and distinctive_names_agree(ca.name, cb.name):
+                    candidates.add((min(a, b), max(a, b)))
+    cache: dict[int, Counter] = {}
+    pairs = []
+    for a, b in sorted(candidates):
+        for cid in (a, b):
+            if cid not in cache:  # the key its jobs carry (an adapter may name the employer its own way)
+                stored = session.scalar(text("SELECT company_key FROM jobs INDEXED BY ix_jobs_company_sync "
+                                             "WHERE company_id = :c AND closed_at IS NULL LIMIT 1"), {"c": cid})
+                cache[cid] = _title_place_keys(session, cid, stored) if stored else Counter()
+        ka, kb = cache[a], cache[b]
+        na, nb = sum(ka.values()), sum(kb.values())
+        if min(na, nb) < MIN_SHARED:
+            continue
+        shared = sum((ka & kb).values())
+        if shared < MIN_SHARED:
+            continue
+        copy = (a if na < nb else b) if na != nb else max(a, b)
+        keep = b if copy == a else a
+        pairs.append({"copy": copy, "keep": keep, "shared": shared, "share": round(shared / min(na, nb), 3),
+                      "ats": f"{boards[copy].ats}/{boards[keep].ats}", "copy_name": boards[copy].name,
+                      "keep_name": boards[keep].name, "keep_failing": bool(boards[keep].fail_streak)})
     pairs.sort(key=lambda p: (-p["share"], -p["shared"]))
     return pairs
 
@@ -201,7 +304,7 @@ def step(session: Session, now: datetime | None = None, dry_run: bool = False, f
             return out or "not the hour"
         if session.get(ProbeCache, marker):
             return out or "done today"
-    pairs = find_pairs(session)
+    pairs = sorted(find_pairs(session) + find_cross_pairs(session), key=lambda p: (-p["share"], -p["shared"]))
     off, closed, report = [], 0, []
     gone: set[int] = set()
     for p in pairs:
@@ -248,7 +351,7 @@ def main() -> None:
     args = ap.parse_args()
     with SessionLocal() as s:
         if args.dry_run:
-            for p in find_pairs(s):
+            for p in find_pairs(s) + find_cross_pairs(s):
                 if p["share"] >= REPORT_SHARE:
                     print(json.dumps(p))
         else:

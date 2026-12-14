@@ -27,6 +27,21 @@ def test_first_poll_is_baseline_and_not_alerted(session, now):
     assert not is_alert_worthy(job, prefs)
 
 
+def test_first_scan_jobs_never_top_newest_found(session, now):
+    """A first scan's jobs were open before we looked: dated by their posting date, an undated one a week back,
+    and one "posted" in the future (a start or closing date, Stony Brook's Taleo board) like an undated one."""
+    from app.pipeline.poller import UNDATED_BASELINE_AGE
+
+    company, prefs = make_company(session), get_prefs(session)
+    dated, undated, future = nj("1"), nj("2"), nj("3")
+    dated.posted_at = now - timedelta(days=3)
+    future.posted_at = now + timedelta(days=10)
+    jobs = {j.external_id: j for j in process_company(session, company, [dated, undated, future], prefs, now)}
+    assert jobs["1"].first_seen_at == now - timedelta(days=3)
+    assert jobs["2"].first_seen_at == now - UNDATED_BASELINE_AGE
+    assert jobs["3"].first_seen_at == now - UNDATED_BASELINE_AGE
+
+
 def test_new_job_after_baseline_is_fresh_match(session, now):
     company, prefs = make_company(session), get_prefs(session)
     process_company(session, company, [nj("1", title="Data Analyst")], prefs, now)

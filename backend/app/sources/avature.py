@@ -65,6 +65,18 @@ _AVATURE_LINK = re.compile(
 _FIELD = re.compile(r'<div\s+class="article__content__view__field(?:\s[^"]*)?"', re.I)
 _LABEL = re.compile(r'<div\s+class="article__content__view__field__label[^"]*"[^>]*>(.*?)</div>', re.S | re.I)
 _DIV = re.compile(r"<(/?)div\b[^>]*>", re.I)
+# Two more templates (2026-12-14): every place and description of their jobs was being lost, so ~4,000 open jobs
+# (TotalEnergies, Tesco, NVA, Mettler Toledo, EA, MetLife, AmeriLife...) had no location and never reached the US
+# feed. TotalEnergies' fields are <dl class="article__content__view__field"><dt>label</dt><dd>value</dd></dl>;
+# NVA's are <span data-map="item-title"> / <span data-map="item-value"> pairs, with the description in an
+# itemprop="description" block.
+_DL_FIELD = re.compile(
+    r'<dl\s+class="article__content__view__field(?:\s[^"]*)?"[^>]*>\s*(?:<dt[^>]*>(.*?)</dt>)?\s*<dd[^>]*>(.*?)</dd>',
+    re.S | re.I)
+_ITEM_PAIR = re.compile(r'<span\s+data-map="item-title"[^>]*>(.*?)</span>\s*<span\s+data-map="item-value"[^>]*>(.*?)</span>',
+                        re.S | re.I)
+_RICH_DESCRIPTION = re.compile(r'<div\s+class="article__content[^"]*"[^>]*itemprop="description"[^>]*>(.*?)</div>\s*</article>',
+                               re.S | re.I)
 # Deloitte's template: og:title is "Check out this job at Deloitte, {title}", places are paragraphs in the
 # header, and the description is only in the page's JSON-LD (all 1,421 Deloitte jobs were saved without one).
 _SHARE_PREFIX = re.compile(r"^Check out this job at [^,]{1,60},\s*", re.I)
@@ -166,7 +178,8 @@ def _block(html: str, start: int) -> str:
 
 
 def page_fields(html: str) -> list[tuple[str, str]]:
-    """[(label or "", value text)] for every article__content__view__field block on a job page."""
+    """[(label or "", value text)] for every field on a job page: article__content__view__field blocks (div or
+    dl/dt/dd), data-map item-title/item-value pairs, and an itemprop="description" block (unlabeled)."""
     out = []
     for m in _FIELD.finditer(html):
         block = _block(html, m.start())
@@ -176,7 +189,50 @@ def page_fields(html: str) -> list[tuple[str, str]]:
         value = html_to_text(value_html).strip()
         if value:
             out.append((label, value))
+    for label_html, value_html in _DL_FIELD.findall(html):
+        value = html_to_text(value_html).strip()
+        if value:
+            out.append((html_to_text(label_html or "").strip(), value))
+    for label_html, value_html in _ITEM_PAIR.findall(html):
+        value = html_to_text(value_html).strip()
+        if value:
+            out.append((html_to_text(label_html).strip(), value))
+    for description_html in _RICH_DESCRIPTION.findall(html):
+        value = html_to_text(description_html).strip()
+        if value:
+            out.append(("", value))
     return out
+
+
+_INLINE_KEY = re.compile(r"(locations?|state|province|country)\s*(?::\s*(.*))?$", re.I)  # "Label: value" or "Label"
+
+
+def inline_places(value: str) -> list[str]:
+    """Places from an unlabeled field that starts with its own "Location" label (2026-12-14). EA writes
+    "Locations: Los Angeles - Chatsworth, California, United States of America / Location: Vancouver - Great
+    Northern Way / State: British Columbia / Country: Canada" (State/Country lines belong to the place above);
+    MetLife writes "Location" on one line and "Tokyo, Japan" on the next. ~900 described EA, MetLife, Mettler Toledo
+    and Tesco jobs had no place and never reached the US feed."""
+    lines = [line.strip() for line in value.splitlines() if line.strip()]
+    first = _INLINE_KEY.match(lines[0]) if lines and len(value) <= 600 else None
+    if not first or not first.group(1).lower().startswith("location"):
+        return []
+    places: list[list[str]] = []
+    for line in lines:
+        if len(line) > 150:
+            break
+        m = _INLINE_KEY.match(line)
+        rest = (m.group(2) or "").strip() if m else ""
+        if m and m.group(1).lower().startswith("location"):
+            places.append([rest] if rest else [])
+        elif m and places:
+            if rest:
+                places[-1].append(rest)
+        elif places and not places[-1]:
+            places[-1].append(line)
+        else:
+            break
+    return [", ".join(p) for p in places if p]
 
 
 def _title_from_slug(slug_text: str, job_id: str) -> str:
@@ -221,6 +277,10 @@ def parse_job_page(html: str, job_id: str) -> dict:
         header = _HEADER_PLACES.search(html)
         if header:
             locations = [t for t in (html_to_text(p).strip() for p in _PARAGRAPH.findall(header.group(1))) if t]
+    if not locations:  # the label inside an unlabeled block (EA, MetLife)
+        for label, value in fields:
+            if not label and (locations := inline_places(value)):
+                break
 
     description_parts = [
         value for label, value in fields

@@ -560,3 +560,57 @@ async def test_avature_search_error_on_the_first_page_still_fails(monkeypatch):
     with pytest.raises(Exception):
         async with httpx.AsyncClient() as client:
             await AvatureAdapter().fetch(client, "careers.nva.com/careers", first_scan=True)
+
+
+def test_avature_dl_fields_and_item_pairs_give_place_and_description():
+    """Two more Avature templates (2026-12-14): TotalEnergies' fields are <dl>/<dt>/<dd>, NVA's are data-map
+    item-title/item-value spans with the description in an itemprop="description" block. Both were read as no place
+    and no description, so their jobs never reached the US feed."""
+    long = "Design and build data pipelines in Python and SQL for our analytics team. " * 4
+    total = f"""<meta property="og:title" content="Engineering Coordinator">
+    <div class="article__content__view">
+      <dl class="article__content__view__field "><dt class="article__content__view__field__label">Country</dt>
+        <dd class="article__content__view__field__value">United States / US</dd></dl>
+      <dl class="article__content__view__field "><dt class="article__content__view__field__label">City</dt>
+        <dd class="article__content__view__field__value">HOUSTON</dd></dl>
+      <dl class="article__content__view__field "><dt class="article__content__view__field__label">Job Description</dt>
+        <dd class="article__content__view__field__value"><p>{long}</p></dd></dl>
+    </div>"""
+    job = avature.parse_job_page(total, "87105")
+    assert job["title"] == "Engineering Coordinator"
+    assert job["locations"] == ["HOUSTON, United States / US"]
+    assert long.strip()[:60] in job["description"]
+
+    nva = f"""<meta property="og:title" content="Data Scientist">
+    <article class="article article--details"><div class="article__content"><div class="fluid-cols">
+      <p class="paragraph "><span data-map="item-title"><strong>City:</strong></span>
+        <span data-map="item-value">Remote - USA</span></p>
+      <p class="paragraph "><span data-map="item-title"><strong>Hospital Name:</strong></span>
+        <span data-map="item-value">National Veterinary Associates</span></p>
+    </div></div></article>
+    <article class="article article--details">
+      <div class="article__content article__content--rich-text" itemprop="description">
+        <div><strong>Job Summary:</strong></div><div>{long}</div>
+      </div>
+    </article>"""
+    job = avature.parse_job_page(nva, "35607")
+    assert job["locations"] == ["Remote - USA"]
+    assert job["remote"]
+    assert job["company"] == ""  # "Hospital Name" is not the employer
+    assert "Job Summary" in job["description"] and long.strip()[:60] in job["description"]
+
+
+def test_avature_place_label_inside_an_unlabeled_block():
+    """EA and MetLife put the "Location" label inside the field's value (2026-12-14): ~900 described jobs had no
+    place and never reached the US feed."""
+    ea = avature.inline_places("Locations: Los Angeles - Chatsworth, California, United States of America \n\n"
+                               "Location: Vancouver - Great Northern Way\nState: British Columbia\nCountry: Canada")
+    assert ea == ["Los Angeles - Chatsworth, California, United States of America",
+                  "Vancouver - Great Northern Way, British Columbia, Canada"]
+    assert avature.inline_places("Location\nTokyo, Japan") == ["Tokyo, Japan"]
+    assert avature.inline_places("Locations are many and we are a leading company") == []
+    assert avature.inline_places("About us\nLocation: Austin") == []
+    page = ('<meta property="og:title" content="Senior Software Engineer">'
+            '<div class="article__content__view__field "><div class="article__content__view__field__value">'
+            '<div><strong>Location</strong></div><div>Austin, Texas, United States of America</div></div></div>')
+    assert avature.parse_job_page(page, "1")["locations"] == ["Austin, Texas, United States of America"]
