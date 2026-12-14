@@ -246,5 +246,5 @@ def test_us_towns_named_like_countries_stay_us():
     # the country's own code, or a city in that country, is still abroad
     for place in ("Canada, CA", "India, IN", "Germany, DE", "Mexico City, Mexico", "Toronto, Canada", "Mexico",
                   "Australia, WA, Perth", "Brazil, MA, São Luis", "Brazil, PA, Juruti", "Azerbaijan, AZ", "Macau, MO",
-                  "Germany, Hamburg"):
+                  "Germany, Hamburg", "Poland, , Georgia", "Cyprus, Georgia"):
         assert not is_us_location(place, False), place

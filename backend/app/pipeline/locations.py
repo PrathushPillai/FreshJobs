@@ -244,7 +244,8 @@ def _state_follows(tokens: list[str], country: str) -> bool:
     nxt = _ZIP_TAIL.sub("", tokens[1]).strip()
     if len(nxt) == 2 and nxt.isupper() and nxt in US_STATES:
         return _OWN_CODE.get(nxt) != country and not (nxt in FOREIGN_CITIES and FOREIGN_CITIES[nxt][0] == country)
-    return nxt.lower() in STATE_NAME_TO_CODE
+    # "Georgia" spelled out after a country is the country ("Poland, , Georgia", "Cyprus, , Georgia")
+    return nxt.lower() in STATE_NAME_TO_CODE and nxt.lower() != "georgia"
 
 
 def _parse_part(part: str) -> list[Place]:
