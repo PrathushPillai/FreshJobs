@@ -786,6 +786,8 @@ def list_jobs(
     # The Feed sends true (2026-12-11, the user's request): a job you've applied to (tracker status past "saved")
     # leaves the feed, as on other job sites; More → "Show jobs I've applied to" brings them back.
     hide_applied: bool = False,
+    pay_stated: bool = False,  # only jobs whose posting states pay
+    min_pay: int | None = Query(None, ge=0, le=2_000_000),  # ... reaching at least this a year (top of the range)
     since_hours: float | None = None,
     posted_within_hours: float | None = None,
     company_id: int | None = None,
@@ -883,6 +885,11 @@ def list_jobs(
             stmt = stmt.where(or_(Job.employer_kind.is_(None), Job.employer_kind == ""))
         if hide_flagged:
             stmt = stmt.where(Job.listing_flag.is_(None))
+        if pay_stated or min_pay:
+            # "+jobs.id": walk the sort index and check each job against the ids a range read of the partial
+            # ix_jobs_pay_year gives (index-only); pay sits past the description, so reading it per row is slow.
+            paid = select(Job.id).where(Job.pay_year >= min_pay if min_pay else Job.pay_year.is_not(None))
+            stmt = stmt.where(literal_column("+jobs.id").in_(paid))
         if cap_exempt_only:
             # "+jobs.id": walk the sort index and check each job against the employers' ids (index-only on
             # ix_jobs_company_key), never look those jobs up by id (it reads each row past its description).

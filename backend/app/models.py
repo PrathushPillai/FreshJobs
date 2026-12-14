@@ -88,6 +88,8 @@ class Job(Base):
         # Partial, so it holds only the jobs that carry one; building it still reads the table once at the first start.
         Index("ix_jobs_open_deadline", "valid_through", "company_id", "closed_at",
               sqlite_where=text("closed_at IS NULL AND valid_through IS NOT NULL")),
+        # Jobs that state pay, by yearly pay: a range read gives the ids (rowid in the entry), index-only.
+        Index("ix_jobs_pay_year", "pay_year", sqlite_where=text("pay_year IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -164,6 +166,9 @@ class Job(Base):
     pay_period: Mapped[str | None] = mapped_column(String(8), nullable=True)
     pay_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     pay_source: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # The top of that pay a year (pay.per_year): the feed's "Shows pay" and minimum-pay filters read it index-only
+    # through the partial ix_jobs_pay_year, never the row (pay sits past the description).
+    pay_year: Mapped[float | None] = mapped_column(Float, nullable=True)
     h1b_filings: Mapped[int | None] = mapped_column(Integer)
     # Found on the very first scan of a company, so it isn't "fresh" and doesn't trigger alerts.
     baseline: Mapped[bool] = mapped_column(Boolean, default=False)

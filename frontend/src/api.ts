@@ -441,6 +441,9 @@ export interface JobQuery {
   hide_flagged?: boolean
   /** Leave out jobs I've applied to (tracker status past "saved"); the Feed sends true by default. */
   hide_applied?: boolean
+  /** Only jobs whose posting states pay; and a minimum the top of that range reaches, a year (0 = any). */
+  pay_stated?: boolean
+  min_pay?: number
   /** Only likely cap-exempt employers (universities, nonprofit research): H-1B all year, no lottery. */
   cap_exempt_only?: boolean
   /** FreshJobs is an IT job feed: leave out clearly non-IT jobs (on by default; More can show them). */

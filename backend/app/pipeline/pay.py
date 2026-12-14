@@ -119,6 +119,13 @@ def pay_ranges(text: str | None) -> list[Pay]:
     return out
 
 
+def per_year(pay_min: float | None, pay_max: float | None, period: str | None) -> float | None:
+    """The top of a stated pay range, a year: what the feed's minimum-pay filter compares ("pays up to $X")."""
+    if pay_min is None:
+        return None
+    return round((pay_max or pay_min) * PER_YEAR.get(period or "year", 1), 2)
+
+
 def stated_pay(text: str | None) -> tuple[float, float, str] | None:
     """(low, high, period) of the pay a description states, or None: its plausible pay figures in one period (the
     first one's), from the lowest low to the highest high (a range per city counts as one span). A figure whose

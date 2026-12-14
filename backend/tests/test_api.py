@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from tests.conftest import sign_up
 
 from app.main import app
-from app.models import Company
+from app.models import Company, Job
 from app.pipeline.poller import process_company
 from app.prefs import get_prefs
 from app.sources import NormalizedJob
@@ -660,3 +660,28 @@ def test_a_repeated_place_part_is_shown_once():
     assert tidy_location("New York, New York, NY") == "New York, NY"  # still readable
     assert tidy_location("Remote") == "Remote"
     assert tidy_location("") == ""
+
+
+def test_pay_filters_keep_jobs_that_state_pay(client, session):
+    """More -> "Only jobs that show pay" and a minimum pay a year (the top of the stated range, any period)."""
+    from sqlalchemy import update
+
+    session.execute(update(Job).where(Job.title == "Data Analyst").values(
+        pay_min=40, pay_max=50, pay_period="hour", pay_year=104000))
+    session.execute(update(Job).where(Job.title == "Senior Software Engineer").values(
+        pay_min=180000, pay_max=220000, pay_period="year", pay_year=220000))
+    session.commit()
+    base = {"alert_roles_only": False}
+    assert titles(client.get("/api/jobs", params={**base, "pay_stated": True})) == ["Data Analyst", "Senior Software Engineer"]
+    assert titles(client.get("/api/jobs", params={**base, "min_pay": 150000})) == ["Senior Software Engineer"]
+    assert titles(client.get("/api/jobs", params={**base, "min_pay": 100000, "sort": "posted"})) == ["Data Analyst", "Senior Software Engineer"]
+    item = next(j for j in client.get("/api/jobs", params={**base, "pay_stated": True}).json()["items"] if j["title"] == "Data Analyst")
+    assert (item["pay_min"], item["pay_max"], item["pay_period"]) == (40, 50, "hour")
+
+
+def test_pay_filter_reads_only_the_pay_index(session):
+    from sqlalchemy import text as sql
+
+    plan = " ".join(r[-1] for r in session.execute(sql(
+        "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE pay_year >= 150000")))
+    assert "ix_jobs_pay_year" in plan and "COVERING INDEX" in plan

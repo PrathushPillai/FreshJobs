@@ -51,3 +51,25 @@ def test_saved_jobs_carry_the_ats_pay_or_the_text_pay(session, now):
     assert (jobs["2"].pay_min, jobs["2"].pay_max, jobs["2"].pay_period, jobs["2"].pay_source) == (
         95000, 120000, "year", "text")
     assert jobs["3"].pay_min is None and jobs["3"].pay_source is None
+    assert jobs["1"].pay_year == 385000 and jobs["3"].pay_year is None
+
+
+def test_greenhouse_pay_takes_the_usd_ranges_in_one_period():
+    from app.sources.greenhouse import greenhouse_pay
+    ranges = [
+        {"min_cents": 7100000, "max_cents": 8400000, "currency_type": "EUR", "title": "Germany Annual Base Pay"},
+        {"min_cents": 15000000, "max_cents": 19000000, "currency_type": "USD", "title": "US Zone 1 Annual Salary"},
+        {"min_cents": 13000000, "max_cents": 17000000, "currency_type": "USD", "title": "US Zone 2 Annual Salary"},
+    ]
+    assert greenhouse_pay(ranges) == {"pay_min": 130000, "pay_max": 190000, "pay_period": "year", "pay_currency": "USD"}
+    hourly = [{"min_cents": 4500, "max_cents": 6000, "currency_type": "USD", "title": "Hourly Pay Range"}]
+    assert greenhouse_pay(hourly)["pay_period"] == "hour"
+    assert greenhouse_pay([{"min_cents": 4500, "max_cents": 6000, "currency_type": "USD", "title": "Pay Range"}])["pay_period"] == "hour"
+    assert greenhouse_pay(ranges[:1]) == {} and greenhouse_pay(None) == {}
+
+
+def test_pay_a_year_is_the_top_of_the_range():
+    from app.pipeline.pay import per_year
+    assert per_year(40, 50, "hour") == 104000
+    assert per_year(150000, None, "year") == 150000
+    assert per_year(None, None, None) is None

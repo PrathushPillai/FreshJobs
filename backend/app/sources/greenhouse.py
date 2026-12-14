@@ -66,6 +66,29 @@ async def _get(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
     return resp
 
 
+_PERIOD_WORDS = (("hour", "hour"), ("daily", "day"), ("week", "week"), ("month", "month"), ("annual", "year"),
+                 ("year", "year"), ("salary", "year"))
+
+
+def greenhouse_pay(ranges: list | None) -> dict:
+    """Pay from Greenhouse's pay_input_ranges (asked with pay_transparency=true): one range per region or currency,
+    "US Base Salary Range", "Germany Annual Base Pay Hiring Range", "Hourly Pay Range". US dollars only: the
+    lowest minimum to the highest maximum of the USD ranges, in the period the first one's title names (a year
+    when it names none)."""
+    usd = [r for r in ranges or [] if (r.get("currency_type") or "USD").upper() == "USD"
+           and isinstance(r.get("min_cents"), (int, float)) and r["min_cents"] > 0]
+    if not usd:
+        return {}
+    title = (usd[0].get("title") or "").lower()
+    period = next((p for word, p in _PERIOD_WORDS if word in title), "year")
+    same = [r for r in usd if next((p for word, p in _PERIOD_WORDS if word in (r.get("title") or "").lower()), "year") == period]
+    low = min(r["min_cents"] for r in same) / 100
+    high = max((r.get("max_cents") or r["min_cents"]) for r in same) / 100
+    if period == "year" and high < 1000:  # an hourly figure under an annual-sounding title
+        period = "hour"
+    return {"pay_min": low, "pay_max": max(high, low), "pay_period": period, "pay_currency": "USD"}
+
+
 def _job(j: dict, content: dict | None = None) -> NormalizedJob:
     content = content or j
     # Some boards send "location": {"name": null} (Veracode, Podium, Built: they never loaded until 2026-11-10).
@@ -82,6 +105,7 @@ def _job(j: dict, content: dict | None = None) -> NormalizedJob:
         department=(departments[0].get("name") or "") if departments else "",
         posted_at=parse_iso(j.get("first_published") or j.get("updated_at")),
         valid_through=parse_deadline(j.get("application_deadline")),
+        **greenhouse_pay(content.get("pay_input_ranges")),
     )
 
 
@@ -99,7 +123,7 @@ class GreenhouseAdapter(Adapter):
         self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(), **_
     ) -> list[NormalizedJob]:
         if not known_ids:  # first scan: one request with every description
-            resp = await _get(client, API.format(slug=slug), params={"content": "true"})
+            resp = await _get(client, API.format(slug=slug), params={"content": "true", "pay_transparency": "true"})
             resp.raise_for_status()
             return [_job(j) for j in resp.json().get("jobs", [])]
 
@@ -113,7 +137,7 @@ class GreenhouseAdapter(Adapter):
                 return _job(j, {})
             async with sem:
                 try:
-                    r = await _get(client, f"{API.format(slug=slug)}/{j['id']}")
+                    r = await _get(client, f"{API.format(slug=slug)}/{j['id']}", params={"pay_transparency": "true"})
                     r.raise_for_status()
                 except httpx.HTTPError:
                     return None  # taken down since the list call, or transient: it's still new next poll

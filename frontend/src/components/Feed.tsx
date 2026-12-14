@@ -42,8 +42,10 @@ const SPONSOR_CHOICES = [
   { value: 'possible', label: 'Likely or may sponsor', hint: 'Also employers with a few H-1Bs, or E-Verify (STEM OPT)' },
 ] as const
 
-type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'cap_exempt_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_applied' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
+type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'cap_exempt_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_applied' | 'pay_stated' | 'min_pay' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
   Pick<JobQuery, 'max_years' | 'since_hours' | 'posted_within_hours'> & { include_unstated: boolean; for_you: boolean }
+
+const PAY_STEPS = [0, 60000, 80000, 100000, 120000, 150000, 200000]
 
 const DEFAULT_FILTERS: Filters = {
   for_you: true,
@@ -61,6 +63,8 @@ const DEFAULT_FILTERS: Filters = {
   cap_exempt_only: false,
   hide_consultancies: false,  // shown with a badge by default; More can hide them
   hide_flagged: false,  // possible scams, MLM recruiting (red badge) and mass-posted copies (amber); More can hide them
+  pay_stated: false,  // More: "Only jobs that show pay"
+  min_pay: 0,  // More: "Pays at least" (a year; 0 = any)
   hide_applied: true,  // a job you applied to leaves the feed (as on other job sites); More can show them
   it_only: true,  // FreshJobs is an IT job feed: clearly non-IT jobs hidden; More → "Show non-IT jobs" shows them
   // Shown by default: some employers that say they don't sponsor can still be persuaded. Each such job
@@ -558,7 +562,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const expLabel = filters.exp_levels.length
     ? filters.exp_levels.map((l) => EXP_LABELS[l].split(' ')[0]).join(', ')
     : filters.max_years !== undefined ? `≤ ${filters.max_years} yrs` : 'Experience'
-  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged || !filters.it_only || !filters.hide_applied
+  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged || !filters.it_only || !filters.hide_applied || filters.pay_stated || filters.min_pay > 0
 
   return (
     <div className="space-y-4">
@@ -792,7 +796,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             ))}
           </FilterPill>
 
-          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false, it_only: true, hide_applied: true })}>
+          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false, it_only: true, hide_applied: true, pay_stated: false, min_pay: 0 })}>
             <div className="space-y-2">
               <Toggle
                 label="Show non-IT jobs too (stores, field, clinical…)"
@@ -809,6 +813,26 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 checked={f.hide_flagged}
                 onChange={(v) => stage({ hide_flagged: v })}
               />
+              <Toggle
+                label="Only jobs that show pay"
+                checked={f.pay_stated}
+                onChange={(v) => stage({ pay_stated: v, min_pay: v ? f.min_pay : 0 })}
+              />
+              <label className="flex items-center justify-between gap-3 text-sm text-slate-700">
+                <span>Pays at least</span>
+                <select
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm"
+                  value={f.min_pay}
+                  onChange={(e) => { const v = Number(e.target.value); stage({ min_pay: v, pay_stated: v > 0 || f.pay_stated }) }}
+                >
+                  {PAY_STEPS.map((v) => (
+                    <option key={v} value={v}>{v ? `$${v / 1000}K a year` : 'Any pay'}</option>
+                  ))}
+                </select>
+              </label>
+              {(f.pay_stated || f.min_pay > 0) && (
+                <p className="text-xs text-slate-500">Only postings that state pay: the posting's own figure, the top of its range, hourly pay counted over a year.</p>
+              )}
               <Toggle
                 label="Show jobs I've applied to (hidden by default)"
                 checked={!f.hide_applied}

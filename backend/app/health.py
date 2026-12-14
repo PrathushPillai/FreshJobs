@@ -684,7 +684,7 @@ DRIFT_DROP = 0.5  # ...now filled on under this fraction of that share: its adap
 # What each derived field means for a job. A non-IT job's description is dropped on purpose once read
 # (poller.drop_description_if_not_it: described 1 -> NULL), so a job came with one unless described is 0.
 DRIFT_FIELDS = {"described": "a description", "place": "a parsed place", "posted": "the source's posting date",
-                "it_role": "an IT-role label"}
+                "it_role": "an IT-role label", "pay": "stated pay"}  # pay: Ashby/Greenhouse/Lever fields, or text
 
 
 CATCH_UP_DAYS = 1
@@ -707,13 +707,13 @@ def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str
         marks = ",".join(f":i{k}" for k in range(len(batch)))
         params = {f"i{k}": v for k, v in enumerate(batch)}
         rows = session.execute(text(
-            "SELECT j.id, c.ats, j.described, j.posted_at, j.it_role, j.baseline, "
+            "SELECT j.id, c.ats, j.described, j.posted_at, j.it_role, j.baseline, j.pay_year, "
             "julianday(j.first_seen_at) - julianday(j.listed_earliest) FROM jobs j "
             f"JOIN companies c ON c.id = j.company_id WHERE j.id IN ({marks})"), params).all()
         placed = {i for (i,) in session.execute(text(
             f"SELECT DISTINCT job_id FROM job_locations INDEXED BY ix_job_locations_job_place WHERE job_id IN ({marks})"),
             params)}
-        for jid, ats, described, posted, role, baseline, gap_days in rows:
+        for jid, ats, described, posted, role, baseline, pay, gap_days in rows:
             # Non-IT jobs are hidden from the feed and keep no description on purpose; one employer's burst of
             # them (Starbucks' 1,119 store jobs at once, read 300 descriptions a fetch) is not an adapter breaking.
             # Nor is a board catching up after days without a good check (Koch's and NVA's Avature search pages,
@@ -726,6 +726,7 @@ def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str
             f["place"] += jid in placed
             f["posted"] += posted is not None
             f["it_role"] += role is not None
+            f["pay"] += pay is not None
     return out
 
 

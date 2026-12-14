@@ -36,7 +36,7 @@ from app.pipeline.startup_lists import maybe_sync_lists
 from app.pipeline.startups import maybe_sync_yc
 from app.pipeline.filters import is_us_location, role_matches
 from app.pipeline.locations import parse_locations
-from app.pipeline.pay import stated_pay
+from app.pipeline.pay import per_year, stated_pay
 from app.pipeline.normalize import clean_title, company_key, experience_level, experience_years, listed_window, seniority
 from app.everify import status_for as everify_status
 from app.pipeline.sponsorship import find_no_sponsor_phrase, mentions_everify, says_sponsors, student_visa_signal
@@ -116,6 +116,7 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
         if found := stated_pay(job.description):
             job.pay_min, job.pay_max, job.pay_period = found
             job.pay_currency, job.pay_source = "USD", "text"
+    job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period)
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 
 
@@ -820,7 +821,20 @@ async def _fetch(client: httpx.AsyncClient, sem: asyncio.Semaphore, company: Com
             return company, None, False, f"{type(e).__name__}: {e}"[:300]
 
 
-def _save(session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime, complete: bool) -> list[Job]:
+def switched_off_meanwhile(session: Session, company: Company) -> bool:
+    """The board was switched off after this poll read its sources (by hand, by the copy-board or board review
+    steps): saving it now would reopen every job it lists, which had to be closed again by hand each time (AO
+    Garcia 3,156, Sanmar, Allied Universal's copy portal 1,990 on 2026-12-14). A column read, so the database's
+    value, not the copy the session loaded at the start of the poll."""
+    return session.execute(select(Company.enabled).where(Company.id == company.id)).scalar() is False
+
+
+def _save(session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime, complete: bool) -> list[Job] | None:
+    if switched_off_meanwhile(session, company):
+        session.expire(company)  # keep the database's enabled = False and status
+        session.commit()
+        log.info("%s (%s/%s) was switched off during the poll: not saved", company.name, company.ats, company.slug)
+        return None
     new_jobs = process_company(session, company, fetched, prefs, now, complete=complete, commit_every=200)
     if new_jobs:
         try:
@@ -922,7 +936,7 @@ async def poll_once(lane: str | None = None) -> dict:
             # reached keep their last_polled_at, so they're first in line next time.
             deadline = settings.poll_deadline_minutes.get(lane) if lane else None  # --once polls everything
 
-            new_total, errors = 0, 0
+            new_total, errors, skipped_off = 0, 0, 0
             to_alert: list[Job] = []
             employers: list[str] = []
             links: list[tuple[str, str]] = []  # (employer, job URL) from aggregators, to find their boards
@@ -992,6 +1006,8 @@ async def poll_once(lane: str | None = None) -> dict:
                         started_save = time.monotonic()
                         new_jobs = await asyncio.to_thread(_save, session, company, fetched, prefs, now, complete)
                         saving += time.monotonic() - started_save
+                        if new_jobs is None:  # switched off meanwhile: nothing saved, nothing to record
+                            skipped_off += 1
                         break
                     except SQLAlchemyError as e:
                         # One source failing (e.g. the database stayed locked) mustn't break the rest of the poll.
@@ -1044,7 +1060,7 @@ async def poll_once(lane: str | None = None) -> dict:
         "lane": lane or "all",
         "sources": len(companies), "errors": errors, "new_jobs": new_total, "matches": len(to_alert),
         "emailed": emailed, "discovered": [c.name for c in discovered],
-        "harvested": len(harvested), "closed_by_check": verified_closed, "cut_short": cut_short, "offline": offline, "timings": timings,
+        "harvested": len(harvested), "closed_by_check": verified_closed, "cut_short": cut_short, "offline": offline, "switched_off_meanwhile": skipped_off, "timings": timings,
     }
     log.info("Poll finished: %s", summary)
     return summary
