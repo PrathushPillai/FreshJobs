@@ -687,6 +687,9 @@ DRIFT_FIELDS = {"described": "a description", "place": "a parsed place", "posted
                 "it_role": "an IT-role label"}
 
 
+CATCH_UP_DAYS = 1
+
+
 def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str, int]]:
     """Per platform: how many jobs, and how many of them have each of DRIFT_FIELDS, over open new jobs (not a board's first
     scan, not labelled non-IT) found between start and end. Ids come index-only from ix_jobs_by_found_v2; then at most DRIFT_SAMPLE rows,
@@ -704,15 +707,18 @@ def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str
         marks = ",".join(f":i{k}" for k in range(len(batch)))
         params = {f"i{k}": v for k, v in enumerate(batch)}
         rows = session.execute(text(
-            "SELECT j.id, c.ats, j.described, j.posted_at, j.it_role, j.baseline FROM jobs j "
+            "SELECT j.id, c.ats, j.described, j.posted_at, j.it_role, j.baseline, "
+            "julianday(j.first_seen_at) - julianday(j.listed_earliest) FROM jobs j "
             f"JOIN companies c ON c.id = j.company_id WHERE j.id IN ({marks})"), params).all()
         placed = {i for (i,) in session.execute(text(
             f"SELECT DISTINCT job_id FROM job_locations INDEXED BY ix_job_locations_job_place WHERE job_id IN ({marks})"),
             params)}
-        for jid, ats, described, posted, role, baseline in rows:
+        for jid, ats, described, posted, role, baseline, gap_days in rows:
             # Non-IT jobs are hidden from the feed and keep no description on purpose; one employer's burst of
             # them (Starbucks' 1,119 store jobs at once, read 300 descriptions a fetch) is not an adapter breaking.
-            if baseline or role == "other":
+            # Nor is a board catching up after days without a good check (Koch's and NVA's Avature search pages,
+            # fixed 2026-12-13, saved 1,113 undated jobs the next day): found after a gap of over a day.
+            if baseline or role == "other" or (gap_days is not None and gap_days > CATCH_UP_DAYS):
                 continue
             f = out.setdefault(ats, {k: 0 for k in ("jobs", *DRIFT_FIELDS)})
             f["jobs"] += 1

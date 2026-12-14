@@ -111,7 +111,7 @@ def test_jobs_with_no_pay_text_are_fine(session):
 
 
 def _jobs(session, ats: str, n: int, age: timedelta, *, described=True, place=True, posted=True, it_role="tech",
-          baseline=False):
+          baseline=False, gap_days=None):
     from app.models import Company, Job, JobLocation
 
     c = session.query(Company).filter_by(ats=ats).first()
@@ -125,7 +125,7 @@ def _jobs(session, ats: str, n: int, age: timedelta, *, described=True, place=Tr
         j = Job(company_id=c.id, external_id=f"{ats}{i}", title=f"Engineer {i}", url=f"https://x/{ats}/{i}",
                 description="text" * 30 if described else "", described=described, it_role=it_role,
                 posted_at=at if posted else None, baseline=baseline, fingerprint=f"{ats}{i}", first_seen_at=at,
-                last_seen_at=at)
+                last_seen_at=at, listed_earliest=at - timedelta(days=gap_days) if gap_days else None)
         session.add(j)
         session.flush()
         if place:
@@ -160,6 +160,16 @@ def test_a_burst_of_non_it_jobs_waiting_for_descriptions_does_not_warn(session):
     _jobs(session, "eightfold", 50, timedelta(hours=5))
     _jobs(session, "eightfold", 200, timedelta(hours=4), described=False, it_role="other")
     assert health.check_derived_drift(session, datetime.now(timezone.utc)).level == "ok"
+
+
+def test_a_board_catching_up_after_days_without_a_check_does_not_warn(session):
+    """Koch's and NVA's Avature boards failed for a week; the day after the fix they saved 1,113 jobs read from
+    search pages, which carry no date. Jobs found after a gap of over a day are a catch-up, not drift."""
+    _jobs(session, "avature", 100, timedelta(days=3))
+    _jobs(session, "avature", 60, timedelta(hours=5), posted=False, gap_days=7)
+    assert health.check_derived_drift(session, datetime.now(timezone.utc)).level == "ok"
+    _jobs(session, "avature", 60, timedelta(hours=4), posted=False, gap_days=0.02)  # a usual gap: still drift
+    assert health.check_derived_drift(session, datetime.now(timezone.utc)).level == "warn"
 
 
 def test_small_samples_first_scans_and_fields_never_filled_do_not_warn(session):
