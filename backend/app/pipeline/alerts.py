@@ -67,6 +67,8 @@ def jobs_for(session, user: User, prefs: UserPrefs, now: datetime) -> list[Job]:
             continue
         if prefs.exclude_senior and j.exp_level == "senior":
             continue
+        if prefs.alert_min_pay and j.pay_year is not None and j.pay_year < prefs.alert_min_pay:
+            continue  # states pay, and it tops out below the user's floor (no stated pay: kept)
         out.append(j)
         if len(out) >= MAX_JOBS:
             break

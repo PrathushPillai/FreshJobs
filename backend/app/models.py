@@ -90,6 +90,10 @@ class Job(Base):
               sqlite_where=text("closed_at IS NULL AND valid_through IS NOT NULL")),
         # Jobs that state pay, by yearly pay: a range read gives the ids (rowid in the entry), index-only.
         Index("ix_jobs_pay_year", "pay_year", sqlite_where=text("pay_year IS NOT NULL")),
+        # "Highest pay" sort: walked like the feed's sort indexes, but holds only jobs that state pay (partial).
+        Index("ix_jobs_by_pay", "closed_at", "is_repost", "pay_year", "first_seen_at", "listed_at", "no_sponsor",
+              "remote", "exp_level", "min_years", "h1b_filings", "role_match", "it_role",
+              sqlite_where=text("pay_year IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -226,6 +230,8 @@ class UserPrefs(Base):
     email_alerts: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_frequency: Mapped[str] = mapped_column(String(10), default="instant")  # instant (at most hourly) | hourly | daily
     alert_min_score: Mapped[int | None] = mapped_column(Integer)  # only jobs whose resume match is at least this
+    # Leave out jobs whose stated pay tops out below this a year (Job.pay_year); jobs that state no pay are kept.
+    alert_min_pay: Mapped[int | None] = mapped_column(Integer)
     alert_daily_cap: Mapped[int] = mapped_column(Integer, default=10)  # emails per day, at most
     last_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Jobs we found after this are new for the user's next alert; moves forward with each email (and starts at

@@ -36,6 +36,7 @@ from app import matching
 from app.pipeline import scoring
 from app.pipeline.alerts import deliver_alerts
 from app.pipeline.describe import fetch_description
+from app.pipeline.pay import per_year
 from app.pipeline.scoring import ensure_scores, get_profile, stored_scores
 from app.activity import record
 from app.admin import router as admin_router
@@ -517,6 +518,7 @@ class AlertSettingsIn(BaseModel):
     email_alerts: bool | None = None
     alert_frequency: Literal["instant", "hourly", "daily"] | None = None
     alert_min_score: int | None = Field(None, ge=0, le=100)
+    alert_min_pay: int | None = Field(None, ge=0, le=2_000_000)
     alert_daily_cap: int | None = Field(None, ge=1, le=50)
     hide_no_sponsor: bool | None = None
     exclude_senior: bool | None = None
@@ -578,7 +580,8 @@ def repeats_page(session: Session, parts: list, order: tuple, sort: str, limit: 
     if not ids:
         return []
     rows = {r.id: r for r in session.execute(
-        select(Job.id, Job.first_seen_at, Job.listed_at, Job.company_name, Job.h1b_filings).where(Job.id.in_(ids)))}
+        select(Job.id, Job.first_seen_at, Job.listed_at, Job.company_name, Job.h1b_filings, Job.pay_year)
+        .where(Job.id.in_(ids)))}
 
     def desc_nulls_last(col):
         return lambda i: (getattr(rows[i], col) is not None, getattr(rows[i], col) or 0)
@@ -589,6 +592,7 @@ def repeats_page(session: Session, parts: list, order: tuple, sort: str, limit: 
         "posted": [(lambda i: i, True), (desc_nulls_last("listed_at"), True)],
         "company": [(lambda i: rows[i].first_seen_at, True), (lambda i: rows[i].company_name or "", False)],
         "sponsor": [(lambda i: rows[i].first_seen_at, True), (desc_nulls_last("h1b_filings"), True)],
+        "pay": [(lambda i: rows[i].first_seen_at, True), (desc_nulls_last("pay_year"), True)],
     }.get(sort, [(lambda i: i, True), (lambda i: rows[i].first_seen_at, True)])
     for key, reverse in keys:
         ids.sort(key=key, reverse=reverse)
@@ -762,7 +766,7 @@ def list_jobs(
     related: bool = True,
     also: list[str] = Query([]),
     skip: list[str] = Query([]),
-    sort: Literal["newest", "posted", "company", "sponsor", "match"] = "newest",
+    sort: Literal["newest", "posted", "company", "sponsor", "match", "pay"] = "newest",
     status: Literal["open", "closed", "all"] = "open",
     countries: list[str] = Query([]),
     states: list[str] = Query([]),
@@ -885,7 +889,11 @@ def list_jobs(
             stmt = stmt.where(or_(Job.employer_kind.is_(None), Job.employer_kind == ""))
         if hide_flagged:
             stmt = stmt.where(Job.listing_flag.is_(None))
-        if pay_stated or min_pay:
+        if sort == "pay":
+            # Highest pay: only jobs that state pay, walked in ix_jobs_by_pay (partial: "pay_year IS NOT NULL"
+            # must be in the query for SQLite to use it), so a pay floor is a plain range of the same walk.
+            stmt = stmt.where(Job.pay_year >= min_pay if min_pay else Job.pay_year.is_not(None))
+        elif pay_stated or min_pay:
             # "+jobs.id": walk the sort index and check each job against the ids a range read of the partial
             # ix_jobs_pay_year gives (index-only); pay sits past the description, so reading it per row is slow.
             paid = select(Job.id).where(Job.pay_year >= min_pay if min_pay else Job.pay_year.is_not(None))
@@ -1013,6 +1021,7 @@ def list_jobs(
         # Plain DESC so ix_jobs_by_sponsor can serve it; SQLite sorts NULL (no filings) last in DESC order.
         "sponsor": (Job.h1b_filings.desc(), Job.first_seen_at.desc()),
         "match": (JobMatch.score.desc().nulls_last(), Job.listed_at.desc(), Job.id.desc()),
+        "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping
@@ -1171,14 +1180,18 @@ def _description_state(job_id: int) -> tuple[str, bool]:
         return job.url or "", len((job.description or "").strip()) >= MIN_DESCRIPTION_CHARS
 
 
-def _save_description(job_id: int, text: str) -> dict:
+def _save_description(job_id: int, text: str, pay: dict | None = None) -> dict:
     with SessionLocal() as session:
         job = _job_or_404(session, job_id)
+        if pay and pay.get("pay_min") is not None and job.pay_source != "ats":
+            job.pay_min, job.pay_max = pay["pay_min"], pay.get("pay_max")
+            job.pay_period, job.pay_currency, job.pay_source = pay.get("pay_period"), pay.get("pay_currency"), "ats"
+            job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period)
         if len(text.strip()) > len((job.description or "").strip()):
             job.description = text
             with session.no_autoflush:
-                apply_flags(session, job, get_prefs(session))  # sponsorship, OPT, E-Verify, experience
-            session.commit()
+                apply_flags(session, job, get_prefs(session))  # sponsorship, OPT, E-Verify, experience, pay
+        session.commit()
         return {"description": job.description, "fetched": True}
 
 
@@ -1190,10 +1203,11 @@ async def describe_job(job_id: int):
     if has_one:
         return {"description": None, "fetched": False}
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-        text = await fetch_description(client, url)
+        pay: dict = {}
+        text = await fetch_description(client, url, pay)
     if not text:
         return {"description": None, "fetched": False}
-    return await asyncio.to_thread(_save_description, job_id, text)
+    return await asyncio.to_thread(_save_description, job_id, text, pay)
 
 
 @app.post("/api/jobs/{job_id}/it-role")
@@ -1749,7 +1763,8 @@ def _alert_settings_out(user: User, prefs) -> dict:
     return {
         "email": user.email, "email_verified": user.email_verified_at is not None, "email_mode": email_mode(),
         "email_alerts": prefs.email_alerts, "alert_frequency": prefs.alert_frequency or "instant",
-        "alert_min_score": prefs.alert_min_score, "alert_daily_cap": prefs.alert_daily_cap or 10,
+        "alert_min_score": prefs.alert_min_score, "alert_min_pay": prefs.alert_min_pay,
+        "alert_daily_cap": prefs.alert_daily_cap or 10,
         "hide_no_sponsor": prefs.hide_no_sponsor, "exclude_senior": prefs.exclude_senior,
         "roles": prefs.include_keywords, "last_alert_at": prefs.last_alert_at,
     }
@@ -1771,10 +1786,11 @@ def write_alert_settings(body: AlertSettingsIn, session: Session = Depends(get_s
     switching_on = changes.get("email_alerts") is True and not prefs.email_alerts
     if switching_on and user.email_verified_at is None:
         raise HTTPException(400, "Confirm your email address first: we sent you a link when you signed up.")
-    if "alert_min_score" in changes and changes["alert_min_score"] == 0:
-        changes["alert_min_score"] = None
+    for k in ("alert_min_score", "alert_min_pay"):
+        if k in changes and changes[k] == 0:
+            changes[k] = None
     for k, v in changes.items():
-        if v is not None or k == "alert_min_score":
+        if v is not None or k in ("alert_min_score", "alert_min_pay"):
             setattr(prefs, k, v)
     if switching_on:
         prefs.alert_watermark = datetime.now(timezone.utc)

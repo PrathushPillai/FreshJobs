@@ -178,6 +178,8 @@ def send_alerts_on(user, prefs) -> bool:
     extras = []
     if prefs.alert_min_score:
         extras.append(f"only jobs matching your resume {prefs.alert_min_score}% or better")
+    if getattr(prefs, "alert_min_pay", None):
+        extras.append(f"leaving out jobs that state pay below ${prefs.alert_min_pay // 1000}K a year")
     if prefs.hide_no_sponsor:
         extras.append("leaving out jobs that rule out sponsorship")
     body = (f"<p style='margin:0 0 14px;'>You'll get new jobs for <b>{escape(roles)}</b>, "

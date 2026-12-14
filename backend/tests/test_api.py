@@ -679,6 +679,61 @@ def test_pay_filters_keep_jobs_that_state_pay(client, session):
     assert (item["pay_min"], item["pay_max"], item["pay_period"]) == (40, 50, "hour")
 
 
+def test_highest_pay_sort_lists_jobs_that_state_pay_best_paid_first(client, session):
+    from sqlalchemy import update
+
+    session.execute(update(Job).where(Job.title == "Data Analyst").values(
+        pay_min=40, pay_max=50, pay_period="hour", pay_year=104000))
+    session.execute(update(Job).where(Job.title == "Senior Software Engineer").values(
+        pay_min=180000, pay_max=220000, pay_period="year", pay_year=220000))
+    session.commit()
+    base = {"alert_roles_only": False, "sort": "pay"}
+
+    def in_order(params):
+        resp = client.get("/api/jobs", params=params)
+        assert resp.status_code == 200, resp.text
+        return [j["title"] for j in resp.json()["items"]]
+
+    assert in_order(base) == ["Senior Software Engineer", "Data Analyst"]
+    assert in_order({**base, "min_pay": 150000}) == ["Senior Software Engineer"]
+    # with repeats shown (the merged two-part page) the order holds too
+    assert in_order({**base, "show_reposts": True, "repeat_kinds": ["repost"]})[:2] == \
+        ["Senior Software Engineer", "Data Analyst"]
+
+
+def test_highest_pay_sort_walks_the_pay_sort_index(session):
+    from sqlalchemy import text as sql
+
+    plan = " ".join(r[-1] for r in session.execute(sql(
+        "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE closed_at IS NULL AND is_repost IS 0 AND pay_year IS NOT NULL "
+        "AND it_role IS NOT 'other' ORDER BY pay_year DESC, first_seen_at DESC LIMIT 50")))
+    assert "ix_jobs_by_pay" in plan and "TEMP B-TREE" not in plan
+
+
+def test_alert_pay_floor_leaves_out_only_jobs_stating_less(client, session):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import User, UserPrefs
+    from app.pipeline.alerts import jobs_for
+
+    now = datetime.now(timezone.utc)
+    session.query(Job).update({Job.role_match: True, Job.us_eligible: True, Job.baseline: False,
+                               Job.first_seen_at: now, Job.pay_year: None})
+    session.query(Job).filter(Job.title == "Data Analyst").update({Job.pay_year: 80000})
+    session.query(Job).filter(Job.title == "Senior Software Engineer").update({Job.pay_year: 220000})
+    user = User(email="pay@example.com", password_hash="x", unsubscribe_token="t-pay")
+    session.add(user)
+    session.flush()
+    prefs = UserPrefs(user_id=user.id, include_keywords=["analyst", "engineer", "scientist", "developer"],
+                      exclude_keywords=[], alert_watermark=now - timedelta(hours=1), alert_min_pay=150000,
+                      hide_no_sponsor=False, exclude_senior=False)
+    session.add(prefs)
+    session.commit()
+    got = [j.title for j in jobs_for(session, user, prefs, now)]
+    assert "Data Analyst" not in got and "Senior Software Engineer" in got
+    assert len(got) > 1  # jobs that state no pay are kept
+
+
 def test_pay_filter_reads_only_the_pay_index(session):
     from sqlalchemy import text as sql
 

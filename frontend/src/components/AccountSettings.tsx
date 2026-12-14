@@ -131,6 +131,20 @@ export function AlertsCard() {
             <p className="text-xs text-slate-500">Uses your resume in My profile. Leave at “Any” to get every new job for your roles.</p>
           </div>
           <label className="block">
+            <span className="mb-1 block text-sm font-semibold text-slate-700">Pay at least</span>
+            <select
+              value={s.alert_min_pay ?? 0}
+              onChange={(e) => set({ alert_min_pay: Number(e.target.value) || null })}
+              className="w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-brand-500"
+              aria-label="Minimum pay a year"
+            >
+              {[0, 60000, 80000, 100000, 120000, 150000, 180000, 200000].map((v) => (
+                <option key={v} value={v}>{v ? `$${v / 1000}K a year` : 'Any pay'}</option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">Leaves out jobs that state pay below this. Jobs that don't say are still sent.</span>
+          </label>
+          <label className="block">
             <span className="mb-1 block text-sm font-semibold text-slate-700">At most</span>
             <select
               value={s.alert_daily_cap}

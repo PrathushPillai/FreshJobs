@@ -270,6 +270,7 @@ export interface AlertSettings {
   email_alerts: boolean
   alert_frequency: AlertFrequency
   alert_min_score: number | null
+  alert_min_pay: number | null
   alert_daily_cap: number
   hide_no_sponsor: boolean
   exclude_senior: boolean
@@ -444,7 +445,7 @@ export interface JobQuery {
   related?: boolean
   also?: string[]
   skip?: string[]
-  sort?: 'newest' | 'posted' | 'company' | 'sponsor' | 'match'
+  sort?: 'newest' | 'posted' | 'company' | 'sponsor' | 'match' | 'pay'
   countries?: string[]
   states?: string[]
   cities?: string[]
@@ -708,7 +709,7 @@ export const api = {
   adminSupportStatus: (id: number, status: 'open' | 'done') =>
     request<{ ok: boolean }>(`/api/admin/support/${id}`, { method: 'POST', body: JSON.stringify({ status }) }),
   alertSettings: () => request<AlertSettings>('/api/alerts/settings'),
-  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior'>>) =>
+  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_min_pay' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior'>>) =>
     request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
 }

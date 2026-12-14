@@ -32,6 +32,7 @@ const SORTS = [
   { value: 'posted', label: 'Most recently posted' },
   { value: 'newest', label: 'Most recently found' },
   { value: 'sponsor', label: 'Most H-1B filings' },
+  { value: 'pay', label: 'Highest pay (jobs that show pay)' },
   { value: 'company', label: 'Company A–Z' },
 ] as const
 const EXP_LEVELS: ExpLevel[] = ['entry', 'mid', 'senior']
