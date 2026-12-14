@@ -71,3 +71,20 @@ async def test_json_ld_description_escaped_twice_loses_its_tags():
     async with httpx.AsyncClient() as client:
         text = await fetch_description(client, "https://jobs.tjx.com/global/en/job/REQ1")
     assert "<" not in text and "At TJX" in text
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_on_demand_description_brings_the_postings_pay():
+    respx.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs/123").mock(return_value=httpx.Response(200, json={
+        "content": "&lt;p&gt;Greenhouse text&lt;/p&gt;",
+        "pay_input_ranges": [{"min_cents": 15000000, "max_cents": 18000000, "currency_type": "USD", "title": "US Salary"}]}))
+    page = ('<script type="application/ld+json">{"@type":"JobPosting","description":"<p>From the page</p>",'
+            '"baseSalary":{"currency":"USD","value":{"minValue":30,"maxValue":40,"unitText":"HOUR"}}}</script>')
+    respx.get("https://careers.example.com/jobs/9").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        gh, ld = {}, {}
+        await fetch_description(client, "https://job-boards.greenhouse.io/acme/jobs/123", gh)
+        await fetch_description(client, "https://careers.example.com/jobs/9", ld)
+    assert (gh["pay_min"], gh["pay_max"], gh["pay_period"]) == (150000, 180000, "year")
+    assert (ld["pay_min"], ld["pay_max"], ld["pay_period"]) == (30, 40, "hour")

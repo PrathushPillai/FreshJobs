@@ -18,7 +18,9 @@ import httpx
 
 from app.pipeline.liveness import _workday_api
 from app.pipeline.normalize import html_to_text
-from app.sources.http_util import json_ld_jobs
+from app.sources.greenhouse import greenhouse_pay
+from app.sources.http_util import json_ld_jobs, ld_pay
+from app.sources.lever import lever_pay
 from app.sources import phenom
 from app.sources.lever import lever_description
 
@@ -29,8 +31,11 @@ _TAG = re.compile(r"</?(?:p|div|br|li|ul|span|strong|b)(?:\s[^>]*)?/?>", re.I)
 _SKIP = ("linkedin.com", "indeed.com", "glassdoor.com")
 
 
-async def fetch_description(client: httpx.AsyncClient, url: str) -> str | None:
-    """The job's description as plain text, or None if the source gave none."""
+async def fetch_description(client: httpx.AsyncClient, url: str, pay: dict | None = None) -> str | None:
+    """The job's description as plain text, or None if the source gave none. `pay`, if given, receives the
+    posting's own pay fields where the source has them (Greenhouse pay ranges, Lever salaryRange, JSON-LD
+    baseSalary): the job panel's on-demand description fills pay too."""
+    pay = pay if pay is not None else {}
     p = urlparse(url or "")
     host = (p.hostname or "").lower()
     if not host or any(host == h or host.endswith("." + h) for h in _SKIP):
@@ -44,10 +49,15 @@ async def fetch_description(client: httpx.AsyncClient, url: str) -> str | None:
             return None
         if host == "jobs.lever.co" and (m := _LEVER.match(p.path)):
             r = await client.get(f"https://api.lever.co/v0/postings/{m.group(1)}/{m.group(2)}")
-            return (lever_description(r.json()) or None) if r.status_code == 200 else None
+            if r.status_code != 200:
+                return None
+            pay.update(lever_pay(r.json().get("salaryRange")))
+            return lever_description(r.json()) or None
         if host.endswith("greenhouse.io") and (m := _GREENHOUSE.match(p.path)):
-            r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{m.group(1)}/jobs/{m.group(2)}")
+            r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{m.group(1)}/jobs/{m.group(2)}",
+                                 params={"pay_transparency": "true"})
             if r.status_code == 200:
+                pay.update(greenhouse_pay(r.json().get("pay_input_ranges")))
                 return html_to_text(html.unescape(r.json().get("content") or "")) or None  # it's HTML-escaped
         r = await client.get(url)
         if r.status_code != 200:
@@ -57,6 +67,7 @@ async def fetch_description(client: httpx.AsyncClient, url: str) -> str | None:
             if _TAG.search(text):  # HTML escaped twice (TJX's Phenom pages): one pass leaves the tags as text
                 text = html_to_text(text)
             if text.strip():
+                pay.update(ld_pay(posting))
                 return text
         if phenom.PAGE_MARKER.search(r.text):
             job = ((phenom.ddo(r.text).get("jobDetail") or {}).get("data") or {}).get("job") or {}
