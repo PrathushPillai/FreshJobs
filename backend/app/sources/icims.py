@@ -132,6 +132,7 @@ class ICIMSAdapter(Adapter):
             job.posted_at = parse_iso(posting.get("datePosted"))
             job.valid_through = parse_deadline(posting.get("validThrough"))  # mostly datePosted + 1 year: dropped
             job.department = posting.get("occupationalCategory") or ""
+            http_util.set_ld_pay(job, posting)
             job.remote = job.remote or posting.get("jobLocationType") == "TELECOMMUTE"
             if posting.get("url"):
                 job.url = posting["url"]

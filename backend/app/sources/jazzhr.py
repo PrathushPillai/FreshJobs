@@ -18,7 +18,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
-from app.sources.http_util import json_ld_jobs, ld_locations
+from app.sources.http_util import json_ld_jobs, ld_locations, set_ld_pay
 
 SITEMAP = "http://app.jazz.co/feeds/google/xml/{n}"
 MAX_SITEMAPS = 20
@@ -54,6 +54,7 @@ def _with_details(job: NormalizedJob, page: str) -> NormalizedJob:
     job.description = html_to_text(str(p.get("description") or ""))
     job.posted_at = parse_iso(str(p.get("datePosted") or ""))
     job.valid_through = parse_deadline(p.get("validThrough"))
+    set_ld_pay(job, p)
     return job
 
 

@@ -628,3 +628,16 @@ def test_avature_place_a_few_lines_into_a_block_or_from_json_ld():
           '{"@type": "JobPosting", "title": "Test Engineer", "jobLocation": {"@type": "Place", "address": '
           '{"addressLocality": "Columbia", "addressRegion": "MD", "addressCountry": "US"}}}</script>')
     assert avature.parse_job_page(ld, "3005")["locations"] == ["Columbia, MD, US"]
+
+
+def test_avature_fieldset_labels_state_first_headers_and_location_s():
+    from app.sources.avature import parse_job_page
+
+    uop = ('<h3>General Information</h3><div class="fieldSet"><p class="fieldSetLabel">Location:</p>'
+           '<div class="fieldSetValue">US-AZ - Phoenix</div></div>')
+    assert parse_job_page(uop, "1")["locations"] == ["US-AZ - Phoenix"]
+    frequentis = ('<div class="jobInfo"><h2 class="jobName">Test Engineer</h2>'
+                  '<div class=" moreDetail taUppercase"><span>Maryland, Columbia </span><span>FREQUENTIS USA</span></div></div>')
+    assert parse_job_page(frequentis, "2")["locations"] == ["Columbia, Maryland"]
+    bnc = '<div class="article__content__view__field"><div>Location(s): Saint-Jean-Sur-Richelieu</div></div>'
+    assert parse_job_page(bnc, "3")["locations"] == ["Saint-Jean-Sur-Richelieu"]

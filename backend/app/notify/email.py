@@ -18,6 +18,7 @@ from html import escape
 
 from app.config import settings
 from app.models import Job
+from app.pipeline.pay import pay_label
 
 log = logging.getLogger(__name__)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
@@ -259,6 +260,9 @@ def _job_card(group: list[Job], match: dict | None, now: datetime) -> tuple[str,
     chips = []
     if match:
         chips.append(_match_chip(match["score"]))
+    pay = pay_label(j.pay_min, j.pay_max, j.pay_period)
+    if pay:
+        chips.append(_chip(pay, "#065f46", "#d1fae5"))
     if j.sponsors_text:
         chips.append(_chip("Says it sponsors", "#065f46", "#d1fae5"))
     if j.student_visa == "welcome":
@@ -281,7 +285,7 @@ def _job_card(group: list[Job], match: dict | None, now: datetime) -> tuple[str,
   <div style="margin-top:6px;"><a href="{escape(j.url)}" style="display:inline-block;background:{BRAND};color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:8px 16px;border-radius:999px;">Apply ↗</a></div>
 </td></tr></table></td></tr></table>"""
     text = f"{j.title} | {company} | {_places(group)}" + (f" | posted {posted}" if posted else "") + \
-        (f" | {match['score']}% match" if match else "") + f"\n  {j.url}"
+        (f" | {match['score']}% match" if match else "") + (f" | {pay}" if pay else "") + f"\n  {j.url}"
     return html, text
 
 

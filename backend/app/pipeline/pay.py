@@ -126,6 +126,25 @@ def per_year(pay_min: float | None, pay_max: float | None, period: str | None) -
     return round((pay_max or pay_min) * PER_YEAR.get(period or "year", 1), 2)
 
 
+def pay_label(pay_min: float | None, pay_max: float | None, period: str | None) -> str | None:
+    """"$266K–$385K / yr", "$45–$60 / hr" (the frontend's statedPay); None when no pay is stated."""
+    if pay_min is None:
+        return None
+
+    def one(n: float) -> str:
+        if n >= 1_000_000:
+            return f"${n / 1_000_000:.1f}M"
+        if n >= 10_000:
+            return f"${round(n / 1000)}K"
+        if n >= 1000:
+            return f"${n / 1000:.1f}".rstrip("0").rstrip(".") + "K"
+        return f"${round(n, 2):g}"
+
+    unit = {"year": "yr", "month": "mo", "week": "wk", "day": "day", "hour": "hr"}.get(period or "year", "yr")
+    span = f"{one(pay_min)}–{one(pay_max)}" if pay_max is not None and pay_max > pay_min else one(pay_min)
+    return f"{span} / {unit}"
+
+
 def stated_pay(text: str | None) -> tuple[float, float, str] | None:
     """(low, high, period) of the pay a description states, or None: its plausible pay figures in one period (the
     first one's), from the lowest low to the highest high (a range per city counts as one span). A figure whose

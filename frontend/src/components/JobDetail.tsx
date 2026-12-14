@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
-import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
+import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { TailorPanel } from './ResumeAts'
 
@@ -210,6 +210,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
   if (!j) return null
   const closed = !!j.closed_at || closedNow
   const role = j.h1b_roles?.match
+  const vsH1b = payVsH1b(j, role)
   const sponsorText = { likely: 'Likely sponsors', possible: 'May sponsor', unlikely: 'No sponsor record', ruled_out: 'Rules it out' }[j.sponsor_likely] ?? '—'
   const sponsorTone = j.sponsor_likely === 'likely' ? 'text-emerald-700' : j.sponsor_likely === 'possible' ? 'text-teal-700' : j.sponsor_likely === 'ruled_out' ? 'text-rose-700' : 'text-slate-500'
   const expText = j.min_years != null ? `${j.min_years}+ years` : j.exp_level && j.exp_level !== 'unknown' ? j.exp_level.replace('_', ' ').replace(/^./, (c) => c.toUpperCase()) : 'Not stated'
@@ -284,7 +285,9 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             : j.h1b_filings ? `${j.h1b_filings.toLocaleString()} H-1B filings` : j.everify === 'yes' ? 'E-Verify enrolled, no H-1B record' : 'no H-1B filings found'} />
         <Glance label="Experience" value={expText} sub={j.seniority && j.seniority !== 'unknown' ? `${j.seniority} level` : 'from the posting'} />
         {statedPay(j)
-          ? <Glance label="Pay" value={statedPay(j)} sub={role?.median_wage ? `posting · H-1B median ${money(role.median_wage)}` : j.pay_source === 'ats' ? 'from the posting' : 'stated in the description'} />
+          ? <Glance label="Pay" value={statedPay(j)}
+              sub={vsH1b ? <span className={vsH1b.tone === 'low' ? 'text-amber-700' : vsH1b.tone === 'high' ? 'text-emerald-700' : ''}>{vsH1b.text}</span>
+                : j.pay_source === 'ats' ? 'from the posting' : 'stated in the description'} />
           : <Glance label="Typical pay" value={role?.median_wage ? money(role.median_wage) : '—'} sub={role?.median_wage ? 'H-1B median, this role' : 'no pay stated, no H-1B wages'} />}
         <Glance label="Your match" value={j.match ? <span className="flex items-center gap-2"><MatchRing score={j.match.score} size={28} /> {Math.round(j.match.score)}</span> : '—'}
           sub={j.match ? 'from your resume' : 'upload a resume'} />
@@ -459,7 +462,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
 
 type Tab = 'job' | 'visa' | 'fit' | 'company'
 
-function Glance({ label, value, sub }: { label: string; value: ReactNode; sub: string }) {
+function Glance({ label, value, sub }: { label: string; value: ReactNode; sub: ReactNode }) {
   return (
     <div className="rounded-2xl bg-white p-3 ring-1 ring-slate-200/80">
       <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</p>

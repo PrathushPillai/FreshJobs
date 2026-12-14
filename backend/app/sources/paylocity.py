@@ -163,6 +163,7 @@ class PaylocityAdapter(Adapter):
                 posting = http_util.json_ld_job(detail.text)
                 job.description = html_to_text(posting.get("description") or "") or page_description(detail.text)
                 job.locations = http_util.ld_locations(posting) or job.locations
+                http_util.set_ld_pay(job, posting)
             return job
 
         kept = [j for j in listed if (j.get("JobTitle") or "").strip() and not outside_us([_place(j)])]

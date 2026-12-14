@@ -205,6 +205,7 @@ class RadancyAdapter(Adapter):
             job.locations = http_util.ld_locations(posting) or job.locations
             job.posted_at = parse_iso(posting.get("datePosted"))
             job.remote = job.remote or posting.get("jobLocationType") == "TELECOMMUTE"
+            http_util.set_ld_pay(job, posting)
             return job
 
         wanted = [j for j in listed if maybe_us(j["city"], places)]

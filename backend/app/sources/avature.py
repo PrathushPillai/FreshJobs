@@ -73,6 +73,11 @@ _DIV = re.compile(r"<(/?)div\b[^>]*>", re.I)
 _DL_FIELD = re.compile(
     r'<dl\s+class="article__content__view__field(?:\s[^"]*)?"[^>]*>\s*(?:<dt[^>]*>(.*?)</dt>)?\s*<dd[^>]*>(.*?)</dd>',
     re.S | re.I)
+# University of Phoenix: <p class="fieldSetLabel">Location:</p> <div class="fieldSetValue">US-AZ - Phoenix</div>.
+_FIELDSET = re.compile(r'<p\s+class="fieldSetLabel"[^>]*>(.*?)</p>\s*<div\s+class="fieldSetValue"[^>]*>(.*?)</div>',
+                       re.S | re.I)
+# Frequentis: the header's first <span> under "moreDetail" is the place, state first ("Maryland, Columbia").
+_MORE_DETAIL_PLACE = re.compile(r'<div\s+class="[^"]*\bmoreDetail\b[^"]*"[^>]*>\s*<span>(.*?)</span>', re.S | re.I)
 _ITEM_PAIR = re.compile(r'<span\s+data-map="item-title"[^>]*>(.*?)</span>\s*<span\s+data-map="item-value"[^>]*>(.*?)</span>',
                         re.S | re.I)
 _RICH_DESCRIPTION = re.compile(r'<div\s+class="article__content[^"]*"[^>]*itemprop="description"[^>]*>(.*?)</div>\s*</article>',
@@ -193,6 +198,10 @@ def page_fields(html: str) -> list[tuple[str, str]]:
         value = html_to_text(value_html).strip()
         if value:
             out.append((html_to_text(label_html or "").strip(), value))
+    for label_html, value_html in _FIELDSET.findall(html):
+        value = html_to_text(value_html).strip()
+        if value:
+            out.append((html_to_text(label_html).strip(), value))
     for label_html, value_html in _ITEM_PAIR.findall(html):
         value = html_to_text(value_html).strip()
         if value:
@@ -204,7 +213,19 @@ def page_fields(html: str) -> list[tuple[str, str]]:
     return out
 
 
-_INLINE_KEY = re.compile(r"(locations?|state|province|country)\s*(?::\s*(.*))?$", re.I)  # "Label: value" or "Label"
+_INLINE_KEY = re.compile(r"(locations?(?:\(s\))?|state|province|country)\s*(?::\s*(.*))?$", re.I)  # "Label: value" or "Label"
+
+
+def state_first(place: str) -> str:
+    """"Maryland, Columbia" -> "Columbia, Maryland": a US state written before its city (Frequentis), which the
+    place parser would otherwise read as a state and a country-like word."""
+    from app.pipeline.filters import US_STATES
+
+    parts = [p.strip() for p in place.split(",")]
+    names = {n.lower() for n in US_STATES.values()} if isinstance(US_STATES, dict) else set()
+    if len(parts) == 2 and parts[0].lower() in names and parts[1].lower() not in names:
+        return f"{parts[1]}, {parts[0]}"
+    return place
 
 
 def inline_places(value: str) -> list[str]:
@@ -289,6 +310,8 @@ def parse_job_page(html: str, job_id: str) -> dict:
                     break
             if locations:
                 break
+    if not locations and (more := _MORE_DETAIL_PLACE.search(html)):
+        locations = [state_first(t) for t in [html_to_text(more.group(1)).strip()] if t and len(t) <= 80]
     if not locations:  # the page's JSON-LD (University of Phoenix, Frequentis, Maximus, Mettler Toledo, Slalom)
         locations = [p for p in http_util.ld_locations(http_util.json_ld_job(html)) if p]
 

@@ -73,3 +73,35 @@ def test_pay_a_year_is_the_top_of_the_range():
     assert per_year(40, 50, "hour") == 104000
     assert per_year(150000, None, "year") == 150000
     assert per_year(None, None, None) is None
+
+
+def test_json_ld_base_salary_in_any_of_its_shapes():
+    from app.sources.http_util import ld_pay
+    rng = {"baseSalary": {"@type": "MonetaryAmount", "currency": "USD", "value": {
+        "@type": "QuantitativeValue", "minValue": 120000, "maxValue": "150,000", "unitText": "YEAR"}}}
+    assert ld_pay(rng) == {"pay_min": 120000, "pay_max": 150000, "pay_period": "year", "pay_currency": "USD"}
+    hourly = {"baseSalary": {"currency": "USD", "value": {"value": 32.5, "unitText": "HOUR"}}}
+    assert ld_pay(hourly) == {"pay_min": 32.5, "pay_max": 32.5, "pay_period": "hour", "pay_currency": "USD"}
+    mislabelled = {"baseSalary": {"currency": "USD", "value": {"minValue": 40, "maxValue": 55, "unitText": "YEAR"}}}
+    assert ld_pay(mislabelled)["pay_period"] == "hour"
+    assert ld_pay({"baseSalary": {"currency": "EUR", "value": {"minValue": 60000, "unitText": "YEAR"}}}) == {}
+    assert ld_pay({"baseSalary": {"currency": "USD", "value": {"minValue": 0, "maxValue": 0}}}) == {}  # placeholder
+    assert ld_pay({"baseSalary": {"currency": "USD", "value": {"minValue": 1, "unitText": "MONTH"}}}) == {}
+    assert ld_pay({}) == {} and ld_pay({"baseSalary": "Competitive"}) == {}
+
+
+def test_jazzhr_page_pay_reaches_the_job():
+    from app.sources.jazzhr import _from_url, _with_details
+    page = ('<script type="application/ld+json">{"@type": "JobPosting", "title": "Data Engineer", "description": "x",'
+            ' "baseSalary": {"currency": "USD", "value": {"minValue": 90000, "maxValue": 110000, "unitText": "YEAR"}}}'
+            '</script>')
+    job = _with_details(_from_url("acme", "job_1", "data-engineer"), page)
+    assert (job.pay_min, job.pay_max, job.pay_period) == (90000, 110000, "year")
+
+
+def test_pay_label_reads_like_the_feed():
+    from app.pipeline.pay import pay_label
+    assert pay_label(266000, 385000, "year") == "$266K–$385K / yr"
+    assert pay_label(45, 60, "hour") == "$45–$60 / hr"
+    assert pay_label(32.5, None, "hour") == "$32.5 / hr"
+    assert pay_label(None, None, None) is None

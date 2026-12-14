@@ -141,6 +141,25 @@ export function statedPay(j: { pay_min?: number | null; pay_max?: number | null;
   return `${range} / ${unit}`
 }
 
+const PER_YEAR: Record<string, number> = { hour: 2080, day: 260, week: 52, month: 12, year: 1 }
+
+/** The posting's pay against this employer's own H-1B offers for the role (the DOL wages it filed): an offer well
+ * under what it usually files at is worth asking about, since an H-1B must pay at least the filed wage. */
+export function payVsH1b(
+  j: { pay_min?: number | null; pay_max?: number | null; pay_period?: string | null },
+  role: { median_wage: number | null; low_wage: number | null; high_wage: number | null } | null | undefined,
+): { text: string; tone: 'low' | 'high' | 'even' } | null {
+  if (j.pay_min == null || !role?.median_wage) return null
+  const f = PER_YEAR[j.pay_period ?? 'year'] ?? 1
+  const lo = j.pay_min * f
+  const hi = (j.pay_max ?? j.pay_min) * f
+  const floor = role.low_wage ?? role.median_wage * 0.85
+  const ceiling = role.high_wage ?? role.median_wage * 1.15
+  if (hi < floor) return { text: `below its usual H-1B offers (most from ${money(floor)})`, tone: 'low' }
+  if (lo > ceiling) return { text: `above its usual H-1B offers (median ${money(role.median_wage)})`, tone: 'high' }
+  return { text: `in line with its H-1B median ${money(role.median_wage)}`, tone: 'even' }
+}
+
 /** Why a job is hidden as a repeat: same job re-posted, the same job on another site, or an old job re-listed. */
 export type RepeatKind = 'repost' | 'duplicate' | 'resurfaced'
 export const REPEAT_KINDS: RepeatKind[] = ['repost', 'duplicate', 'resurfaced']

@@ -31,7 +31,7 @@ from app.pipeline.normalize import html_to_text
 from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 from app.pipeline.tech_roles import classify
 from app.sources import http_util
-from app.sources.http_util import json_ld_jobs, ld_locations
+from app.sources.http_util import json_ld_jobs, ld_locations, ld_pay
 
 MAX_JOB_PAGES = 60
 SITEMAP_PAGES_PER_FETCH = 100
@@ -91,6 +91,7 @@ def _from_ld(p: dict, page_url: str) -> NormalizedJob | None:
         description=html_to_text(htmllib.unescape(str(p.get("description") or ""))),
         posted_at=parse_iso(str(p.get("datePosted") or "")),
         valid_through=parse_deadline(p.get("validThrough")),
+        **ld_pay(p),
     )
 
 
