@@ -274,6 +274,7 @@ export interface AlertSettings {
   alert_daily_cap: number
   hide_no_sponsor: boolean
   exclude_senior: boolean
+  tracker_reminders: boolean
   roles: string[]
   last_alert_at: string | null
   confirmation_sent?: boolean
@@ -419,6 +420,8 @@ export interface Application {
   created_at: string
   updated_at: string
   job_closed: boolean | null
+  job_closed_at: string | null
+  follow_up_on: string | null
 }
 
 export interface Facet {
@@ -438,6 +441,14 @@ export interface RecruiterInfo {
     cached?: boolean
     contacts?: { name: string | null; email: string; position: string | null; department: string | null; linkedin: string | null; confidence: number | null }[]
   } | null
+}
+
+/** Ask FreshJobs: a sentence turned into the Feed's filters (POST /api/ask). */
+export interface AskResult {
+  q: string
+  filters: Partial<JobQuery> & { countries: string[] }
+  summary: string
+  asks_left: number | null
 }
 
 export interface JobQuery {
@@ -650,7 +661,7 @@ export const api = {
   applications: () => request<Application[]>('/api/applications'),
   track: (body: Partial<Application> & { job_id?: number }) =>
     request<Application>('/api/applications', { method: 'POST', body: JSON.stringify(body) }),
-  updateApplication: (id: number, body: Partial<Pick<Application, 'status' | 'notes' | 'contact' | 'applied_at'>>) =>
+  updateApplication: (id: number, body: Partial<Pick<Application, 'status' | 'notes' | 'contact' | 'applied_at' | 'follow_up_on'>>) =>
     request<Application>(`/api/applications/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteApplication: (id: number) => request<void>(`/api/applications/${id}`, { method: 'DELETE' }),
   companies: (q = '', limit = 200) => request<Company[]>(`/api/companies?${toParams({ q, limit })}`),
@@ -709,8 +720,9 @@ export const api = {
   adminSupportStatus: (id: number, status: 'open' | 'done') =>
     request<{ ok: boolean }>(`/api/admin/support/${id}`, { method: 'POST', body: JSON.stringify({ status }) }),
   alertSettings: () => request<AlertSettings>('/api/alerts/settings'),
-  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_min_pay' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior'>>) =>
+  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_min_pay' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior' | 'tracker_reminders'>>) =>
     request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  ask: (text: string) => request<AskResult>('/api/ask', { method: 'POST', body: JSON.stringify({ text }) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
 }
 

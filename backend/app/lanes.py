@@ -117,6 +117,9 @@ def poll_lane(lane: str) -> dict:
     if lane == "fast":
         scoring.refresh_in_background()  # score this poll's new jobs against each resume
         deliver_alerts()  # each user's due alerts (opt-in, per their frequency and daily cap)
+        from app.pipeline.reminders import deliver_reminders
+
+        deliver_reminders()  # tracker follow-ups due today (once a morning)
     return summary
 
 

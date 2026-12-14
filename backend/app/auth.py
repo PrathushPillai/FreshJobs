@@ -505,7 +505,7 @@ _BAD_LINK = ("That unsubscribe link isn't valid.", "Log in and switch alerts off
 
 
 @router.get("/api/alerts/unsubscribe", response_class=HTMLResponse)
-def unsubscribe_page(token: str = "", db: Session = Depends(get_session)):
+def unsubscribe_page(token: str = "", what: str = "alerts", db: Session = Depends(get_session)):
     """The link in an alert email asks first and changes nothing: mail scanners open every link in a message (Microsoft
     cloud addresses fetched it seconds after each alert, 2026-11-14), and a GET that unsubscribed would switch alerts
     off behind the reader's back. The button POSTs back here with confirm=1."""
@@ -515,21 +515,33 @@ def unsubscribe_page(token: str = "", db: Session = Depends(get_session)):
     from html import escape
     from urllib.parse import quote
 
-    action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1")
+    reminders = what == "reminders"
+    action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1" + ("&what=reminders" if reminders else ""))
     button = (f"<form method='post' action='{action}' style='margin:20px 0 0'><button type='submit' "
               "style='background:#6d28d9;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-size:15px;"
               "font-weight:700;cursor:pointer'>Unsubscribe</button></form>")
+    if reminders:
+        return _page("Stop follow-up reminders?", "You'll get no more emails about applications due a follow-up. "
+                     "You can switch them back on in the Tracker.", extra_html=button.replace(">Unsubscribe<", ">Stop reminders<"))
     return _page("Stop FreshJobs alerts?", "You'll get no more job alert emails. You can switch them back on in My profile.",
                  extra_html=button)
 
 
 @router.post("/api/alerts/unsubscribe")
-def unsubscribe(token: str = "", confirm: bool = False, db: Session = Depends(get_session)):
+def unsubscribe(token: str = "", confirm: bool = False, what: str = "alerts", db: Session = Depends(get_session)):
     """Turns alerts off: the confirm page's button (confirm=1, answers with a page), or a mail app's RFC 8058 one-click
     POST to the List-Unsubscribe link (answers JSON)."""
     user = _unsubscriber(db, token)
     if user is None:
         return _page(*_BAD_LINK, status=400) if confirm else Response(status_code=400)
+    if what == "reminders":
+        db.execute(update(UserPrefs).where(UserPrefs.user_id == user.id).values(tracker_reminders=False))
+        db.commit()
+        record("reminders_off", user.id, "confirm button" if confirm else "one-click (mail app)")
+        if not confirm:
+            return {"ok": True}
+        return _page("Reminders are off.", f"{user.email} won't get follow-up reminders any more. "
+                     "You can switch them back on in the Tracker.")
     db.execute(update(UserPrefs).where(UserPrefs.user_id == user.id).values(email_alerts=False))
     db.commit()
     record("unsubscribed", user.id, "confirm button" if confirm else "one-click (mail app)")

@@ -40,6 +40,86 @@ function ContactCell({ app }: { app: Application }) {
   )
 }
 
+const ACTIVE: AppStatus[] = ['applied', 'assessment', 'interviewing']
+
+/** Today in the browser's own time zone, as YYYY-MM-DD (the follow-up dates are plain days). */
+function todayIso(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T12:00:00`)
+  d.setDate(d.getDate() + days)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function isDue(a: Application): boolean {
+  return !!a.follow_up_on && ACTIVE.includes(a.status) && a.follow_up_on <= todayIso()
+}
+
+function FollowUpCell({ app }: { app: Application }) {
+  const queryClient = useQueryClient()
+  const save = useMutation({
+    mutationFn: (follow_up_on: string | null) => api.updateApplication(app.id, { follow_up_on }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['applications'] }),
+  })
+  if (!ACTIVE.includes(app.status)) return <span className="text-xs text-slate-400">—</span>
+  const due = isDue(app)
+  const label = app.follow_up_on
+    ? new Date(`${app.follow_up_on}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    : null
+  return (
+    <div className="flex min-w-36 flex-col gap-1 text-xs">
+      {label ? (
+        <span className={due ? 'font-semibold text-amber-700' : 'text-slate-600'}>
+          {due ? `⏰ Follow up (since ${label})` : `Follow up ${label}`}
+        </span>
+      ) : (
+        <span className="text-slate-400">No reminder</span>
+      )}
+      <span className="flex gap-2">
+        <button
+          disabled={save.isPending}
+          onClick={() => save.mutate(addDays(due || !app.follow_up_on ? todayIso() : app.follow_up_on, 7))}
+          className="font-semibold text-brand-700 hover:underline disabled:opacity-50"
+          title={due ? 'Remind me again in a week' : 'Remind me a week later'}
+        >
+          {app.follow_up_on ? 'Snooze a week' : 'Remind in a week'}
+        </button>
+        {app.follow_up_on && (
+          <button
+            disabled={save.isPending}
+            onClick={() => save.mutate(null)}
+            className="text-slate-500 hover:underline disabled:opacity-50"
+            title="Followed up, or no reminder wanted"
+          >
+            Done
+          </button>
+        )}
+      </span>
+    </div>
+  )
+}
+
+function RemindersSwitch() {
+  const queryClient = useQueryClient()
+  const settings = useQuery({ queryKey: ['alertSettings'], queryFn: api.alertSettings })
+  const save = useMutation({
+    mutationFn: (on: boolean) => api.saveAlertSettings({ tracker_reminders: on }),
+    onSuccess: (data) => queryClient.setQueryData(['alertSettings'], data),
+  })
+  if (!settings.data) return null
+  const on = settings.data.tracker_reminders
+  return (
+    <label className="flex items-center gap-2 text-xs text-slate-600" title="A morning email when applications are due a follow-up, about a week after you apply">
+      <input type="checkbox" checked={on} disabled={save.isPending} onChange={(e) => save.mutate(e.target.checked)} className="accent-brand-600" />
+      Email me when it's time to follow up
+      {!settings.data.email_verified && <span className="text-amber-700">(confirm your email first)</span>}
+    </label>
+  )
+}
+
 /** A typed link as an http(s) address ("jobs.example.com/1" gets https://), '' for none, null if it isn't one. */
 function webLink(raw: string): string | null {
   const t = raw.trim()
@@ -56,7 +136,7 @@ function webLink(raw: string): string | null {
 export default function Tracker() {
   const queryClient = useQueryClient()
   const apps = useQuery({ queryKey: ['applications'], queryFn: api.applications })
-  const [statusFilter, setStatusFilter] = useState<AppStatus | 'all'>('all')
+  const [statusFilter, setStatusFilter] = useState<AppStatus | 'all' | 'due'>('all')
   const [form, setForm] = useState({ company: '', title: '', url: '' })
   const [adding, setAdding] = useState(false)
 
@@ -79,14 +159,17 @@ export default function Tracker() {
 
   const all = apps.data ?? []
   const counts = Object.fromEntries(APP_STATUSES.map((s) => [s, all.filter((a) => a.status === s).length]))
-  const shown = statusFilter === 'all' ? all : all.filter((a) => a.status === statusFilter)
+  const dueCount = all.filter(isDue).length
+  const shown = statusFilter === 'all' ? all : statusFilter === 'due' ? all.filter(isDue) : all.filter((a) => a.status === statusFilter)
   const active = all.filter((a) => ['applied', 'assessment', 'interviewing', 'offer'].includes(a.status)).length
 
   return (
     <div className="space-y-4">
       <PageHeader icon="📋" title="Your applications">
         Every job you've saved or applied to, with its stage, notes and contact. It stays here even after the posting closes.
+        A week after you apply, it reminds you to follow up.
       </PageHeader>
+      <RemindersSwitch />
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => setStatusFilter('all')}
@@ -94,6 +177,14 @@ export default function Tracker() {
         >
           All {all.length}
         </button>
+        {dueCount > 0 && (
+          <button
+            onClick={() => setStatusFilter('due')}
+            className={`rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 ${statusFilter === 'due' ? 'ring-2 ring-slate-900' : ''}`}
+          >
+            ⏰ Follow up {dueCount}
+          </button>
+        )}
         {APP_STATUSES.map((s) => (
           <button
             key={s}
@@ -169,6 +260,7 @@ export default function Tracker() {
                 <th className="min-w-64 px-3 py-2">Job</th>
                 <th className="px-3 py-2">Status</th>
                 <th className="px-3 py-2">Applied</th>
+                <th className="px-3 py-2">Follow up</th>
                 <th className="px-3 py-2">Contact</th>
                 <th className="px-3 py-2">Notes</th>
                 <th className="px-3 py-2"></th>
@@ -190,7 +282,13 @@ export default function Tracker() {
                     <div className="text-xs text-slate-500">
                       {a.company}
                       {a.location && ` · ${a.location}`}
-                      {a.job_closed && <span className="ml-1 text-amber-700">· posting closed</span>}
+                      {a.job_closed && (
+                        <span className="ml-1 text-amber-700">
+                          · posting closed
+                          {a.job_closed_at && ` ${new Date(a.job_closed_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}
+                          {a.job_closed_at && a.applied_at && a.job_closed_at > a.applied_at && ', after you applied'}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-3 py-2">
@@ -207,6 +305,9 @@ export default function Tracker() {
                     </select>
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">{a.applied_at ? formatDateTime(a.applied_at) : '—'}</td>
+                  <td className="px-3 py-2">
+                    <FollowUpCell app={a} />
+                  </td>
                   <td className="px-3 py-2">
                     <ContactCell app={a} />
                   </td>

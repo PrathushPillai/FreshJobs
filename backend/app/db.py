@@ -1,4 +1,7 @@
+import re
+
 from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.config import settings
@@ -27,6 +30,29 @@ if is_sqlite:
         cur.execute("PRAGMA mmap_size=4294967296")
         cur.execute("PRAGMA temp_store=MEMORY")
         cur.close()
+
+
+# SQLAlchemy renders no table hints on SQLite (with_hint() is silently dropped), so `indexed_by(stmt, index)` marks
+# a SELECT with a comment and this hook writes "FROM jobs INDEXED BY <index>" into the SQL as it is sent. Registered
+# on the Engine class so it also covers the tests' engine. Used where SQLite's own choice reads job rows: a search's
+# capped count looked each full-text match up by rowid and read its row past the description (it_role is stored
+# after it): "qa automation" in Texas 3.9 s and "tableau developer" in California 14 s on the server (2026-12-14),
+# against ~0.1 s through ix_jobs_id_feed, which is kept warm.
+_INDEX_HINT = re.compile(r"/\*INDEXED BY (\w+)\*/ ?(.*?\bFROM jobs)(?=\s)", re.S)
+
+
+def indexed_by(stmt, index: str):
+    return stmt.prefix_with(f"/*INDEXED BY {index}*/")
+
+
+@event.listens_for(Engine, "before_cursor_execute", retval=True)
+def _index_hints(conn, cursor, statement, parameters, context, executemany):
+    if "/*INDEXED BY " in statement:
+        if conn.dialect.name == "sqlite":
+            statement = _INDEX_HINT.sub(lambda m: f"{m.group(2)} INDEXED BY {m.group(1)}", statement)
+        else:
+            statement = re.sub(r"/\*INDEXED BY \w+\*/ ?", "", statement)
+    return statement, parameters
 
 
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)

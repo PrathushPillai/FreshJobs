@@ -740,3 +740,29 @@ def test_pay_filter_reads_only_the_pay_index(session):
     plan = " ".join(r[-1] for r in session.execute(sql(
         "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE pay_year >= 150000")))
     assert "ix_jobs_pay_year" in plan and "COVERING INDEX" in plan
+
+
+def test_search_count_reads_the_id_index_not_job_rows(client, session):
+    """A search's capped count goes through ix_jobs_id_feed (db.indexed_by): SQLite's own plan looked each match up by
+    rowid and read the row past its description (14 s for a broad search in one state on the server, 2026-12-14)."""
+    from sqlalchemy import event
+    from sqlalchemy import text as sql_text
+
+    import app.db as db
+
+    sent = []
+
+    def grab(conn, cursor, statement, *args):
+        sent.append(statement)
+
+    event.listen(db.engine, "after_cursor_execute", grab)
+    try:
+        r = client.get("/api/jobs", params={"q": "data analyst", "alert_roles_only": False,
+                                            "countries": "United States", "states": "TX"})
+    finally:
+        event.remove(db.engine, "after_cursor_execute", grab)
+    assert r.status_code == 200 and r.json()["total"] >= 1
+    counts = [st for st in sent if "count_1" in st and "jobs_fts" in st]
+    assert counts and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in counts)
+    plan = " ".join(row[-1] for row in session.execute(sql_text("EXPLAIN QUERY PLAN " + counts[0].replace("?", "NULL"))))
+    assert "ix_jobs_id_feed" in plan

@@ -22,7 +22,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app.config import settings
-from app.db import SessionLocal, engine, get_session, init_db, is_sqlite
+from app.db import SessionLocal, engine, get_session, indexed_by, init_db, is_sqlite
 from app.everify import lookup as everify_lookup
 from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
@@ -34,7 +34,8 @@ from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
 from app import matching
 from app.pipeline import scoring
-from app.pipeline.alerts import deliver_alerts
+from app.pipeline.alerts import EASTERN, deliver_alerts
+from app.pipeline.reminders import ACTIVE_STATUSES, FOLLOW_UP_DAYS, deliver_reminders
 from app.pipeline.describe import fetch_description
 from app.pipeline.pay import per_year
 from app.pipeline.scoring import ensure_scores, get_profile, stored_scores
@@ -42,6 +43,7 @@ from app.activity import record
 from app.admin import router as admin_router
 from app.support import router as support_router
 from app.resume_api import router as resume_router
+from app.ask import router as ask_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -122,6 +124,7 @@ def run_poll(lane: str) -> dict:
             threading.Thread(target=_warm_suggestions, daemon=True).start()
             scoring.refresh_in_background()  # score this poll's new jobs against the resume
             deliver_alerts()  # each user's due alerts (opt-in, per their frequency and daily cap)
+            deliver_reminders()  # tracker follow-ups due today (once a morning)
         return summary
     except Exception:
         log.exception("Poll of %s lane failed", lane)
@@ -234,6 +237,7 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(support_router)
 app.include_router(resume_router)
+app.include_router(ask_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -522,6 +526,7 @@ class AlertSettingsIn(BaseModel):
     alert_daily_cap: int | None = Field(None, ge=1, le=50)
     hide_no_sponsor: bool | None = None
     exclude_senior: bool | None = None
+    tracker_reminders: bool | None = None
 
 
 class ApplicationOut(BaseModel):
@@ -538,6 +543,8 @@ class ApplicationOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     job_closed: bool | None
+    job_closed_at: datetime | None = None
+    follow_up_on: date | None = None
 
 
 class ApplicationIn(BaseModel):
@@ -556,6 +563,7 @@ class ApplicationPatch(BaseModel):
     notes: str | None = None
     contact: str | None = None
     applied_at: datetime | None = None
+    follow_up_on: date | None = None
 
 
 REPEAT_KINDS = ("repost", "duplicate", "resurfaced")
@@ -1012,6 +1020,9 @@ def list_jobs(
     count_ids = ids
     if not q and sort != "match" and (place_walk or sponsors_only):
         count_ids = build(fts_first or place_walk, count=True).with_only_columns(Job.id)
+    if tier_matches:
+        # A search: count its full-text matches through ix_jobs_id_feed, never their rows (see db.indexed_by).
+        count_ids = indexed_by(count_ids, "ix_jobs_id_feed")
     total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
     order = {
         "newest": (Job.first_seen_at.desc(), Job.id.desc()),
@@ -1056,7 +1067,8 @@ def list_jobs(
                     # Without the whole search's (broad) match set, so SQLite starts from this tier's few.
                     tier_ids = with_match(build(True, with_search=False).with_only_columns(Job.id)).where(tier)
             if to_skip:
-                in_tier = session.scalar(select(func.count()).select_from(tier_ids.limit(to_skip).subquery()))
+                counted = indexed_by(tier_ids, "ix_jobs_id_feed") if tier_matches else tier_ids
+                in_tier = session.scalar(select(func.count()).select_from(counted.limit(to_skip).subquery()))
                 if in_tier < to_skip:
                     to_skip -= in_tier
                     continue
@@ -1338,9 +1350,18 @@ def location_facets(country: str | None = None, state: str | None = None):
 # ---------- application tracker ----------
 
 def _application_out(a: Application) -> dict:
-    data = {k: getattr(a, k) for k in ApplicationOut.model_fields if k != "job_closed"}
+    data = {k: getattr(a, k) for k in ApplicationOut.model_fields if k not in ("job_closed", "job_closed_at")}
     data["job_closed"] = (a.job.closed_at is not None) if a.job else None
+    data["job_closed_at"] = a.job.closed_at if a.job else None
     return data
+
+
+def follow_up_after(status: str | None, current: date | None, now: datetime) -> date | None:
+    """The follow-up date after a status change: a week out when an application becomes active (if none is set
+    yet), none once it has ended (offer, rejected, withdrawn, ghosted) or is only saved."""
+    if status in ACTIVE_STATUSES:
+        return current or (now.astimezone(EASTERN).date() + timedelta(days=FOLLOW_UP_DAYS))
+    return None
 
 
 def _check_status(status: str | None) -> None:
@@ -1376,6 +1397,7 @@ def create_application(body: ApplicationIn, session: Session = Depends(get_sessi
     app_.user_id = user.id
     app_.status, app_.notes, app_.contact = body.status, body.notes, body.contact
     app_.applied_at = now if body.status != "saved" else None
+    app_.follow_up_on = follow_up_after(body.status, None, now)
     session.add(app_)
     session.commit()
     return _application_out(app_)
@@ -1391,6 +1413,8 @@ def update_application(app_id: int, body: ApplicationPatch, session: Session = D
     changes = body.model_dump(exclude_unset=True)
     if changes.get("status") not in (None, "saved") and app_.applied_at is None and "applied_at" not in changes:
         changes["applied_at"] = datetime.now(timezone.utc)
+    if "status" in changes and "follow_up_on" not in changes:
+        changes["follow_up_on"] = follow_up_after(changes["status"], app_.follow_up_on, datetime.now(timezone.utc))
     for k, v in changes.items():
         setattr(app_, k, v)
     session.commit()
@@ -1766,6 +1790,7 @@ def _alert_settings_out(user: User, prefs) -> dict:
         "alert_min_score": prefs.alert_min_score, "alert_min_pay": prefs.alert_min_pay,
         "alert_daily_cap": prefs.alert_daily_cap or 10,
         "hide_no_sponsor": prefs.hide_no_sponsor, "exclude_senior": prefs.exclude_senior,
+        "tracker_reminders": prefs.tracker_reminders is not False,
         "roles": prefs.include_keywords, "last_alert_at": prefs.last_alert_at,
     }
 

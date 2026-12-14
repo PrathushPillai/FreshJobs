@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
@@ -45,6 +45,14 @@ const SPONSOR_CHOICES = [
 
 type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'cap_exempt_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_applied' | 'pay_stated' | 'min_pay' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
   Pick<JobQuery, 'max_years' | 'since_hours' | 'posted_within_hours'> & { include_unstated: boolean; for_you: boolean }
+
+// What an Ask may set: these go back to their defaults before its answer is applied, so an earlier filter it
+// didn't mention (a state, a pay floor) doesn't linger.
+const ASK_RESET: Partial<Filters> = {
+  countries: ['United States'], states: [], cities: [], remote_only: false, sponsor_likely: 'any', hide_no_sponsor: false,
+  everify_only: false, cap_exempt_only: false, hide_consultancies: false, exp_levels: [], max_years: undefined,
+  posted_within_hours: undefined, since_hours: undefined, min_pay: 0, pay_stated: false,
+}
 
 const PAY_STEPS = [0, 60000, 80000, 100000, 120000, 150000, 200000]
 
@@ -479,6 +487,35 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const jobs = useQuery({ queryKey: ['jobs', query], queryFn: () => api.jobs(query), placeholderData: keepPreviousData, refetchInterval: 60_000 })
   const set = (patch: Partial<Filters>) => setFilters((fl) => ({ ...fl, ...patch }))
 
+  // Ask FreshJobs: a sentence becomes the search and filters below (the AI only picks values; the search is the
+  // Feed's own). The previous search and filters are kept for Undo.
+  const [askOpen, setAskOpen] = useState(false)
+  const [askText, setAskText] = useState('')
+  const [asked, setAsked] = useState<{ summary: string; undo: { search: string; filters: Filters }; left: number | null } | null>(null)
+  const askMutation = useMutation({
+    mutationFn: (text: string) => api.ask(text),
+    onSuccess: (out) => {
+      setAsked({ summary: out.summary, undo: { search, filters }, left: out.asks_left })
+      const f = out.filters
+      setFilters((fl) => ({
+        ...fl, ...ASK_RESET, ...f,
+        max_years: f.max_years ?? undefined,
+        posted_within_hours: f.posted_within_hours ?? undefined,
+        min_pay: f.min_pay ?? 0,
+        sort: f.sort ?? fl.sort,
+      } as Filters))
+      setSearch(out.q)
+      setQ(out.q)
+    },
+  })
+  const undoAsk = () => {
+    if (!asked) return
+    setFilters(asked.undo.filters)
+    setSearch(asked.undo.search)
+    setQ(asked.undo.search.trim())
+    setAsked(null)
+  }
+
   // Filter panels stage their changes in `draft` until Apply, so a filter takes effect only when the user says
   // so. While they choose, the draft's first page loads in the background (and lands in the backend's response
   // cache), so Apply usually shows the new results at once.
@@ -635,6 +672,51 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
               <input type="checkbox" className="sr-only" checked={exact} onChange={(e) => set({ related: !e.target.checked })} />
               <span className="hidden sm:inline">Exact title</span>
             </label>
+          </div>
+          <div className="mt-3 text-sm">
+            {!askOpen ? (
+              <button onClick={() => setAskOpen(true)} className="font-semibold text-brand-100 hover:text-white hover:underline">
+                ✨ Or ask in plain English
+              </button>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (askText.trim().length >= 2 && !askMutation.isPending) askMutation.mutate(askText.trim())
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  autoFocus
+                  value={askText}
+                  onChange={(e) => setAskText(e.target.value)}
+                  maxLength={400}
+                  placeholder="e.g. data engineer jobs in Boston that sponsor, posted today, over $120K"
+                  className="min-w-0 flex-1 rounded-xl bg-white/95 px-3 py-2 text-slate-900 outline-none ring-2 ring-white/20 placeholder:text-slate-400 focus:ring-white/50"
+                  aria-label="Describe the jobs you want"
+                />
+                <button
+                  disabled={askMutation.isPending || askText.trim().length < 2}
+                  className="rounded-xl bg-white px-3 py-2 font-semibold text-brand-700 shadow disabled:opacity-60"
+                >
+                  {askMutation.isPending ? 'Thinking…' : 'Ask'}
+                </button>
+                <button type="button" onClick={() => setAskOpen(false)} className="text-brand-100/80 hover:text-white" aria-label="Close ask">
+                  ✕
+                </button>
+              </form>
+            )}
+            {askMutation.isError && (
+              <p className="mt-2 text-amber-200">{(askMutation.error as Error).message}</p>
+            )}
+            {asked && !askMutation.isPending && (
+              <p className="mt-2 text-brand-50">
+                <span className="font-semibold">✨ Understood:</span> {asked.summary || 'filters set'}.{' '}
+                <span className="text-brand-100/80">The filters below show what was set; change any of them.</span>{' '}
+                <button onClick={undoAsk} className="font-semibold underline hover:text-white">Undo</button>
+                {asked.left !== null && asked.left <= 5 && <span className="ml-2 text-brand-100/70">({asked.left} asks left today)</span>}
+              </p>
+            )}
           </div>
         </div>
       </section>

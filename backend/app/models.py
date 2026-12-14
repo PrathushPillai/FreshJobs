@@ -238,6 +238,9 @@ class UserPrefs(Base):
     # the moment alerts are switched on, so nobody gets a backlog).
     alert_watermark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     alerts_sent_on: Mapped[date | None] = mapped_column(Date)  # the day alerts_sent_today counts
+    # A morning email when tracked applications are due a follow-up (pipeline/reminders.py); on unless switched off.
+    tracker_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
+    reminders_sent_on: Mapped[date | None] = mapped_column(Date)
     alerts_sent_today: Mapped[int] = mapped_column(Integer, default=0)
     hide_no_sponsor: Mapped[bool] = mapped_column(Boolean, default=True)
     exclude_senior: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -422,6 +425,9 @@ class Application(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str] = mapped_column(Text, default="")
     contact: Mapped[str] = mapped_column(String(400), default="")  # recruiter name / email / LinkedIn
+    # When to follow up: set a week after applying, moved by the user ("Snooze"), cleared once the application ends.
+    follow_up_on: Mapped[date | None] = mapped_column(Date)
+    reminded_on: Mapped[date | None] = mapped_column(Date)  # the follow-up date the last reminder email was about
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
