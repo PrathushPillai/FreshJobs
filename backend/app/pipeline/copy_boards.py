@@ -1,0 +1,213 @@
+"""One board tracked twice, found and switched off once a night (2026-12-14, the user's OK).
+
+Discovery, harvesting and the board lists each add boards on their own, so the same board kept getting a second
+row: a Workday site in another letter case under a DOL legal name (`target|wd5|targetcareers` and
+`TargetCareers`, often the wrong name: Boston Medical Center as "BMC HELIX"), Oracle sections of one tenant that
+list the same jobs, a `locationId=` or "United States" subset of a full board, an Ashby slug in two cases. Every job
+then showed twice, or the dedupe hid the older board's jobs as copies of the newer one's. A hand pass on
+2026-12-14 switched off 83 such boards (61,757 copies).
+
+`step` (hourly upkeep, the search once a night in `RUN_HOURS_UTC`): enabled boards of one platform and one tenant
+or host (`host_of`) whose open jobs share external ids. Where at least `MIN_SHARED` ids are shared and they are
+`AUTO_SHARE` of the smaller board's open jobs, the smaller board (on a tie the newer) is a copy: everything it lists
+is on the other, so switching it off loses nothing. Only when the board kept had a good fetch last time
+(`fail_streak` 0), at most `MAX_PER_NIGHT` a night. Its open jobs close (a `closed` event), and open jobs hidden as
+repeats of its jobs are shown again (`unhide`). A poll already in flight can reopen a switched-off board's jobs,
+so every hourly run re-closes the open jobs of boards switched off in the last `RECLOSE_HOURS` (probe_cache
+`copyoff:<id>`). Pairs sharing less (`REPORT_SHARE`..`AUTO_SHARE`: a US filter of a board that also lists jobs
+abroad, a tenant's internal site) are only reported in the summary (`copyboards:last`), which health shows.
+iCIMS is left out: its job ids are numbers per portal and its copies sit on different hosts (an old name that
+redirects), so they need the redirect checked by hand. Never aggregators (their ids are other boards' ids).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
+
+from app.models import Company, Job, JobEvent, ProbeCache
+
+log = logging.getLogger(__name__)
+
+RUN_HOURS_UTC = range(5, 11)  # midnight to 6 AM Eastern
+MIN_SHARED = 10
+AUTO_SHARE = 0.98
+REPORT_SHARE = 0.5
+MAX_PER_NIGHT = 20
+RECLOSE_HOURS = 30
+SKIP_ATS = {"icims"}
+STATUS = "switched off: a copy (the same board is tracked as board {keep})"
+DETAIL = "a copy: the same board is tracked as {name}"
+LAST = "copyboards:last"
+OFF = "copyoff:"
+
+
+def host_of(ats: str, slug: str) -> str:
+    """The tenant or host a board lives on: boards on one can list the same jobs under one id space."""
+    s = (slug or "").lower()
+    if ats in ("workday", "oracle_hcm", "eightfold", "taleo"):
+        return s.split("|")[0]
+    if ats in ("phenom", "radancy", "jibe", "avature", "successfactors", "website"):
+        return s.split("/")[0].split("|")[0]
+    return s  # one board per slug: only letter case can make two (Ashby "Talos-Trading" and "talos-trading")
+
+
+def _single_employer_ats() -> set[str]:
+    from app.sources import ADAPTERS
+
+    return {k for k, a in ADAPTERS.items() if not getattr(a, "aggregator", False)}
+
+
+def find_pairs(session: Session) -> list[dict]:
+    """Pairs of enabled boards on one host sharing open job ids, most shared first."""
+    ok_ats = _single_employer_ats() - SKIP_ATS
+    groups: dict[tuple[str, str], list[int]] = defaultdict(list)
+    boards = {}
+    for c in session.execute(select(Company.id, Company.ats, Company.slug, Company.name, Company.fail_streak)
+                             .where(Company.enabled.is_(True))):
+        if c.ats in ok_ats:
+            groups[(c.ats, host_of(c.ats, c.slug))].append(c.id)
+            boards[c.id] = c
+    shared_hosts = [ids for ids in groups.values() if len(ids) > 1]
+    pairs: list[dict] = []
+    for ids in shared_hosts:
+        open_ids: dict[int, set[str]] = {}
+        for cid in ids:  # index-only: (company_id, external_id, ..., closed_at) in ix_jobs_company_sync
+            open_ids[cid] = {r[0] for r in session.execute(text(
+                "SELECT external_id FROM jobs INDEXED BY ix_jobs_company_sync "
+                "WHERE company_id = :c AND closed_at IS NULL"), {"c": cid})}
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                na, nb = len(open_ids[a]), len(open_ids[b])
+                if not na or not nb:
+                    continue
+                shared = len(open_ids[a] & open_ids[b])
+                if shared < MIN_SHARED:
+                    continue
+                # the copy: the board with fewer open jobs (all of them on the other), on a tie the newer one
+                copy = (a if na < nb else b) if na != nb else max(a, b)
+                keep = b if copy == a else a
+                pairs.append({"copy": copy, "keep": keep, "shared": shared,
+                              "share": round(shared / min(na, nb), 3),
+                              "ats": boards[a].ats, "copy_name": boards[copy].name, "keep_name": boards[keep].name,
+                              "keep_failing": bool(boards[keep].fail_streak)})
+    pairs.sort(key=lambda p: (-p["share"], -p["shared"]))
+    return pairs
+
+
+def switch_off(session: Session, copy_id: int, keep_id: int, now: datetime) -> int:
+    """Switch a copy board off, close its open jobs and show again the kept board's jobs hidden as its copies."""
+    copy, keep = session.get(Company, copy_id), session.get(Company, keep_id)
+    copy.enabled = False
+    copy.last_status = STATUS.format(keep=keep_id)
+    closed = close_open(session, copy_id, DETAIL.format(name=keep.name), now)
+    session.merge(ProbeCache(company_key=f"{OFF}{copy_id}", probed_at=now, found=f"keep {keep_id}"))
+    session.commit()
+    unhide(session, [copy_id])
+    return closed
+
+
+def close_open(session: Session, company_id: int, detail: str, now: datetime) -> int:
+    ids = list(session.scalars(select(Job.id).where(Job.company_id == company_id, Job.closed_at.is_(None))))
+    if ids:
+        session.execute(update(Job).where(Job.id.in_(ids)).values(closed_at=now)
+                        .execution_options(synchronize_session=False))
+        session.add_all(JobEvent(job_id=j, kind="closed", at=now, detail=detail) for j in ids)
+    return len(ids)
+
+
+def unhide(session: Session, board_ids: list[int]) -> int:
+    """Open jobs hidden as repeats of a job on these (switched-off) boards are no copies any more: show them.
+    The dedupe often marked the older board's jobs as copies of the newer board's, so without this they'd vanish."""
+    if not board_ids:
+        return 0
+    ids = [r[0] for r in session.execute(text(
+        "SELECT j.id FROM jobs j JOIN jobs o ON o.id = j.repost_of_id WHERE j.closed_at IS NULL AND j.is_repost = 1 "
+        f"AND o.company_id IN ({','.join(str(int(b)) for b in board_ids)}) AND o.closed_at IS NOT NULL"))]
+    for i in range(0, len(ids), 200):
+        chunk = ",".join(map(str, ids[i:i + 200]))
+        session.execute(text(f"UPDATE jobs SET is_repost = 0, repost_of_id = NULL WHERE id IN ({chunk})"))
+        session.execute(text(f"DELETE FROM job_events WHERE job_id IN ({chunk}) "
+                             "AND kind IN ('duplicate', 'repost', 'resurfaced')"))
+        session.commit()
+    return len(ids)
+
+
+def reclose(session: Session, now: datetime) -> dict:
+    """Re-close jobs a poll in flight reopened on boards switched off lately, and show their copies again."""
+    rows = session.execute(select(ProbeCache).where(ProbeCache.company_key >= OFF, ProbeCache.company_key < OFF[:-1] + ";",
+                                                     ProbeCache.probed_at >= now - timedelta(hours=RECLOSE_HOURS))).scalars().all()
+    closed = 0
+    boards = []
+    for r in rows:
+        cid = int(r.company_key[len(OFF):])
+        c = session.get(Company, cid)
+        if c is None or c.enabled:  # switched back on by hand: leave it
+            continue
+        boards.append(cid)
+        closed += close_open(session, cid, "a copy: its board is switched off", now)
+    session.commit()
+    unhidden = unhide(session, boards)
+    return {"reclosed": closed, "unhidden": unhidden} if closed or unhidden else {}
+
+
+def step(session: Session, now: datetime | None = None, dry_run: bool = False, force: bool = False) -> dict | str:
+    now = now or datetime.now(timezone.utc)
+    out = reclose(session, now) if not dry_run else {}
+    marker = f"copyboards:{now.date().isoformat()}"
+    if not dry_run:
+        if now.hour not in RUN_HOURS_UTC and not force:
+            return out or "not the hour"
+        if session.get(ProbeCache, marker):
+            return out or "done today"
+    pairs = find_pairs(session)
+    off, closed, report = [], 0, []
+    gone: set[int] = set()
+    for p in pairs:
+        if p["copy"] in gone or p["keep"] in gone:
+            continue
+        if p["share"] >= AUTO_SHARE and not p["keep_failing"] and len(off) < MAX_PER_NIGHT:
+            gone.add(p["copy"])
+            off.append(p)
+            if not dry_run:
+                closed += switch_off(session, p["copy"], p["keep"], now)
+                log.info("copy board %s (%s) switched off: %s of its jobs are on board %s (%s)",
+                         p["copy"], p["copy_name"], p["shared"], p["keep"], p["keep_name"])
+        elif p["share"] >= REPORT_SHARE:
+            report.append(p)
+    summary = (f"{len(off)} switched off ({closed:,} jobs closed)"
+               + (": " + ", ".join(f"{p['copy_name']} [{p['copy']}]" for p in off[:4]) if off else "")
+               + (f"; {len(report)} partly shared, for a look" if report else ""))
+    if not dry_run:
+        session.merge(ProbeCache(company_key=marker, probed_at=now, found="done"))
+        session.merge(ProbeCache(company_key=LAST, probed_at=now, found=summary[:200]))
+        session.commit()
+    out.update({"switched_off": [(p["copy"], p["keep"], p["shared"]) for p in off], "closed": closed,
+                "for_a_look": [(p["copy"], p["keep"], p["share"]) for p in report], "summary": summary})
+    return out
+
+
+def main() -> None:
+    import argparse
+    import json
+
+    from app.db import SessionLocal
+
+    ap = argparse.ArgumentParser(description="Find boards tracked twice (and switch the copies off)")
+    ap.add_argument("--dry-run", action="store_true", help="list the pairs, change nothing")
+    args = ap.parse_args()
+    with SessionLocal() as s:
+        if args.dry_run:
+            for p in find_pairs(s):
+                if p["share"] >= REPORT_SHARE:
+                    print(json.dumps(p))
+        else:
+            print(json.dumps(step(s, force=True), default=str))
+
+
+if __name__ == "__main__":
+    main()

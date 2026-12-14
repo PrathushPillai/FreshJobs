@@ -540,6 +540,25 @@ def check_reopens(session, now: datetime) -> Check:
                  {"total": total, "boards": [[r[0], r[1], r[3]] for r in rows[:10]]})
 
 
+COPY_STEP_MAX_HOURS = 48
+
+
+def check_copy_board_step(session, now: datetime) -> Check:
+    """The nightly search for boards tracked twice (pipeline/copy_boards): its last summary, and a warning when it
+    hasn't run for two nights (the hourly upkeep stopped, or the step keeps failing)."""
+    from app.models import ProbeCache
+    from app.pipeline.copy_boards import LAST
+
+    row = session.get(ProbeCache, LAST)
+    if row is None:
+        return Check("same-board copies", "skip", "the nightly search hasn't run yet")
+    hours = (now - row.probed_at).total_seconds() / 3600
+    late = hours > COPY_STEP_MAX_HOURS
+    return Check("same-board copies", "warn" if late else "ok",
+                 (f"the nightly search last ran {hours:.0f} h ago: " if late else "last night: ") + (row.found or ""),
+                 {"hours": round(hours, 1)})
+
+
 def check_blasting(session, rows) -> Check:
     """Location blasting among the newest US jobs: one employer's posting copied word for word across many places
     (pipeline/blasting, by description hash; the flooding check above goes by titles and share). AO Garcia Agency
@@ -776,6 +795,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks += check_feed_content(session)
             checks.append(check_derived_drift(session, now))
             checks.append(check_reopens(session, now))
+            checks.append(check_copy_board_step(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)

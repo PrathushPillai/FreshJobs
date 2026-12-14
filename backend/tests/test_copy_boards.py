@@ -1,0 +1,108 @@
+"""One board tracked twice (pipeline/copy_boards): the copy goes off once a night, the kept board's jobs show."""
+
+from datetime import datetime, timedelta, timezone
+
+from app import health
+from app.models import Company, Job, JobEvent, ProbeCache
+from app.pipeline import copy_boards
+
+NIGHT = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+_n = [0]
+
+
+def _board(session, slug, name, ats="workday", fail_streak=0):
+    c = Company(name=name, ats=ats, slug=slug, enabled=True, fail_streak=fail_streak)
+    session.add(c)
+    session.flush()
+    return c
+
+
+def _jobs(session, board, ext_ids, closed=False):
+    out = []
+    for e in ext_ids:
+        _n[0] += 1
+        j = Job(company_id=board.id, external_id=e, title=f"Engineer {e}", url=f"https://x/{_n[0]}",
+                company_name=board.name, company_key=board.name.lower(), location="Austin, TX", us_eligible=True,
+                fingerprint=f"f{_n[0]}", first_seen_at=NIGHT, last_seen_at=NIGHT,
+                closed_at=NIGHT if closed else None)
+        session.add(j)
+        out.append(j)
+    session.flush()
+    return out
+
+
+def test_host_of_groups_one_tenant():
+    assert copy_boards.host_of("workday", "target|wd5|targetcareers") == copy_boards.host_of(
+        "workday", "target|wd5|TargetCareers")
+    assert copy_boards.host_of("oracle_hcm", "jpmc.fa.oraclecloud.com|CX_1001|locationId=3") == "jpmc.fa.oraclecloud.com"
+    assert copy_boards.host_of("ashby", "Talos-Trading") == copy_boards.host_of("ashby", "talos-trading")
+    assert copy_boards.host_of("workday", "target|wd5|x") != copy_boards.host_of("workday", "tjx|wd1|x")
+
+
+def test_a_copy_board_goes_off_and_the_kept_boards_jobs_show_again(session):
+    ids = [f"R{i}" for i in range(30)]
+    keep = _board(session, "target|wd5|targetcareers", "Target")
+    copy = _board(session, "target|wd5|TargetCareers", "Target Enterprise, Inc.")
+    kept_jobs = _jobs(session, keep, ids + ["R99"])  # one more: the copy is the smaller board
+    copy_jobs = _jobs(session, copy, ids)
+    # the dedupe hid the kept board's job as a copy of the newer board's
+    kept_jobs[0].is_repost, kept_jobs[0].repost_of_id = True, copy_jobs[0].id
+    session.add(JobEvent(job_id=kept_jobs[0].id, kind="duplicate", at=NIGHT, detail="x"))
+    other = _board(session, "tjx|wd1|TJX_EXTERNAL", "TJX")
+    _jobs(session, other, ids)  # same ids on another tenant: numbers collide, not a copy
+    session.commit()
+
+    out = copy_boards.step(session, now=NIGHT)
+    assert out["switched_off"] == [(copy.id, keep.id, 30)]
+    session.expire_all()
+    assert not session.get(Company, copy.id).enabled
+    assert session.get(Company, keep.id).enabled and session.get(Company, other.id).enabled
+    assert all(session.get(Job, j.id).closed_at for j in copy_jobs)
+    shown = session.get(Job, kept_jobs[0].id)
+    assert not shown.is_repost and shown.repost_of_id is None and shown.closed_at is None
+    assert "1 switched off" in session.get(ProbeCache, copy_boards.LAST).found
+    assert copy_boards.step(session, now=NIGHT + timedelta(hours=1)) == "done today"
+
+
+def test_a_poll_in_flight_reopening_the_copy_is_closed_again(session):
+    ids = [f"R{i}" for i in range(12)]
+    keep = _board(session, "acme|wd1|careers", "Acme")
+    copy = _board(session, "acme|wd1|Careers", "Acme LLC")
+    _jobs(session, keep, ids + ["X"])
+    copy_jobs = _jobs(session, copy, ids)
+    session.commit()
+    copy_boards.step(session, now=NIGHT)
+    session.expire_all()
+    session.get(Job, copy_jobs[0].id).closed_at = None  # a poll that read the board before it went off
+    session.commit()
+    out = copy_boards.step(session, now=NIGHT + timedelta(hours=2))
+    assert out["reclosed"] == 1
+    session.expire_all()
+    assert session.get(Job, copy_jobs[0].id).closed_at is not None
+
+
+def test_partly_shared_boards_are_only_reported_and_failing_keepers_wait(session):
+    # a US filter of a board that also lists jobs abroad: 60% shared, kept for a look
+    full = _board(session, "wipro|x|all", "Wipro")
+    us = _board(session, "wipro|x|us", "Wipro US")
+    _jobs(session, full, [f"W{i}" for i in range(40)])
+    _jobs(session, us, [f"W{i}" for i in range(12)] + [f"U{i}" for i in range(8)])
+    # a full copy whose kept board is failing: left alone until it works
+    good = _board(session, "acme2|wd1|careers", "Acme Two", fail_streak=3)
+    dup = _board(session, "acme2|wd1|Careers", "Acme Two LLC")
+    _jobs(session, good, [f"A{i}" for i in range(15)])
+    _jobs(session, dup, [f"A{i}" for i in range(10)])
+    session.commit()
+    out = copy_boards.step(session, now=NIGHT)
+    assert out["switched_off"] == []
+    assert out["for_a_look"] == [(dup.id, good.id, 1.0), (us.id, full.id, 0.6)]
+    session.expire_all()
+    assert session.get(Company, us.id).enabled and session.get(Company, dup.id).enabled
+
+
+def test_only_at_night_and_health_reports_it(session):
+    assert copy_boards.step(session, now=NIGHT.replace(hour=15)) == "not the hour"
+    assert health.check_copy_board_step(session, NIGHT).level == "skip"
+    copy_boards.step(session, now=NIGHT)
+    assert health.check_copy_board_step(session, NIGHT + timedelta(hours=1)).level == "ok"
+    assert health.check_copy_board_step(session, NIGHT + timedelta(hours=60)).level == "warn"
