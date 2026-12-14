@@ -98,23 +98,30 @@ def test_staffing_review_switches_off_badges_and_clears(session, monkeypatch):
     retailer = _board(session, "Express")
     _job(session, retailer, "Data Analyst", "tech", "Analyze our stores' sales.", kind="staffing")
     session.commit()
-    fake = FakeGroq([json.dumps({"kind": "consulting", "confidence": "high", "evidence": "our client"}),
+    integrator = _board(session, "Federal Services Group")
+    _job(session, integrator, "Cloud Engineer", "tech", "Support our client, a federal agency, on AWS.")
+    session.commit()
+    fake = FakeGroq([json.dumps({"kind": "staffing", "confidence": "high", "evidence": "our client"}),
                      json.dumps({"kind": "staffing", "confidence": "low", "evidence": "name"}),
-                     json.dumps({"kind": "direct", "confidence": "high", "evidence": "our stores"})])
+                     json.dumps({"kind": "direct", "confidence": "high", "evidence": "our stores"}),
+                     json.dumps({"kind": "consulting", "confidence": "high", "evidence": "our client"})])
     out = staffing_review.step(session, now=NIGHT, http=fake, sleep=lambda s: None)
-    assert out["asked"] == 3
-    assert out["switched_off"] == [(body_shop.id, "Prime IT Solutions", "consulting")]
+    assert out["asked"] == 4
+    assert out["switched_off"] == [(body_shop.id, "Prime IT Solutions", "staffing")]
     session.expire_all()
     assert not session.get(Company, body_shop.id).enabled
     assert all(j.closed_at for j in session.query(Job).filter(Job.company_id == body_shop.id))
     assert {j.employer_kind for j in session.query(Job).filter(Job.company_id == agency.id)} == {"staffing"}
     assert {j.employer_kind for j in session.query(Job).filter(Job.company_id == retailer.id)} == {""}
+    # a consultancy is never switched off, even when it writes "our client": it gets the badge
+    assert session.get(Company, integrator.id).enabled
+    assert {j.employer_kind for j in session.query(Job).filter(Job.company_id == integrator.id)} == {"consultancy"}
     # new jobs carry the verdict; each board is asked once; the night's run happens once
     staffing_review._reset_cache()
     assert staffing_review.label_for(session, agency.id) == "staffing"
     assert staffing_review.label_for(session, retailer.id) == ""
     assert staffing_review.step(session, now=NIGHT, http=fake) == "done today"
-    assert session.get(ProbeCache, staffing_review.LAST).found.startswith("asked 3")
+    assert session.get(ProbeCache, staffing_review.LAST).found.startswith("asked 4")
 
 
 def test_staffing_review_needs_a_key_and_the_night(session, monkeypatch):

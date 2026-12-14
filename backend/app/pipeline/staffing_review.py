@@ -10,10 +10,11 @@ companies, or an employer hiring for itself (strict JSON schema). Boards go busi
 clearly-IT jobs), `PER_NIGHT` a night, each once (probe_cache `bai:<company id>` holds the verdict).
 
 What it does with the answer:
-  - staffing/consulting, high confidence, and a sampled description itself talks of placing people at a client
+  - a staffing agency, high confidence, and a sampled description itself talks of placing people at a client
     (`_PLACEMENT`: "our client", C2C, W2 contract, staff augmentation, end client...): the board is switched off and
-    its open jobs closed, as the hand reviews did;
-  - staffing/consulting otherwise: its jobs get the "Staffing firm"/"Consultancy" badge (`employer_kind`), which the
+    its open jobs closed, as the hand reviews did. Never a consultancy: consultancies write "our client" as a matter
+    of course, and the first night switched off Accenture Federal, Avanade, GDIT and Kyndryl that way (undone);
+  - staffing/consulting otherwise, and every consultancy: its jobs get the "Staffing firm"/"Consultancy" badge (`employer_kind`), which the
     More menu can hide; new jobs get it as they're saved (`label_for`, from `poller.apply_flags`);
   - an employer hiring for itself, high confidence: a staffing/consultancy badge its jobs carry from the name rule
     is cleared (Express, SSM Health), for its new jobs too.
@@ -200,7 +201,7 @@ def step(session: Session, now: datetime | None = None, http=None, sleep=time.sl
         placing = any(_PLACEMENT.search(t[:4000]) for t in texts)
         report.append((cid, c.name, kind, answer["confidence"], placing, answer.get("evidence", "")[:120]))
         if not dry_run:
-            if kind in ("staffing", "consulting") and high and placing:
+            if kind == "staffing" and high and placing:
                 c.enabled = False
                 c.last_status = f"switched off: the AI review found a {kind} firm placing people at clients"[:300]
                 close_open(session, cid, f"its board was switched off: a {kind} firm (AI review)", now)
