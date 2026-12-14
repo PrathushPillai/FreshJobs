@@ -67,6 +67,12 @@ export interface Job {
   wage_level?: WageLevelName | null
   /** Days since its own board last listed it, when 14 or more (backend main.unseen_days): it may have closed. */
   unseen_days?: number | null
+  /** Pay the posting states (backend: the ATS's own pay field, else a figure read from the description). */
+  pay_min?: number | null
+  pay_max?: number | null
+  pay_period?: 'year' | 'month' | 'week' | 'day' | 'hour' | null
+  pay_currency?: string | null
+  pay_source?: 'ats' | 'text' | null
   application: { id: number; status: AppStatus } | null
 }
 
@@ -122,6 +128,17 @@ export interface H1BHistory {
 export function money(n: number | null): string {
   if (n === null) return '-'
   return n >= 1_000_000 ? `$${(n / 1_000_000).toFixed(1)}M` : `$${Math.round(n / 1000)}k`
+}
+
+/** The posting's stated pay: "$266K–$385K / yr", "$45–$60 / hr"; null when it states none. */
+export function statedPay(j: { pay_min?: number | null; pay_max?: number | null; pay_period?: string | null; pay_currency?: string | null }): string | null {
+  if (j.pay_min == null) return null
+  const sym = !j.pay_currency || j.pay_currency === 'USD' ? '$' : `${j.pay_currency} `
+  const one = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 10_000 ? `${Math.round(n / 1000)}K`
+    : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${Math.round(n * 100) / 100}`
+  const unit = { year: 'yr', month: 'mo', week: 'wk', day: 'day', hour: 'hr' }[j.pay_period ?? 'year'] ?? 'yr'
+  const range = j.pay_max != null && j.pay_max > j.pay_min ? `${sym}${one(j.pay_min)}–${sym}${one(j.pay_max)}` : `${sym}${one(j.pay_min)}`
+  return `${range} / ${unit}`
 }
 
 /** Why a job is hidden as a repeat: same job re-posted, the same job on another site, or an old job re-listed. */

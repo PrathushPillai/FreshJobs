@@ -139,3 +139,21 @@ def test_boards_are_named_from_aggregator_jobs_once(session):
     assert own.company_name == "T. Rowe Price"
     assert session.get(ProbeCache, "aggnames:last_job_id").found.isdigit()
     assert sn.name_from_aggregators(session)["jobs_read"] == 0  # only jobs found since the last run
+
+
+def test_a_board_addressed_by_an_id_takes_its_own_name():
+    """Spring Health's Ashby board lives at jobs.ashbyhq.com/deaa6ad2-d184-...: no name can match an id, so its
+    own page's answer is taken (2026-12-14: its jobs showed "Deaa6Ad2 D184 436B B69E 17F761Da1D94")."""
+    slug = "deaa6ad2-d184-436b-b69e-17f761da1d94"
+    board = Company(name=sn.name_from_slug(slug), ats="ashby", slug=slug)
+    assert sn.needs_name(board) and sn.is_opaque_slug(board)
+    assert sn.choose(board, ["Spring Health"]) == "Spring Health"
+    named = Company(name="Acme", ats="ashby", slug="acme")
+    assert not sn.is_opaque_slug(named) and sn.choose(named, ["Globex Corporation"]) is None
+
+
+def test_a_slug_ending_in_an_id_is_named_without_it():
+    from app.pipeline.harvest import name_from_slug
+    assert name_from_slug("getaround-bfe987b9-0ea4-44a6-af8d-164ac2677f44") == "Getaround"
+    assert name_from_slug("rumor-avenue-131c654d-d4de-4007-82af-1e959a296220") == "Rumor Avenue"
+    assert name_from_slug("acme-labs") == "Acme Labs"

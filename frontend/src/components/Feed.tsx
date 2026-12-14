@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
+import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
@@ -268,6 +268,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-1">
             <ExperienceBadge job={job} />
+            {statedPay(job) && <Badge tone="green" title="Pay stated in the posting">{statedPay(job)}</Badge>}
             <SponsorLikelyBadge job={job} />
             <SponsorBadge filings={job.h1b_filings} />
             <VisaSignalBadges job={job} />

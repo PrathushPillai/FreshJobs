@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
-import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
+import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { TailorPanel } from './ResumeAts'
 
@@ -283,7 +283,9 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           sub={j.no_sponsor ? 'the posting rules it out' : j.sponsors_text ? 'the posting says so'
             : j.h1b_filings ? `${j.h1b_filings.toLocaleString()} H-1B filings` : j.everify === 'yes' ? 'E-Verify enrolled, no H-1B record' : 'no H-1B filings found'} />
         <Glance label="Experience" value={expText} sub={j.seniority && j.seniority !== 'unknown' ? `${j.seniority} level` : 'from the posting'} />
-        <Glance label="Typical pay" value={role?.median_wage ? money(role.median_wage) : '—'} sub={role?.median_wage ? 'H-1B median, this role' : 'no H-1B wages'} />
+        {statedPay(j)
+          ? <Glance label="Pay" value={statedPay(j)} sub={role?.median_wage ? `posting · H-1B median ${money(role.median_wage)}` : j.pay_source === 'ats' ? 'from the posting' : 'stated in the description'} />
+          : <Glance label="Typical pay" value={role?.median_wage ? money(role.median_wage) : '—'} sub={role?.median_wage ? 'H-1B median, this role' : 'no pay stated, no H-1B wages'} />}
         <Glance label="Your match" value={j.match ? <span className="flex items-center gap-2"><MatchRing score={j.match.score} size={28} /> {Math.round(j.match.score)}</span> : '—'}
           sub={j.match ? 'from your resume' : 'upload a resume'} />
       </div>

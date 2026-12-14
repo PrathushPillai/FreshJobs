@@ -156,6 +156,14 @@ class Job(Base):
     # (not labelled yet: shown). FreshJobs is an IT job feed (the user, 2026-11-19). In the feed's sort indexes, so
     # hiding 78% of jobs stays index-only.
     it_role: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # The pay the posting states (2026-12-14, the user: OpenAI's Ashby page shows "$266K – $385K", the portal
+    # didn't). From the ATS's own field where it has one (Ashby compensation, Lever salaryRange: pay_source "ats"),
+    # else read from the description (pipeline/pay.py: "text"). In pay_period units (year, hour, month, week, day).
+    pay_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pay_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pay_period: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    pay_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    pay_source: Mapped[str | None] = mapped_column(String(8), nullable=True)
     h1b_filings: Mapped[int | None] = mapped_column(Integer)
     # Found on the very first scan of a company, so it isn't "fresh" and doesn't trigger alerts.
     baseline: Mapped[bool] = mapped_column(Boolean, default=False)

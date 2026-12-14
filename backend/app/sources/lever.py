@@ -24,6 +24,21 @@ def lever_description(j: dict) -> str:
     return "\n\n".join(out)
 
 
+_LEVER_PERIODS = {"per-year-salary": "year", "per-hour-wage": "hour", "per-month-salary": "month",
+                  "per-week-salary": "week", "per-day-wage": "day"}
+
+
+def lever_pay(salary: dict | None) -> dict:
+    """pay_min/max/period/currency from a Lever posting's salaryRange, or {} (2026-12-14)."""
+    salary = salary or {}
+    period = _LEVER_PERIODS.get(salary.get("interval") or "")
+    lo, hi = salary.get("min"), salary.get("max")
+    if not period or not (lo or hi):
+        return {}
+    return {"pay_min": float(lo or hi), "pay_max": float(hi or lo), "pay_period": period,
+            "pay_currency": (salary.get("currency") or "USD")[:3]}
+
+
 class LeverAdapter(Adapter):
     ats = "lever"
     max_concurrency = 25  # public postings API, one request per board
@@ -47,6 +62,7 @@ class LeverAdapter(Adapter):
                     description="" if j["id"] in known_ids else lever_description(j),
                     department=cats.get("team") or cats.get("department") or "",
                     posted_at=from_epoch_ms(j.get("createdAt")),
+                    **lever_pay(j.get("salaryRange")),
                 )
             )
         return jobs

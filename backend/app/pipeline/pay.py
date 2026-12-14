@@ -119,6 +119,22 @@ def pay_ranges(text: str | None) -> list[Pay]:
     return out
 
 
+def stated_pay(text: str | None) -> tuple[float, float, str] | None:
+    """(low, high, period) of the pay a description states, or None: its plausible pay figures in one period (the
+    first one's), from the lowest low to the highest high (a range per city counts as one span). A figure whose
+    period is neither stated nor clear from its size is left out."""
+    best: tuple[float, float, str] | None = None
+    for p in pay_ranges(text):
+        if p.problem or p.annual is None:
+            continue
+        period = p.unit or ("hour" if p.high < 300 else "year")
+        if best is None:
+            best = (p.low, p.high, period)
+        elif period == best[2]:
+            best = (min(best[0], p.low), max(best[1], p.high), period)
+    return best
+
+
 def pay_problem(text: str | None) -> tuple[list[Pay], str | None]:
     """(the pay found, why it is implausible): implausible only when every figure found is, so one odd stipend
     beside a sound salary range doesn't count."""

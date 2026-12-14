@@ -30,11 +30,16 @@ def board_key(ats: str, slug: str) -> tuple[str, str]:
     return ats, slug.lower()
 
 
+_GUID_TAIL = re.compile(r"[-_]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
 def name_from_slug(slug: str) -> str:
     """"acme-labs" -> "Acme Labs"; a Workday "tenant|wd5|Site" -> its tenant; a website URL -> its host."""
     base = slug.split("|")[0]
     if "://" in base:
         base = base.split("://", 1)[1].split("/")[0].removeprefix("www.").split(".")[0]
+    # "getaround-bfe987b9-0ea4-..." (Polymer, Ashby): the id is no part of the name ("Getaround Bfe987B9 0Ea4 ...").
+    base = _GUID_TAIL.sub("", base) or base
     return base.replace("-", " ").replace("_", " ").title()
 
 

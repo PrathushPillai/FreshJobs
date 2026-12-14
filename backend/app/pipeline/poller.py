@@ -36,6 +36,7 @@ from app.pipeline.startup_lists import maybe_sync_lists
 from app.pipeline.startups import maybe_sync_yc
 from app.pipeline.filters import is_us_location, role_matches
 from app.pipeline.locations import parse_locations
+from app.pipeline.pay import stated_pay
 from app.pipeline.normalize import clean_title, company_key, experience_level, experience_years, listed_window, seniority
 from app.everify import status_for as everify_status
 from app.pipeline.sponsorship import find_no_sponsor_phrase, mentions_everify, says_sponsors, student_visa_signal
@@ -111,6 +112,10 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
         elif job.it_role == "edge" and _board_setting(session, "store", job.company_id):
             job.it_role = "other"  # a vague title on a store/plant chain's board (pipeline/store_boards)
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
+    if job.pay_source != "ats" and job.description:  # the ATS's own pay field wins over the text
+        if found := stated_pay(job.description):
+            job.pay_min, job.pay_max, job.pay_period = found
+            job.pay_currency, job.pay_source = "USD", "text"
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 
 
@@ -530,6 +535,8 @@ def process_company(
             url=nj.url,
             description=nj.description,
             department=nj.department[:200],
+            pay_min=nj.pay_min, pay_max=nj.pay_max, pay_period=nj.pay_period, pay_currency=nj.pay_currency,
+            pay_source="ats" if nj.pay_min is not None else None,
             posted_at=nj.posted_at,
             valid_through=valid_through,
             # On a source's first scan we can't tell when jobs appeared, so fall back to the posted date; an undated

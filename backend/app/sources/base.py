@@ -24,6 +24,12 @@ class NormalizedJob:
     company_name: str = ""
     # The posting's own "apply by" date (schema.org validThrough, an ATS's close date), from parse_deadline.
     valid_through: datetime | None = None
+    # Pay as the ATS states it in its own fields (Ashby compensation, Lever salaryRange): min, max, period
+    # (year, hour, month, week, day) and ISO currency. Descriptions are read for pay by the poller.
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_period: str | None = None
+    pay_currency: str | None = None
 
     @property
     def location(self) -> str:

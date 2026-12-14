@@ -223,11 +223,22 @@ def _choose(company: Company, candidates: list[str]) -> str | None:
     for name in ranked:
         if (span := _brand_span(name, stem)) and span.lower() not in _GENERIC:
             return span.upper() if len(span) <= 4 and span.isalpha() and span == span.capitalize() else span
+    opaque = is_opaque_slug(company)
     for name in ranked:
         if (2 <= len(name) <= 60 and name.lower() not in _GENERIC and not _ABROAD.search(name)
-                and not any(ch.isdigit() for ch in name) and belongs(name, company)):
+                and not any(ch.isdigit() for ch in name) and (opaque or belongs(name, company))):
             return name
     return None
+
+
+_GUID = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}", re.I)
+
+
+def is_opaque_slug(company: Company) -> bool:
+    """A board addressed by an id, not a name (an Ashby board at jobs.ashbyhq.com/deaa6ad2-d184-...: Spring
+    Health, 2026-12-14). No name can "belong" to it, so the board's own answer is taken as it is; before, all 103
+    Spring Health jobs showed "Deaa6Ad2 D184 436B B69E 17F761Da1D94"."""
+    return bool(_GUID.search(company.slug.split("|")[0]))
 
 
 def rename(session: Session, company: Company, new: str) -> int:

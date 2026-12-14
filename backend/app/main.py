@@ -350,6 +350,12 @@ class JobOut(BaseModel):
     # Days since the job was last listed on its own board, when that is UNSEEN_DAYS or more (else None): the board
     # has been failing (Workday's block) or no longer lists it in the scans we can do, so it may have closed. A badge.
     unseen_days: int | None = None
+    # The pay the posting states (Job.pay_*): in pay_period units; pay_source "ats" (the ATS's own field) or "text"
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_period: str | None = None
+    pay_currency: str | None = None
+    pay_source: str | None = None
     application: TrackedOut | None
     # How likely the employer is to sponsor (pipeline/sponsorship.sponsor_likelihood): likely, possible,
     # unlikely or ruled_out. Derived from the fields above, so it never disagrees with them.
