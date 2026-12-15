@@ -1034,6 +1034,8 @@ def list_jobs(
         "match": (JobMatch.score.desc().nulls_last(), Job.listed_at.desc(), Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
+    WALK_INDEX = {"newest": "ix_jobs_by_found_v2", "posted": "ix_jobs_by_listed_v2"}
+
     def by_id(stmt, from_matches: bool):
         """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
         (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
@@ -1065,7 +1067,7 @@ def list_jobs(
         # the page is filled tier by tier instead, each tier walking the sort index and stopping when full.
         page_ids, to_skip, wanted = [], offset, limit
         for i, tier in enumerate(tiers):
-            tier_ids, from_matches = ids.where(tier), fts_first
+            tier_ids, from_matches, walk_tier = ids.where(tier), fts_first, False
             if tier_matches and not fts_first and tier_matches[i]:
                 few = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m LIMIT :cap)"),
                                      {"m": tier_matches[i], "cap": FTS_FIRST_MAX + 1}) <= FTS_FIRST_MAX
@@ -1073,6 +1075,14 @@ def list_jobs(
                     # Without the whole search's (broad) match set, so SQLite starts from this tier's few.
                     tier_ids = with_match(build(True, with_search=False).with_only_columns(Job.id)).where(tier)
                     from_matches = True
+                elif place_walk and sort in WALK_INDEX:
+                    # A broad tier in a big state or city (the related roles of "tableau developer": data analyst,
+                    # analytics, BI... 475k matches across all time): walk the sort index newest first and check
+                    # each open job against the matches and the place, stopping when the page is full. Looking the
+                    # matches up by id read them all and sorted them (2.5-9 s; walking 1.6 s, 2026-12-15). Without
+                    # the whole search's match set too, since the tier implies it (one 475k list fewer).
+                    tier_ids = with_match(build(False, with_search=False).with_only_columns(Job.id)).where(tier)
+                    walk_tier = True
             if to_skip:
                 counted = indexed_by(tier_ids, "ix_jobs_id_feed") if tier_matches else tier_ids
                 in_tier = session.scalar(select(func.count()).select_from(counted.limit(to_skip).subquery()))
@@ -1081,8 +1091,9 @@ def list_jobs(
                     continue
             # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
             # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
-            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities))
-                                       .order_by(*order).limit(wanted).offset(to_skip)))
+            paged = (indexed_by(tier_ids, WALK_INDEX[sort]) if walk_tier
+                     else by_id(tier_ids, from_matches or bool(states or cities)))
+            got = list(session.scalars(paged.order_by(*order).limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)
             to_skip = 0
