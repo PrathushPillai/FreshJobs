@@ -74,6 +74,34 @@ async def test_lever():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_lever_board_in_the_eu_region_is_read_from_the_eu_api():
+    """A board hosted in Lever's EU region 404s on api.lever.co; it lists on api.eu.lever.co (Cirrus Logic,
+    Quantinuum were switched off as "never worked" for that). Once found, the EU host is asked first."""
+    from app.sources import lever
+
+    lever._EU_SLUGS.discard("eurofirm")
+    us = respx.get("https://api.lever.co/v0/postings/eurofirm").mock(return_value=httpx.Response(404, json={}))
+    eu = respx.get("https://api.eu.lever.co/v0/postings/eurofirm").mock(return_value=httpx.Response(200, json=LEVER))
+    async with httpx.AsyncClient() as client:
+        [job] = await ADAPTERS["lever"].fetch(client, "eurofirm")
+        assert job.title and us.call_count == 1 and eu.call_count == 1
+        await ADAPTERS["lever"].fetch(client, "eurofirm")
+    assert us.call_count == 1 and eu.call_count == 2
+    lever._EU_SLUGS.discard("eurofirm")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_lever_board_missing_in_both_regions_still_fails():
+    respx.get("https://api.lever.co/v0/postings/gone").mock(return_value=httpx.Response(404, json={}))
+    respx.get("https://api.eu.lever.co/v0/postings/gone").mock(return_value=httpx.Response(404, json={}))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await ADAPTERS["lever"].fetch(client, "gone")
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_ashby_skips_unlisted():
     respx.get("https://api.ashbyhq.com/posting-api/job-board/acme").mock(return_value=httpx.Response(200, json=ASHBY))
     async with httpx.AsyncClient() as client:

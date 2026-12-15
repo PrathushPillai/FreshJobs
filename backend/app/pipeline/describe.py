@@ -20,9 +20,8 @@ from app.pipeline.liveness import _workday_api
 from app.pipeline.normalize import html_to_text
 from app.sources.greenhouse import greenhouse_pay
 from app.sources.http_util import json_ld_jobs, ld_pay
-from app.sources.lever import lever_pay
+from app.sources.lever import lever_description, lever_get, lever_pay
 from app.sources import phenom
-from app.sources.lever import lever_description
 
 _LEVER = re.compile(r"^/([^/]+)/([0-9a-f-]{36})")
 _GREENHOUSE = re.compile(r"^/([^/]+)/jobs/(\d+)")
@@ -47,8 +46,8 @@ async def fetch_description(client: httpx.AsyncClient, url: str, pay: dict | Non
             if r.status_code == 200:
                 return html_to_text((r.json().get("jobPostingInfo") or {}).get("jobDescription") or "") or None
             return None
-        if host == "jobs.lever.co" and (m := _LEVER.match(p.path)):
-            r = await client.get(f"https://api.lever.co/v0/postings/{m.group(1)}/{m.group(2)}")
+        if host in ("jobs.lever.co", "jobs.eu.lever.co") and (m := _LEVER.match(p.path)):
+            r = await lever_get(client, m.group(1), path=f"/{m.group(2)}")
             if r.status_code != 200:
                 return None
             pay.update(lever_pay(r.json().get("salaryRange")))

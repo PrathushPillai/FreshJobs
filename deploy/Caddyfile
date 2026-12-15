@@ -25,6 +25,9 @@
 		header @hashed Cache-Control "public, max-age=31536000, immutable"
 		@other not path /assets/*
 		header @other Cache-Control "no-cache"
+		# The phone app's manifest needs its own type, or some browsers won't offer to install FreshJobs.
+		@manifest path /manifest.webmanifest
+		header @manifest Content-Type "application/manifest+json"
 		try_files {path} /index.html
 		file_server
 	}

@@ -14,12 +14,19 @@ iCIMS has no public JSON API. Verified live (Nov 2026):
   jobLocation), which is where descriptions, dates and locations come from.
 - A wrong slug answers 404; a portal that moved away from iCIMS answers 200 with a JS redirect and
   no jobs.
+- Some employers send their portal's search page to their own careers page (a JS redirect, no jobs) but keep
+  posting on iCIMS: Atlassian's careers-americas portal lists 105 jobs in /sitemap.xml (robots.txt points to
+  it) while its search page redirects to atlassian.com. Then the sitemap's /jobs/{id}/{slug}/job links are
+  the listing (complete, so closing works), and each new job's page gives the details as usual.
+- Some pages carry "UNAVAILABLE" in every JSON-LD address field (Atlassian's remote jobs); the page's
+  <title> ("{title} in | Careers at Remote - Americas") still names the place.
 """
 
 import asyncio
 import html as htmllib
 import re
 from collections.abc import Set
+from urllib.parse import unquote
 
 import httpx
 
@@ -36,6 +43,10 @@ _LINK = re.compile(r'<a\b[^>]*href="(https?://[^"/]+)?/jobs/(\d+)/([^"/?]*)/job[
 _TITLE_ATTR = re.compile(r'title="\d+\s*-\s*([^"]*)"')
 _PAGES = re.compile(r"Page\s+\d+\s+of\s+(\d+)", re.I)
 _LOCATION = re.compile(r'field-label">\s*(?:Job\s+)?Locations?\s*</span>\s*<span[^>]*>\s*([^<]+?)\s*<', re.I)
+_REDIRECT = re.compile(r"window\.top\.location\.href\s*=\s*'https?:", re.I)
+_SITEMAP_JOB = re.compile(r"<loc>\s*https?://[^<\s]*?/jobs/(\d+)/([^<\s/]*)/job\s*</loc>", re.I)
+_TITLE_PLACE = re.compile(r"<title>[^<]*\|\s*Careers at\s+([^<]+?)\s*</title>", re.I)
+SITEMAP_DETAILS_PER_FETCH = 100  # new job pages read a fetch from a sitemap (Hackensack Meridian lists 1,430)
 _CARD_SPLIT = re.compile(r'(?=<(?:li|div|tr)\b[^>]*class="[^"]*(?:iCIMS_JobCardItem|iCIMS_JobListingRow)[^"]*")', re.I)
 
 
@@ -92,9 +103,15 @@ class ICIMSAdapter(Adapter):
         listed: dict[str, dict] = {}
         pages = 1
         page = 0
+        details_left: int | None = None
         while page < min(pages, MAX_PAGES):
             resp = await http_util.get(client, f"{base}/jobs/search", params={"pr": page, "in_iframe": 1, "ss": 1})
             jobs, pages = parse_listing(resp.text)
+            if page == 0 and not jobs and _REDIRECT.search(resp.text):
+                listed = await self._from_sitemap(client, base)
+                pages = page = 0
+                details_left = SITEMAP_DETAILS_PER_FETCH
+                break
             fresh = [j for j in jobs if j["id"] not in listed]
             if not fresh:
                 break
@@ -117,6 +134,11 @@ class ICIMSAdapter(Adapter):
             )
             if j["id"] in known_ids:
                 return job
+            nonlocal details_left
+            if details_left is not None:
+                if details_left <= 0:
+                    return None  # still new next poll
+                details_left -= 1
             async with sem:
                 try:
                     resp = await http_util.get(client, f"{base}/jobs/{j['id']}/job", params={"in_iframe": 1})
@@ -128,6 +150,8 @@ class ICIMSAdapter(Adapter):
             locations = http_util.ld_locations(posting)
             job.title = htmllib.unescape(posting.get("title") or job.title).strip()
             job.description = html_to_text(htmllib.unescape(posting.get("description") or ""))
+            if not locations and (m := _TITLE_PLACE.search(resp.text)):
+                locations = [htmllib.unescape(m.group(1)).strip()]
             job.locations = locations or job.locations
             job.posted_at = parse_iso(posting.get("datePosted"))
             job.valid_through = parse_deadline(posting.get("validThrough"))  # mostly datePosted + 1 year: dropped
@@ -140,3 +164,16 @@ class ICIMSAdapter(Adapter):
 
         jobs = await asyncio.gather(*(build(j) for j in listed.values()))
         return [j for j in jobs if j is not None]
+
+    async def _from_sitemap(self, client: httpx.AsyncClient, base: str) -> dict[str, dict]:
+        """{id: {id, title, location}} from the portal's /sitemap.xml, for portals whose search page redirects
+        away. Titles come from the link (only used until the job page is read); places from the job page."""
+        try:
+            resp = await http_util.get(client, f"{base}/sitemap.xml")
+        except httpx.HTTPStatusError:
+            return {}
+        out: dict[str, dict] = {}
+        for job_id, slug in _SITEMAP_JOB.findall(resp.text):
+            title = unquote(slug).replace("-", " ").strip()
+            out.setdefault(job_id, {"id": job_id, "title": title[:1].upper() + title[1:], "location": ""})
+        return out  # empty: "ok (0 open)", which the Jibe step (icims_jibe) looks for

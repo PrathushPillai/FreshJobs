@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Company, ProbeCache
 from app.pipeline.normalize import company_key
+from app.sources.lever import lever_get
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ async def _greenhouse(client: httpx.AsyncClient, slug: str, name: str) -> bool:
 
 
 async def _lever(client: httpx.AsyncClient, slug: str, name: str) -> bool:
-    r = await client.get(f"https://api.lever.co/v0/postings/{slug}", params={"mode": "json", "limit": 1})
+    r = await lever_get(client, slug, {"mode": "json", "limit": 1})
     return r.status_code == 200 and isinstance(r.json(), list) and len(r.json()) > 0 and slug == company_key(name)
 
 

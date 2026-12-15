@@ -639,6 +639,42 @@ async def test_icims_pages_and_reads_json_ld():
     assert other.locations == ["US-MD-Greenbelt"] and other.url == "https://careers-peraton.icims.com/jobs/173139/job"
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_icims_portal_redirecting_away_reads_its_sitemap():
+    """Atlassian's portal: the search page is only a JS redirect to atlassian.com, the sitemap lists the jobs,
+    and a remote job's JSON-LD address says UNAVAILABLE everywhere (the <title> names the place)."""
+    redirect = "<script>window.top.location.href = 'https:\\/\\/www.atlassian.com\\/company\\/careers\\/all-jobs';</script>"
+    respx.get("https://careers-americas.icims.com/jobs/search").mock(return_value=httpx.Response(200, text=redirect))
+    sitemap = ("<urlset><url><loc>https://careers-americas.icims.com/jobs/intro</loc></url>"
+               "<url><loc>https://careers-americas.icims.com/jobs/27730/senior-backend-software-engineer%2c-dx/job</loc></url>"
+               "<url><loc>https://careers-americas.icims.com/jobs/28403/group-product-manager/job</loc></url></urlset>")
+    respx.get("https://careers-americas.icims.com/sitemap.xml").mock(return_value=httpx.Response(200, text=sitemap))
+    detail = ("<title>Senior Backend Software Engineer, DX in  | Careers at Remote - Americas</title>"
+              '<script type="application/ld+json">{"@type":"JobPosting","title":"Senior Backend Software Engineer, DX",'
+              '"description":"Build developer experience tooling.","datePosted":"2026-12-10T00:00:00Z",'
+              '"jobLocationType":"TELECOMMUTE","jobLocation":[{"@type":"Place","address":{"addressLocality":"UNAVAILABLE",'
+              '"addressRegion":"UNAVAILABLE","addressCountry":"UNAVAILABLE"}}]}</script>')
+    respx.get("https://careers-americas.icims.com/jobs/27730/job").mock(return_value=httpx.Response(200, text=detail))
+    adapter = ADAPTERS["icims"]
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "americas", known_ids={"28403"})
+    assert sorted(j.external_id for j in jobs) == ["27730", "28403"]
+    new = next(j for j in jobs if j.external_id == "27730")
+    assert new.title == "Senior Backend Software Engineer, DX" and new.locations == ["Remote - Americas"] and new.remote
+    assert adapter.last_fetch_complete("americas")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_icims_portal_redirecting_away_with_no_sitemap_jobs_lists_nothing():
+    redirect = "<script>window.top.location.href = 'https:\\/\\/jobs.example.com';</script>"
+    respx.get("https://careers-gone.icims.com/jobs/search").mock(return_value=httpx.Response(200, text=redirect))
+    respx.get("https://careers-gone.icims.com/sitemap.xml").mock(return_value=httpx.Response(404))
+    async with httpx.AsyncClient() as client:
+        assert await ADAPTERS["icims"].fetch(client, "gone") == []
+
+
 # --- SuccessFactors ----------------------------------------------------------------------------
 
 SF_CLASSIC = """
