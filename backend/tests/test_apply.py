@@ -319,3 +319,46 @@ def test_greenhouse_city_search_and_decline_spellings():
     assert answer("Location (City)", "choice", [], a)["value"] == "Boston, MA"
     assert answer("Gender", "choice", ["Male", "Female", "Decline To Self Identify"], a)["value"] == "Decline To Self Identify"
     assert answer("Are you Hispanic/Latino?", "choice", ["Yes", "No", "Decline To Self Identify"], {})["value"] == "Decline To Self Identify"
+
+
+def test_real_form_wordings_from_241_greenhouse_forms():
+    """Wordings read on 241 live Greenhouse forms on 2026-12-15 that were answered wrong or left blank."""
+    from app.apply_answers import answer
+
+    opt = {"authorized_us": "yes", "sponsorship_now": "no", "sponsorship_future": "yes", "visa_status": "F-1 OPT",
+           "city": "Boston", "state": "MA", "degree": "Master's", "first_name": "Test", "last_name": "Person"}
+    yn = ["Yes", "No"]
+    ask = lambda label, options=yn: answer(label, "choice" if options else "text", options, opt)["value"]  # noqa: E731
+    assert ask("Are you legally authorized to work in the United States without employer support or sponsorship?") == "No"
+    assert ask("Are you legally authorized to work in the United States without current or future sponsorship or transfer of sponsorship?") == "No"
+    assert ask("Will you now or in the future require sponsorship for employment visa status (e.g. H-1B visa status)? "
+               "You must be work authorized in the United States without the need for employer sponsorship.") == "Yes"
+    assert ask("Will you now or in the future require an employment Visa to work in the US?") == "Yes"
+    assert ask("If you need sponsorship, are you currently in a period of Optional Practical Training (OPT)?") == "Yes"
+    assert ask("Can you provide the necessary documentation to prove that you are a U.S. citizen, permanent resident, "
+               "or a foreign national with authorization to work in the United States?") == "Yes"
+    # whose citizenship it is is the person's to say; where they live is known
+    assert ask("Please indicate whether you are either a citizen or resident of any of the following countries: Cuba, Iran, North Korea, Syria") == ""
+    assert ask("Are you located in Cuba, Iran, North Korea or Syria?") == "No"
+    # whole-statement options
+    assert ask("Please select the statement that best describes your current work authorization status:", [
+        "I am authorized to work in this country and will never require employer sponsorship.",
+        "I am authorized to work in this country but will require employer sponsorship in the future.",
+        "I currently require employer sponsorship to work in this country.",
+        "I am not authorized to work in this country."]) == "I am authorized to work in this country but will require employer sponsorship in the future."
+    assert ask("Sponsorship for immigration-related work visas is not available for this position.", [
+        "I am currently authorized to work in the United States on a full-time basis and will not require sponsorship for a visa now or anytime in the future.",
+        "I will require sponsorship now and/or in the future."]) == "I will require sponsorship now and/or in the future."
+    # status lists without the person's own status
+    assert ask("Please select your work authorization status from the list below.",
+               ["US Citizen", "Green Card / Permanent Resident", "H1B Visa", "Visa, other"]) == "Visa, other"
+    assert ask("Citizenship Status", ["1) U.S. citizen or national of the United States", "2) U.S. lawful permanent resident",
+                                      "6) Other (please explain)"]) == "6) Other (please explain)"
+    assert ask("U.S. Export Control laws require that access be limited to U.S. Persons",
+               ["US Citizen", "Lawful Permanent Resident", "Protected Person", "None"]) == "None"
+    # where you live, education, names
+    assert ask("In which state do you currently reside?", ["Massachusetts", "New York"]) == "Massachusetts"
+    assert ask("Where are you currently located?", []) == "Boston, MA"
+    assert ask("What is your highest completed level of education?", ["Bachelor's Degree", "Master's Degree"]) == "Master's Degree"
+    assert ask("Full Legal Name", []) == "Test Person"
+    assert ask("What is your country of legal residence?", ["United States", "Canada"]) == "United States"
