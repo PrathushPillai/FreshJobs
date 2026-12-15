@@ -771,10 +771,10 @@ def test_search_count_reads_the_id_index_not_job_rows(client, session):
     assert pages and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in pages)
 
 
-def test_broad_search_tier_in_a_big_state_walks_the_sort_index(client, session, monkeypatch, now):
-    """A broad tier (many full-text matches) in a big state walks ix_jobs_by_listed_v2 newest first instead of looking
-    every match up by id ("tableau developer" in CA: related roles matched 475k jobs, 2.5-9 s; 2026-12-15). Same
-    results either way."""
+def test_broad_search_in_a_state_reads_its_matches_once(client, session, monkeypatch, now):
+    """A broad search in a state reads its full-text matches once, narrowed to the place, into a temp table, and
+    takes the count and every tier from it ("tableau developer" in CA: related roles matched 475k jobs, read twice,
+    4-6 s; 2026-12-15). Same results, same order, same total."""
     from sqlalchemy import event
 
     import app.db as db
@@ -795,18 +795,21 @@ def test_broad_search_tier_in_a_big_state_walks_the_sort_index(client, session, 
               "sort": "posted", "it_only": False}
     before = client.get("/api/jobs", params=params).json()
     monkeypatch.setattr(m, "FTS_FIRST_MAX", 0)  # every search and tier is "broad"
-    monkeypatch.setattr(m, "PLACE_WALK_MIN", 0)  # every state is "big"
     sent = []
 
-    def grab(conn, cursor, statement, *args):
-        sent.append(statement)
+    def grab(conn, cursor, statement, parameters, *args):
+        sent.append((statement, str(parameters)))
 
     event.listen(db.engine, "after_cursor_execute", grab)
     try:
         after = client.get("/api/jobs", params={**params, "limit": 49, "offset": 0}).json()
     finally:
         event.remove(db.engine, "after_cursor_execute", grab)
-    pages = [st for st in sent if "jobs_fts" in st and "ORDER BY" in st and "count_1" not in st]
-    assert any("FROM jobs INDEXED BY ix_jobs_by_listed_v2" in st for st in pages)
+    assert sum(st.startswith("INSERT") and "search_ids" in st and "jobs_fts" in st for st, _ in sent) == 1
+    # The related roles' match list ("business intelligence" is one) is read only by that insert.
+    assert "business intelligence" in after["related_terms"]
+    assert [st for st, p in sent if "business intelligence" in p and not st.startswith("INSERT")
+            and "LIMIT" not in st.split("jobs_fts")[-1][:60]] == []
+    assert after["total"] == before["total"]
     assert len(before["items"]) >= 2 and before["related_terms"]
     assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]

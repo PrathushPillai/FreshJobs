@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.pipeline.sponsorship import LIKELY_FILINGS, sponsor_likelihood
 from sqlalchemy import Integer, and_, case, column, exists, false, func, literal_column, or_, select, text, true
+from sqlalchemy import insert as sa_insert
+from sqlalchemy import table as sa_table
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, defer, selectinload
 
@@ -703,6 +705,29 @@ FTS_FIRST_MAX = 20_000
 # A state or city with more jobs than this is walked in the sort index instead of looked up job by job: lookups read
 # each job's row past its description (it_role is stored after it), so California took 54 s (2026-11-19).
 PLACE_WALK_MIN = 3_000
+NARROW_SORTS = ("newest", "posted", "sponsor")  # the sorts ix_jobs_id_feed covers (a narrowed search's page)
+
+
+def split_repeats_wanted(show_reposts: bool, repeat_kinds: list[str]) -> bool:
+    """Whether "Show repeated jobs" has only some kinds ticked (the page then comes from two index walks)."""
+    shown = [k for k in repeat_kinds if k in REPEAT_KINDS]
+    return show_reposts and bool(shown) and len(set(shown)) < len(REPEAT_KINDS)
+
+
+def _narrow_matches(session: Session, match: str, countries: list[str], states: list[str], cities: list[str]) -> None:
+    """Fill the connection's temp table search_ids with the jobs a full-text match and a place have in common
+    (one read of each list). Temp tables belong to the connection, so concurrent requests never share one, and
+    writing one takes no lock on the database."""
+    session.execute(text("CREATE TEMP TABLE IF NOT EXISTS search_ids (id INTEGER PRIMARY KEY)"))
+    session.execute(text("DELETE FROM temp.search_ids"))
+    place = select(JobLocation.job_id).where(*[cond for cond in (
+        JobLocation.country.in_(countries) if countries else None,
+        JobLocation.state.in_(states) if states else None,
+        JobLocation.city.in_(cities) if cities else None) if cond is not None])
+    matched = (select(literal_column("rowid")).select_from(text("jobs_fts"))
+               .where(text("jobs_fts MATCH :m").bindparams(m=match)))
+    target = sa_table("search_ids", column("id"), schema="temp")
+    session.execute(sa_insert(target).from_select(["id"], matched.intersect(place)))
 
 
 def _title_search(q: str, related: list[str]):
@@ -816,6 +841,7 @@ def list_jobs(
     tiers: list = []  # a search's ranking groups, best first (see the paging below)
     tier_matches: list = []  # each tier's FTS match string (SQLite), to size it
     fts_first = False
+    combined = None
     if q.strip():
         # related=true (the Feed's default) searches every related role except the ones the user
         # switched off (`skip`); related=false is "Exact title", plus any roles picked in `also`.
@@ -854,6 +880,20 @@ def list_jobs(
         where += [JobLocation.city.in_(cities)] if cities else []
         sized = select(JobLocation.job_id).where(*where).limit(PLACE_WALK_MIN + 1).subquery()
         place_walk = session.scalar(select(func.count()).select_from(sized)) > PLACE_WALK_MIN
+
+    # A broad search in a state or city: read its full-text matches once, already narrowed to the place, into a
+    # temp table, and take the count and every tier's page from it. Otherwise the count and the related-roles tier
+    # each read the whole match list ("tableau developer": data analyst/analytics/BI, 475k jobs across all time,
+    # ~1 s each) and the place's job list: 4-6 s, against ~1.4 s from 59k CA matches (2026-12-15).
+    narrowed = (combined is not None and not fts_first and bool(states or cities) and sort in NARROW_SORTS
+                and not split_repeats_wanted(show_reposts, repeat_kinds) and session.bind.dialect.name == "sqlite")
+    if narrowed:
+        _narrow_matches(session, combined, countries, states, cities)
+        fts_first = True  # the plan now starts from those few matches (status filters as "+jobs.col")
+        if len(tiers) == 3:
+            # Every narrowed match is the typed search or a related role, so the related tier is the rest: no
+            # second read of its (broad) match list.
+            tiers[2] = and_(~tiers[0], ~tiers[1])
 
     def build(fts_first: bool, with_search: bool = True, repeats_part: str = "", count: bool = False):
         """The filtered query. With fts_first, status filters are written so SQLite starts from the search's
@@ -933,10 +973,13 @@ def list_jobs(
         if company_id:
             stmt = stmt.where(Job.company_id == company_id)
 
-        if search_clause is not None and with_search:
+        if narrowed and with_search:
+            # The search and the place together, read once (see _narrow_matches).
+            stmt = stmt.where(Job.id.in_(text("SELECT id FROM temp.search_ids")))
+        elif search_clause is not None and with_search:
             stmt = stmt.where(search_clause)
 
-        if countries or states or cities:
+        if (countries or states or cities) and not (narrowed and with_search):
             place = []
             if countries:
                 place.append(JobLocation.country.in_(countries))
@@ -1034,8 +1077,6 @@ def list_jobs(
         "match": (JobMatch.score.desc().nulls_last(), Job.listed_at.desc(), Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
-    WALK_INDEX = {"newest": "ix_jobs_by_found_v2", "posted": "ix_jobs_by_listed_v2"}
-
     def by_id(stmt, from_matches: bool):
         """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
         (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
@@ -1067,7 +1108,7 @@ def list_jobs(
         # the page is filled tier by tier instead, each tier walking the sort index and stopping when full.
         page_ids, to_skip, wanted = [], offset, limit
         for i, tier in enumerate(tiers):
-            tier_ids, from_matches, walk_tier = ids.where(tier), fts_first, False
+            tier_ids, from_matches = ids.where(tier), fts_first
             if tier_matches and not fts_first and tier_matches[i]:
                 few = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m LIMIT :cap)"),
                                      {"m": tier_matches[i], "cap": FTS_FIRST_MAX + 1}) <= FTS_FIRST_MAX
@@ -1075,14 +1116,6 @@ def list_jobs(
                     # Without the whole search's (broad) match set, so SQLite starts from this tier's few.
                     tier_ids = with_match(build(True, with_search=False).with_only_columns(Job.id)).where(tier)
                     from_matches = True
-                elif place_walk and sort in WALK_INDEX:
-                    # A broad tier in a big state or city (the related roles of "tableau developer": data analyst,
-                    # analytics, BI... 475k matches across all time): walk the sort index newest first and check
-                    # each open job against the matches and the place, stopping when the page is full. Looking the
-                    # matches up by id read them all and sorted them (2.5-9 s; walking 1.6 s, 2026-12-15). Without
-                    # the whole search's match set too, since the tier implies it (one 475k list fewer).
-                    tier_ids = with_match(build(False, with_search=False).with_only_columns(Job.id)).where(tier)
-                    walk_tier = True
             if to_skip:
                 counted = indexed_by(tier_ids, "ix_jobs_id_feed") if tier_matches else tier_ids
                 in_tier = session.scalar(select(func.count()).select_from(counted.limit(to_skip).subquery()))
@@ -1091,9 +1124,8 @@ def list_jobs(
                     continue
             # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
             # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
-            paged = (indexed_by(tier_ids, WALK_INDEX[sort]) if walk_tier
-                     else by_id(tier_ids, from_matches or bool(states or cities)))
-            got = list(session.scalars(paged.order_by(*order).limit(wanted).offset(to_skip)))
+            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities))
+                                       .order_by(*order).limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)
             to_skip = 0
