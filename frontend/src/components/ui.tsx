@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { toast } from '../toast'
+import { toast, type ToastAction } from '../toast'
 import { APP_STATUSES, type AppStatus, type Job, type MatchBrief, matchTone, REPEAT_LABELS, STATUS_STYLES, api } from '../api'
 
 /** A checkbox row drawn as a small switch. */
@@ -208,10 +208,10 @@ export function SponsorBadge({ filings }: { filings: number | null }) {
 
 /** Shows the latest toast for a few seconds. Mounted once, in App. */
 export function Toaster() {
-  const [msg, setMsg] = useState<{ text: string; undo?: () => void; id: number } | null>(null)
+  const [msg, setMsg] = useState<{ text: string; undo?: () => void; action?: ToastAction; id: number } | null>(null)
   useEffect(() => {
     const on = (e: Event) => {
-      const d = (e as CustomEvent).detail as { text: string; undo?: () => void }
+      const d = (e as CustomEvent).detail as { text: string; undo?: () => void; action?: ToastAction }
       setMsg({ ...d, id: Date.now() })
     }
     window.addEventListener('freshjobs:toast', on)
@@ -219,14 +219,26 @@ export function Toaster() {
   }, [])
   useEffect(() => {
     if (!msg) return
-    const t = window.setTimeout(() => setMsg(null), 7000)
+    // a learned rule to accept gets longer to read
+    const t = window.setTimeout(() => setMsg(null), msg.action ? 14000 : 7000)
     return () => window.clearTimeout(t)
   }, [msg])
   if (!msg) return null
   return (
     <div className="fixed inset-x-0 bottom-20 z-50 flex justify-center px-4 sm:bottom-6" role="status">
-      <div className="flex items-center gap-4 rounded-2xl bg-slate-900 px-4 py-3 text-sm text-white shadow-2xl">
+      <div className="flex max-w-xl flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm text-white shadow-2xl">
         <span>{msg.text}</span>
+        {msg.action && (
+          <button
+            onClick={() => {
+              msg.action?.run()
+              setMsg(null)
+            }}
+            className="rounded-full bg-brand-500 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-400"
+          >
+            {msg.action.label}
+          </button>
+        )}
         {msg.undo && (
           <button
             onClick={() => {
@@ -294,9 +306,30 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
     onSuccess: (r) => {
       setOpen(false)
       refresh()
-      toast(r.employer ? `Removed every ${r.company} job from your feed.` : 'Removed from your feed.', () =>
-        api.unhideJob(job.id).then(refresh),
+      const s = r.suggest
+      const text = r.employer
+        ? `Removed every ${r.company} job from your feed.`
+        : r.tracked
+          ? 'Removed, and added to your tracker as applied.'
+          : s
+            ? `Removed. ${s.text}`
+            : 'Removed from your feed.'
+      toast(
+        text,
+        () => api.unhideJob(job.id).then(refresh),
+        s
+          ? {
+              label: s.label,
+              run: () =>
+                api.addFeedRule(s.kind, s.value).then(() => {
+                  refresh()
+                  void queryClient.invalidateQueries({ queryKey: ['prefs'] })
+                  toast(s.kind === 'title' ? `Done. Change it any time in Settings (excluded words).` : 'Done. Undo it in My profile → Removed jobs.')
+                }),
+            }
+          : undefined,
       )
+      if (r.tracked) void queryClient.invalidateQueries({ queryKey: ['applications'] })
     },
   })
   return (

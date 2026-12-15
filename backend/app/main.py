@@ -815,6 +815,14 @@ def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
     return out
 
 
+def _learned(session: Session, user_id: int) -> dict:
+    """What the user accepted from "Remove from my feed": states to leave out and whether to hide senior roles."""
+    from app.models import UserPrefs
+
+    row = session.execute(select(UserPrefs.exclude_states, UserPrefs.hide_senior).where(UserPrefs.user_id == user_id)).first()
+    return {"states": list(row[0] or []) if row else [], "hide_senior": bool(row[1]) if row else False}
+
+
 def _hidden_keys(session: Session, user_id: int) -> list[str]:
     """The employers a user removed from their feed (company_key)."""
     return list(session.scalars(select(HiddenEmployer.company_key).where(HiddenEmployer.user_id == user_id)))
@@ -1051,6 +1059,14 @@ def list_jobs(
             keys = _hidden_keys(session, user.id)
             if keys:  # every job of the employers they removed, from any source: ix_jobs_company_key, index-only
                 stmt = stmt.where(literal_column("+jobs.id").not_in(select(Job.id).where(Job.company_key.in_(keys))))
+            learned = _learned(session, user.id)
+            if learned["states"]:  # states they chose to leave out: their jobs, except remote ones
+                in_states = select(JobLocation.job_id).where(JobLocation.country == "United States",
+                                                            JobLocation.state.in_(learned["states"]))
+                stmt = stmt.where(or_(literal_column("+jobs.remote") == true(),
+                                      literal_column("+jobs.id").not_in(in_states)))
+            if learned["hide_senior"] and "senior" not in exp_levels:
+                stmt = stmt.where(literal_column("+jobs.exp_level").is_distinct_from("senior"))
         if tracked != "any":
             mine_tracked = select(Application.job_id).where(Application.user_id == user.id, Application.job_id.is_not(None))
             if tracked == "tracked":  # the tracker's few jobs: an IN, not an EXISTS on every open job (5.6 s)

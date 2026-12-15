@@ -450,6 +450,8 @@ export function RemovedJobsCard() {
   }
   const restoreJob = useMutation({ mutationFn: (id: number) => api.unhideJob(id), onSuccess: refresh })
   const restoreEmployer = useMutation({ mutationFn: (key: string) => api.unhideEmployer(key), onSuccess: refresh })
+  const dropRule = useMutation({ mutationFn: ({ kind, value }: { kind: string; value: string }) => api.dropFeedRule(kind, value), onSuccess: refresh })
+  const learned = data?.learned
   return (
     <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
       <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between text-left">
@@ -461,6 +463,30 @@ export function RemovedJobsCard() {
       </button>
       {open && data && (
         <div className="mt-4 space-y-4 text-sm">
+          {learned && (learned.states.length > 0 || learned.hide_senior) && (
+            <div>
+              <p className="font-semibold text-slate-800">Learned from your removals</p>
+              <p className="text-xs text-slate-500">Rules you accepted after removing similar jobs. Remote jobs still show.</p>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                {learned.states.map((st) => (
+                  <span key={st.code} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-700">
+                    No jobs in {st.name}
+                    <button onClick={() => dropRule.mutate({ kind: 'state', value: st.code })} className="text-slate-400 hover:text-rose-600" aria-label={`Show jobs in ${st.name} again`}>
+                      ✕
+                    </button>
+                  </span>
+                ))}
+                {learned.hide_senior && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-700">
+                    No senior roles
+                    <button onClick={() => dropRule.mutate({ kind: 'level', value: 'senior' })} className="text-slate-400 hover:text-rose-600" aria-label="Show senior roles again">
+                      ✕
+                    </button>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
           <div>
             <p className="font-semibold text-slate-800">Employers ({data.employers.length})</p>
             {data.employers.length === 0 ? (

@@ -9,7 +9,7 @@ from tests.conftest import sign_up
 from tests.test_api import client, nj, titles  # noqa: F401  (client is a fixture)
 
 from app.main import app
-from app.models import Activity, ApplyPick, Company, User
+from app.models import Activity, Application, ApplyPick, Company, User
 from app.pipeline import alerts
 from app.pipeline.poller import process_company
 from app.prefs import get_prefs
@@ -58,7 +58,8 @@ def test_remove_an_employer_from_every_source(client, session, now):  # noqa: F8
     assert [e["name"] for e in emp] == ["Acme"] and emp[0]["open_jobs"] >= 2
     client.delete(f"/api/hidden/employers/{emp[0]['key']}")
     assert set(titles(client.get("/api/jobs", params={"hide_no_sponsor": False}))) == before
-    assert client.get("/api/hidden").json() == {"jobs": [], "employers": [], "total_jobs": 0}
+    assert client.get("/api/hidden").json() == {"jobs": [], "employers": [], "total_jobs": 0,
+                                                "learned": {"states": [], "hide_senior": False}}
 
 
 def test_removed_jobs_skip_alerts_and_apply_today_and_spam_is_reported(client, session, now):  # noqa: F811
@@ -84,3 +85,87 @@ def test_removals_are_per_user(client, session, now):  # noqa: F811
         sign_up(other, "second@example.com")
         assert "Mainframe Programmer" in titles(other.get("/api/jobs", params={"q": "mainframe"}))
         assert other.delete("/api/hidden/employers/acme").status_code == 404
+
+
+def _more(session, now, jobs):
+    """Another board's jobs, found after its first poll."""
+    board = Company(name="Gamma", ats="lever", slug="gamma-" + jobs[0].external_id)
+    session.add(board)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, board, [], prefs, now - timedelta(hours=1))
+    process_company(session, board, jobs, prefs, now)
+    session.commit()
+
+
+def _ids(client, **params):  # noqa: F811
+    return {j["title"]: j["id"] for j in client.get(
+        "/api/jobs", params={"hide_no_sponsor": False, "limit": 100, **params}).json()["items"]}
+
+
+def test_two_removals_for_location_in_one_state_offer_to_leave_it_out(client, session, now):  # noqa: F811
+    _more(session, now, [nj("t1", "Cloud Engineer", "Dallas, TX"), nj("t2", "Java Developer", "Houston, TX"),
+                         nj("t3", "Backend Engineer", "Remote - Austin, TX"), nj("t4", "QA Analyst", "Denver, CO")])
+    ids = _ids(client)
+    first = client.post(f"/api/jobs/{ids['Cloud Engineer']}/hide", json={"reason": "location"}).json()
+    assert first["suggest"] is None  # once isn't a pattern
+    got = client.post(f"/api/jobs/{ids['Java Developer']}/hide", json={"reason": "location"}).json()
+    assert got["suggest"]["kind"] == "state" and got["suggest"]["value"] == "TX"
+    assert "Texas" in got["suggest"]["label"]
+    assert "Data Analyst" in _ids(client)  # nothing changes until the user accepts
+    learned = client.post("/api/feed-rules", json={"kind": "state", "value": "TX"}).json()["learned"]
+    assert learned["states"] == [{"code": "TX", "name": "Texas"}]
+    after = _ids(client)
+    assert "Data Analyst" not in after and "QA Analyst" in after  # Austin's job leaves, Denver's stays
+    assert "Data Engineer" in after  # remote jobs stay
+    user = session.query(User).first()
+    session.expire_all()
+    since = now - timedelta(days=1)
+    assert "Data Analyst" not in [j.title for j in alerts.jobs_for(session, user, get_prefs(session, user.id), now, since=since)]
+    # already in place: not offered again; and dropping it brings the jobs back
+    client.delete(f"/api/jobs/{ids['Cloud Engineer']}/hide")
+    assert client.post(f"/api/jobs/{ids['Cloud Engineer']}/hide", json={"reason": "location"}).json()["suggest"] is None
+    client.delete("/api/feed-rules/state/TX")
+    assert "Data Analyst" in _ids(client)
+    assert client.post("/api/feed-rules", json={"kind": "state", "value": "ZZ"}).status_code == 400
+
+
+def test_two_senior_removals_offer_to_hide_senior_roles(client, session, now):  # noqa: F811
+    _more(session, now, [nj("s1", "Senior Data Engineer", "Boston, MA"), nj("s2", "Data Scientist", "Boston, MA")])
+    ids = _ids(client)
+    assert client.post(f"/api/jobs/{ids['Senior Data Engineer']}/hide", json={"reason": "seniority"}).json()["suggest"] is None
+    got = client.post(f"/api/jobs/{ids['Senior Software Engineer']}/hide", json={"reason": "seniority"}).json()
+    assert got["suggest"]["kind"] == "level"
+    client.delete(f"/api/jobs/{ids['Senior Software Engineer']}/hide")
+    assert "Senior Software Engineer" in _ids(client)
+    client.post("/api/feed-rules", json={"kind": "level", "value": "senior"})
+    assert "Senior Software Engineer" not in _ids(client) and "Data Scientist" in _ids(client)
+    # asking for senior roles in the level filter still shows them
+    assert "Senior Software Engineer" in _ids(client, exp_levels="senior")
+    assert client.get("/api/hidden").json()["learned"]["hide_senior"] is True
+    client.delete("/api/feed-rules/level/senior")
+    assert "Senior Software Engineer" in _ids(client)
+
+
+def test_the_same_role_removed_twice_offers_to_leave_it_out_of_for_you(client, session, now):  # noqa: F811
+    _more(session, now, [nj("q1", "QA Engineer", "Miami, FL"), nj("q2", "Sr. QA Engineer II (Remote)", "Miami, FL")])
+    ids = _ids(client)
+    assert client.post(f"/api/jobs/{ids['QA Engineer']}/hide", json={"reason": "not_a_fit"}).json()["suggest"] is None
+    got = client.post(f"/api/jobs/{ids['Sr. QA Engineer II (Remote)']}/hide", json={"reason": "not_interested"}).json()
+    assert got["suggest"] == {"kind": "title", "value": "qa engineer", "label": "Leave “qa engineer” out of For you",
+                              "count": 2, "text": "You've removed 2 “qa engineer” jobs."}
+    client.post("/api/feed-rules", json={"kind": "title", "value": "qa engineer"})
+    user = session.query(User).first()
+    session.expire_all()
+    assert "qa engineer" in get_prefs(session, user.id).exclude_keywords
+    # one of the user's own roles is never offered or taken
+    own = get_prefs(session, user.id).include_keywords[0]
+    assert client.post("/api/feed-rules", json={"kind": "title", "value": own}).status_code == 400
+
+
+def test_already_applied_elsewhere_goes_in_the_tracker(client, session, now):  # noqa: F811
+    jid = _id(client, "data analyst")
+    got = client.post(f"/api/jobs/{jid}/hide", json={"reason": "applied"}).json()
+    assert got["tracked"] is True
+    app_ = session.query(Application).filter(Application.job_id == jid).one()
+    assert app_.status == "applied" and app_.applied_at is not None and app_.follow_up_on is not None

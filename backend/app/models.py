@@ -252,6 +252,10 @@ class UserPrefs(Base):
     push_sent_today: Mapped[int] = mapped_column(Integer, default=0)
     hide_no_sponsor: Mapped[bool] = mapped_column(Boolean, default=True)
     exclude_senior: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Learned from "Remove from my feed" (app/hidden_api.py), each only once the user accepts it in the Undo toast:
+    # states whose jobs (not remote ones) leave their feed, and senior roles left out of it.
+    exclude_states: Mapped[list | None] = mapped_column(JSON)
+    hide_senior: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class PushSubscription(Base):

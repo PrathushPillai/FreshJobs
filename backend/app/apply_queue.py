@@ -116,6 +116,13 @@ def pick_for(session: Session, user: User, n: int = PICKS_PER_DAY, day: date | N
         select(Job.company_name).join(ApplyPick, ApplyPick.job_id == Job.id)
         .where(ApplyPick.user_id == user.id, ApplyPick.day >= day - timedelta(days=EMPLOYER_GAP_DAYS),
                ApplyPick.status != "skipped"))}
+    # Roles the user removed from the Feed as "not a fit" / "not interested": quietly left out of the picks.
+    from app.hidden_api import role_of
+    from app.models import HiddenJob
+
+    unwanted_roles = {role_of(t) for t in session.scalars(select(Job.title).join(HiddenJob, HiddenJob.job_id == Job.id)
+                      .where(HiddenJob.user_id == user.id, HiddenJob.reason.in_(("not_a_fit", "not_interested"))))}
+    unwanted_roles.discard("")
     chosen: list[tuple[dict, list[str]]] = []
     employers = set()
     for hours in (FRESH_HOURS, WIDER_HOURS):
@@ -129,7 +136,8 @@ def pick_for(session: Session, user: User, n: int = PICKS_PER_DAY, day: date | N
             emp = (j.get("company") or "").strip().lower()
             if (j["id"] in tracked or j["id"] in picked_before or score < MIN_SCORE or emp in employers
                     or emp in {e.lower() for e in recent_employers if e}
-                    or any(c[0]["id"] == j["id"] for c in chosen)):
+                    or any(c[0]["id"] == j["id"] for c in chosen)
+                    or (unwanted_roles and role_of(j.get("title") or "") in unwanted_roles)):
                 continue
             if j.get("min_years") is not None and j["min_years"] > years + YEARS_STRETCH:
                 continue

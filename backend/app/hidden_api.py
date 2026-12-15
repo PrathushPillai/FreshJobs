@@ -5,6 +5,17 @@ DELETE /api/jobs/{id}/hide              undo: the job comes back (and its employ
 GET    /api/hidden                      what the user removed, newest first, for My profile → Removed jobs
 DELETE /api/hidden/employers/{key}      bring an employer back
 
+Learning from the reasons (each change only when the user accepts it in the Undo toast, `suggest`):
+- "Wrong location" twice for jobs in one state -> offer to leave that state out (UserPrefs.exclude_states; remote
+  jobs stay);
+- "Wrong level" twice for senior roles -> offer to hide senior roles (UserPrefs.hide_senior);
+- "Not a fit" / "Not interested" twice for the same role ("QA Engineer", levels ignored) -> offer to stop showing
+  it (added to the user's excluded title words, as in Settings); never one of the user's own roles. Apply today
+  skips a role removed even once;
+- "Already applied elsewhere" -> the job goes in the tracker as applied (no question needed).
+POST   /api/feed-rules                  {kind: state|title|level, value}: accept a suggestion
+DELETE /api/feed-rules/{kind}/{value}   drop a learned state or the senior rule
+
 Removed jobs stay out of the Feed (list_jobs hide_removed), alerts and phone notifications (alerts.jobs_for) and
 Apply today (its picks come from the Feed). The reason is kept: "spam" reports are logged for the admin
 (activity job_reported), and the rest say what the user didn't want, for tuning the picks later.
@@ -12,7 +23,9 @@ Apply today (its picks come from the Feed). The reason is kept: "spam" reports a
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import re
+import threading
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -22,9 +35,81 @@ from sqlalchemy.orm import Session
 from app.activity import record
 from app.auth import current_user, viewing_as
 from app.db import get_session
-from app.models import ApplyPick, HiddenEmployer, HiddenJob, Job, User
+from app.models import Application, ApplyPick, HiddenEmployer, HiddenJob, Job, JobLocation, User
+from app.pipeline.filters import US_STATES as _STATE_NAMES
+from app.prefs import get_prefs
+from app.recruiters import core_title
+
+US_STATES = {k: v.title() for k, v in _STATE_NAMES.items()} | {"DC": "Washington, DC"}
 
 router = APIRouter()
+
+LEARN_AFTER = 2  # removals with the same reason and the same state / role before offering a rule
+LEARN_DAYS = 90
+_LEVEL_WORDS = re.compile(r"(?<![a-z])(senior|sr|junior|jr|lead|staff|principal|associate|entry[- ]level|mid[- ]level|"
+                          r"i{1,3}|iv|[0-9]+|level|remote|hybrid|contract|intern(?:ship)?)(?![a-z])", re.I)
+
+
+def role_of(title: str) -> str:
+    """The role a title names, without level words: "Sr. QA Engineer II (Remote)" -> "qa engineer"."""
+    core = _LEVEL_WORDS.sub(" ", core_title(title or "").lower().replace(".", " "))
+    return re.sub(r"[^a-z0-9+#/ ]+", " ", re.sub(r"\s+", " ", core)).strip()
+
+
+def _states_of(session: Session, job_id: int) -> list[str]:
+    return sorted({s for s in session.scalars(select(JobLocation.state).where(
+        JobLocation.job_id == job_id, JobLocation.country == "United States")) if s})
+
+
+def suggest(session: Session, user: User, job: Job, reason: str) -> dict | None:
+    """A rule worth offering after this removal, or None (nothing repeated yet, or already in place)."""
+    prefs = get_prefs(session, user.id)
+    since = datetime.now(timezone.utc) - timedelta(days=LEARN_DAYS)
+    same = select(HiddenJob.job_id).where(HiddenJob.user_id == user.id, HiddenJob.reason == reason,
+                                          HiddenJob.created_at >= since)
+    if reason == "location" and not job.remote:
+        have = set(prefs.exclude_states or [])
+        for st in _states_of(session, job.id):
+            if st in have:
+                continue
+            n = session.scalar(select(func.count(func.distinct(JobLocation.job_id))).where(
+                JobLocation.job_id.in_(same), JobLocation.country == "United States", JobLocation.state == st)) or 0
+            if n >= LEARN_AFTER:
+                return {"kind": "state", "value": st, "label": f"Hide jobs in {US_STATES.get(st, st)}", "count": n,
+                        "text": f"You've removed {n} jobs in {US_STATES.get(st, st)} for their location."}
+    if reason == "seniority" and job.exp_level == "senior" and not prefs.hide_senior:
+        n = session.scalar(select(func.count()).select_from(Job).where(Job.id.in_(same), Job.exp_level == "senior")) or 0
+        if n >= LEARN_AFTER:
+            return {"kind": "level", "value": "senior", "label": "Hide senior roles", "count": n,
+                    "text": f"You've removed {n} senior roles for their level."}
+    if reason in ("not_a_fit", "not_interested"):
+        role = role_of(job.title)
+        mine = {k.lower().strip() for k in prefs.include_keywords or []}
+        if role and len(role) >= 3 and role not in mine and role not in {k.lower() for k in prefs.exclude_keywords or []}:
+            titles = session.scalars(select(Job.title).where(Job.id.in_(
+                select(HiddenJob.job_id).where(HiddenJob.user_id == user.id, HiddenJob.created_at >= since,
+                                               HiddenJob.reason.in_(("not_a_fit", "not_interested"))))))
+            n = sum(1 for t in titles if role_of(t) == role)
+            if n >= LEARN_AFTER:
+                return {"kind": "title", "value": role, "label": f"Leave “{role}” out of For you", "count": n,
+                        "text": f"You've removed {n} “{role}” jobs."}
+    return None
+
+
+def _applied_elsewhere(session: Session, user: User, job: Job) -> None:
+    from app.main import follow_up_after
+
+    now = datetime.now(timezone.utc)
+    app_ = session.scalar(select(Application).where(Application.user_id == user.id, Application.job_id == job.id))
+    if app_ is None:
+        session.add(Application(user_id=user.id, job_id=job.id, company=job.company_name or "", title=job.title,
+                                url=job.url or "", location=job.location or "", status="applied", applied_at=now,
+                                notes="Applied elsewhere (from Remove from my feed)", contact="",
+                                follow_up_on=follow_up_after("applied", None, now)))
+    elif app_.status == "saved":
+        app_.status, app_.applied_at = "applied", now
+        app_.follow_up_on = follow_up_after("applied", app_.follow_up_on, now)
+
 
 REASONS = ("not_interested", "not_a_fit", "location", "seniority", "applied", "closed", "spam", "employer")
 
@@ -61,10 +146,13 @@ def hide_job(job_id: int, body: HideIn, request: Request, session: Session = Dep
     for p in session.scalars(select(ApplyPick).where(ApplyPick.user_id == user.id, ApplyPick.job_id == job.id,
                                                      ApplyPick.status.in_(("new", "ready", "failed")))):
         p.status, p.skip_reason, p.updated_at = "skipped", "not_for_me", now
+    if reason == "applied":
+        _applied_elsewhere(session, user, job)
     session.commit()
     record("job_reported" if reason == "spam" else "job_removed", user.id,
            f"job {job.id} ({job.company_name}: {job.title[:80]}): {reason}")
-    return {"job_id": job.id, "reason": reason, "employer": body.employer, "company": job.company_name}
+    return {"job_id": job.id, "reason": reason, "employer": body.employer, "company": job.company_name,
+            "tracked": reason == "applied", "suggest": suggest(session, user, job, reason)}
 
 
 @router.delete("/api/jobs/{job_id}/hide")
@@ -81,6 +169,81 @@ def unhide_job(job_id: int, request: Request, session: Session = Depends(get_ses
         session.delete(row)
     session.commit()
     return {"job_id": job.id, "restored": True}
+
+
+class RuleIn(BaseModel):
+    kind: str = Field(max_length=10)  # state | title | level
+    value: str = Field(default="", max_length=120)
+
+
+def _roles_changed(session: Session, user: User, before: tuple[list, list]) -> None:
+    """Exclusions changed: recheck For you as PUT /api/prefs does (the combined view only if it changed)."""
+    from app import main
+    from app.pipeline.poller import refresh_role_match
+
+    after = get_prefs(session)
+    include, exclude = list(after.include_keywords), list(after.exclude_keywords)
+    if (include, exclude) != before:
+        threading.Thread(target=refresh_role_match, args=(include, exclude), daemon=True).start()
+    main._jobs_cache.clear()
+
+
+@router.post("/api/feed-rules")
+def add_rule(body: RuleIn, request: Request, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    if viewing_as(request):
+        raise HTTPException(403, "You're viewing the portal as this user: it's read-only.")
+    prefs = get_prefs(session, user.id)
+    value = body.value.strip()
+    if body.kind == "state":
+        value = value.upper()
+        if value not in US_STATES:
+            raise HTTPException(400, "Not a US state.")
+        prefs.exclude_states = sorted(set(prefs.exclude_states or []) | {value})
+    elif body.kind == "level":
+        prefs.hide_senior = True
+    elif body.kind == "title":
+        value = value.lower()
+        if not value or value in {k.lower() for k in prefs.include_keywords or []}:
+            raise HTTPException(400, "That's one of your own roles.")
+        everyone = get_prefs(session)
+        before = (list(everyone.include_keywords), list(everyone.exclude_keywords))
+        if value not in {k.lower() for k in prefs.exclude_keywords or []}:
+            prefs.exclude_keywords = list(prefs.exclude_keywords or []) + [value]
+        session.commit()
+        _roles_changed(session, user, before)
+    else:
+        raise HTTPException(400, "Unknown rule.")
+    session.commit()
+    from app import main
+
+    main._jobs_cache.clear()
+    record("feed_rule_added", user.id, f"{body.kind}: {value}")
+    return {"kind": body.kind, "value": value, "learned": learned(session, user)}
+
+
+@router.delete("/api/feed-rules/{kind}/{value}")
+def drop_rule(kind: str, value: str, request: Request, session: Session = Depends(get_session),
+              user: User = Depends(current_user)):
+    if viewing_as(request):
+        raise HTTPException(403, "You're viewing the portal as this user: it's read-only.")
+    prefs = get_prefs(session, user.id)
+    if kind == "state":
+        prefs.exclude_states = [s for s in prefs.exclude_states or [] if s != value.upper()]
+    elif kind == "level":
+        prefs.hide_senior = False
+    else:
+        raise HTTPException(400, "Title words are removed in Settings, with your other excluded words.")
+    session.commit()
+    from app import main
+
+    main._jobs_cache.clear()
+    return {"learned": learned(session, user)}
+
+
+def learned(session: Session, user: User) -> dict:
+    prefs = get_prefs(session, user.id)
+    return {"states": [{"code": s, "name": US_STATES.get(s, s)} for s in prefs.exclude_states or []],
+            "hide_senior": bool(prefs.hide_senior)}
 
 
 @router.get("/api/hidden")
@@ -105,6 +268,7 @@ def list_hidden(session: Session = Depends(get_session), user: User = Depends(cu
         "employers": [{"key": e.company_key, "name": e.name, "at": e.created_at, "open_jobs": counts.get(e.company_key, 0)}
                       for e in employers],
         "total_jobs": total,
+        "learned": learned(session, user),
     }
 
 

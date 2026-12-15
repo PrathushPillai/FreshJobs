@@ -737,12 +737,16 @@ export const api = {
       body: JSON.stringify({ how, contact }),
     }),
   hideJob: (id: number, reason: string, employer = false) =>
-    request<{ job_id: number; reason: string; employer: boolean; company: string }>(`/api/jobs/${id}/hide`, {
+    request<{ job_id: number; reason: string; employer: boolean; company: string; tracked: boolean; suggest: FeedRuleSuggestion | null }>(`/api/jobs/${id}/hide`, {
       method: 'POST',
       body: JSON.stringify({ reason, employer }),
     }),
   unhideJob: (id: number) => request<{ restored: boolean }>(`/api/jobs/${id}/hide`, { method: 'DELETE' }),
   hidden: () => request<HiddenList>('/api/hidden'),
+  addFeedRule: (kind: string, value: string) =>
+    request<{ kind: string; value: string; learned: LearnedRules }>('/api/feed-rules', { method: 'POST', body: JSON.stringify({ kind, value }) }),
+  dropFeedRule: (kind: string, value: string) =>
+    request<{ learned: LearnedRules }>(`/api/feed-rules/${kind}/${encodeURIComponent(value)}`, { method: 'DELETE' }),
   unhideEmployer: (key: string) => request<{ restored: boolean }>(`/api/hidden/employers/${encodeURIComponent(key)}`, { method: 'DELETE' }),
   applyToday: () => request<ApplyToday>('/api/apply/today'),
   applyPrepare: () => request<{ started: boolean; progress: ApplyProgress | null }>('/api/apply/prepare', { method: 'POST' }),
@@ -814,6 +818,21 @@ export interface HiddenList {
   jobs: { job_id: number; reason: string; at: string; title: string; company: string; closed: boolean }[]
   employers: { key: string; name: string; at: string; open_jobs: number }[]
   total_jobs: number
+  learned: LearnedRules
+}
+
+/** A rule offered after a repeated removal reason: leave a state out, hide senior roles, or a role out of For you. */
+export interface FeedRuleSuggestion {
+  kind: 'state' | 'level' | 'title'
+  value: string
+  label: string
+  text: string
+  count: number
+}
+
+export interface LearnedRules {
+  states: { code: string; name: string }[]
+  hide_senior: boolean
 }
 
 export interface ApplyQuestion {
