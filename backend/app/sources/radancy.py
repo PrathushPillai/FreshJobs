@@ -37,6 +37,9 @@ DETAIL_CONCURRENCY = 4
 # page in one go (2026-11-19, when the Radancy finder began adding big Workday employers' sites).
 FIRST_SCAN_DETAILS = 300
 DETAILS_PER_FETCH = 600
+# A sitemap holding this many job pages is cut off by the site, not complete: jobs.aus.com (Allied Universal) lists
+# exactly 10,000 of its 10,000+ jobs and a different 10,000 each read, so ~270 jobs closed and reopened every hour.
+SITEMAP_CAP = 10_000
 
 _JOB_URL = re.compile(r"<loc>\s*(https?://[^<\s]+?/job/([^/<]+)/([^/<]+)/(\d+)/(\d+))\s*</loc>", re.I)
 _PLACE_URL = re.compile(r"<loc>\s*https?://[^<\s]+?/location/([^/<]+)-jobs/\d+/([\d-]+)/\d+\s*</loc>", re.I)
@@ -148,6 +151,15 @@ class RadancyAdapter(Adapter):
     lane = "slow"
     max_concurrency = 4
 
+    def __init__(self) -> None:
+        self._capped: dict[str, bool] = {}
+
+    def last_fetch_complete(self, slug: str) -> bool:
+        return not self._capped.get(slug, False)
+
+    def ages_out(self, slug: str) -> bool:
+        return self._capped.get(slug, False)
+
     async def fetch(
         self, client: httpx.AsyncClient, slug: str, *, full: bool = True, known_ids: Set[str] = frozenset(),
         first_scan: bool = False,
@@ -162,6 +174,7 @@ class RadancyAdapter(Adapter):
             # An error or challenge page: treat it as a failed fetch rather than "no jobs", which would close them all.
             raise ValueError(f"{base}/sitemap.xml is not a sitemap")
         listed, places = parse_sitemap(resp.text)
+        self._capped[slug] = len(_JOB_URL.findall(resp.text)) >= SITEMAP_CAP
         us_names = us_place_names(resp.text)
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
         budget = [FIRST_SCAN_DETAILS if first_scan else DETAILS_PER_FETCH]

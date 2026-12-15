@@ -641,3 +641,18 @@ def test_avature_fieldset_labels_state_first_headers_and_location_s():
     assert parse_job_page(frequentis, "2")["locations"] == ["Columbia, Maryland"]
     bnc = '<div class="article__content__view__field"><div>Location(s): Saint-Jean-Sur-Richelieu</div></div>'
     assert parse_job_page(bnc, "3")["locations"] == ["Saint-Jean-Sur-Richelieu"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_radancy_sitemap_at_its_cap_is_incomplete_and_ages_out(monkeypatch):
+    """jobs.aus.com lists exactly 10,000 jobs, a different 10,000 each read: such a scan closes nothing."""
+    respx.get(f"{ARM}/sitemap.xml").mock(return_value=httpx.Response(200, text=ARM_SITEMAP))
+    respx.get(url__regex=rf"{ARM}/job/.*").mock(return_value=httpx.Response(200, text=_radancy_page(ARM_POSTING)))
+    adapter = RadancyAdapter()
+    async with httpx.AsyncClient() as client:
+        await adapter.fetch(client, "careers.arm.com")
+        assert adapter.last_fetch_complete("careers.arm.com") and not adapter.ages_out("careers.arm.com")
+        monkeypatch.setattr(radancy, "SITEMAP_CAP", 3)  # ARM_SITEMAP holds at least this many job pages
+        await adapter.fetch(client, "careers.arm.com")
+    assert not adapter.last_fetch_complete("careers.arm.com") and adapter.ages_out("careers.arm.com")

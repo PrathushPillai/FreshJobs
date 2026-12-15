@@ -33,7 +33,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.models import Company, Job
-from app.pipeline.harvest import name_from_slug
+from app.pipeline.harvest import legacy_name_from_slug, name_from_slug
 from app.sources import ADAPTERS
 from app.sources import http_util
 
@@ -56,7 +56,7 @@ def needs_name(company: Company) -> bool:
     """A single employer's board still named after its slug."""
     if getattr(ADAPTERS.get(company.ats), "aggregator", False) or company.ats in ("yc", "website"):
         return False
-    return company.name == name_from_slug(company.slug)
+    return company.name in (name_from_slug(company.slug), legacy_name_from_slug(company.slug))
 
 
 def _compact(s: str) -> str:

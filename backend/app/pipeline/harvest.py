@@ -40,6 +40,28 @@ def name_from_slug(slug: str) -> str:
         base = base.split("://", 1)[1].split("/")[0].removeprefix("www.").split(".")[0]
     # "getaround-bfe987b9-0ea4-..." (Polymer, Ashby): the id is no part of the name ("Getaround Bfe987B9 0Ea4 ...").
     base = _GUID_TAIL.sub("", base) or base
+    return _tidy_slug_name(base)
+
+
+# A web address's ending glued to the slug: "atg-intelligence-com" (Gem), "us-corp-footlocker.icims.com".
+# Only .com and .io: "-net", "-org", "-fyi" are often real words ("Community Health Net[work]").
+_DOMAIN_TAIL = re.compile(r"(?:\.icims\.com|[-_.](?:com|io))$", re.I)
+
+
+def _tidy_slug_name(base: str) -> str:
+    stem = base
+    while (shorter := _DOMAIN_TAIL.sub("", stem)) != stem and shorter:
+        stem = shorter
+    name = stem.replace("-", " ").replace("_", " ").title()
+    return re.sub(r"(?<= )Ai$", "AI", name)  # "Blaze Ai" -> "Blaze AI"
+
+
+def legacy_name_from_slug(slug: str) -> str:
+    """What name_from_slug gave before 2026-12-15 ("Atg Intelligence Com"): boards added then still carry it."""
+    base = slug.split("|")[0]
+    if "://" in base:
+        base = base.split("://", 1)[1].split("/")[0].removeprefix("www.").split(".")[0]
+    base = _GUID_TAIL.sub("", base) or base
     return base.replace("-", " ").replace("_", " ").title()
 
 

@@ -157,3 +157,22 @@ def test_a_slug_ending_in_an_id_is_named_without_it():
     assert name_from_slug("getaround-bfe987b9-0ea4-44a6-af8d-164ac2677f44") == "Getaround"
     assert name_from_slug("rumor-avenue-131c654d-d4de-4007-82af-1e959a296220") == "Rumor Avenue"
     assert name_from_slug("acme-labs") == "Acme Labs"
+
+
+def test_slug_names_drop_a_web_address_ending_and_old_names_still_count_as_code_names():
+    from app.models import Company
+    from app.pipeline.harvest import name_from_slug
+    from app.pipeline.source_names import needs_name
+
+    assert name_from_slug("atg-intelligence-com") == "Atg Intelligence"
+    assert name_from_slug("modernrealty-io") == "Modernrealty"
+    assert name_from_slug("community-health-net") == "Community Health Net"  # not only a web ending
+    assert name_from_slug("blaze-ai") == "Blaze AI"
+    assert name_from_slug("referred-fyi") == "Referred Fyi"
+    assert name_from_slug("us-corp-footlocker.icims.com") == "Us Corp Footlocker"
+    assert name_from_slug("propolis-tech") == "Propolis Tech"
+    assert name_from_slug("acme-labs") == "Acme Labs"
+    # Boards added before the change still carry "... Com" and are still asked for their name.
+    assert needs_name(Company(ats="gem", slug="atg-intelligence-com", name="Atg Intelligence Com"))
+    assert needs_name(Company(ats="gem", slug="atg-intelligence-com", name="Atg Intelligence"))
+    assert not needs_name(Company(ats="gem", slug="atg-intelligence-com", name="ATG"))
