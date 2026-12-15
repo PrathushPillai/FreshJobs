@@ -177,6 +177,8 @@ export interface JobDetail extends Job {
   /** LinkedIn post search: "hiring" + this role + this company, past month (a link only). */
   hiring_posts_url: string
   /** The AI visa reader's verdict (backend pipeline/visa_reader.py), with the sentence it relied on. */
+  /** Set when the user removed this job (or its employer) from their feed. */
+  removed?: { reason: string; employer: boolean } | null
   visa_ai?: {
     sponsorship: 'yes' | 'no' | 'unclear' | 'not_mentioned'
     opt_cpt: 'welcome' | 'excluded' | 'not_mentioned'
@@ -734,6 +736,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ how, contact }),
     }),
+  hideJob: (id: number, reason: string, employer = false) =>
+    request<{ job_id: number; reason: string; employer: boolean; company: string }>(`/api/jobs/${id}/hide`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, employer }),
+    }),
+  unhideJob: (id: number) => request<{ restored: boolean }>(`/api/jobs/${id}/hide`, { method: 'DELETE' }),
+  hidden: () => request<HiddenList>('/api/hidden'),
+  unhideEmployer: (key: string) => request<{ restored: boolean }>(`/api/hidden/employers/${encodeURIComponent(key)}`, { method: 'DELETE' }),
   applyToday: () => request<ApplyToday>('/api/apply/today'),
   applyPrepare: () => request<{ started: boolean; progress: ApplyProgress | null }>('/api/apply/prepare', { method: 'POST' }),
   applyAdd: (jobId: number) => request<ApplyPick>('/api/apply/picks', { method: 'POST', body: JSON.stringify({ job_id: jobId }) }),
@@ -798,6 +808,12 @@ export interface LivePosts {
     founders: { name: string; role: string; linkedin: string | null; twitter: string | null }[]
   } | null
   bluesky: LivePost[]
+}
+
+export interface HiddenList {
+  jobs: { job_id: number; reason: string; at: string; title: string; company: string; closed: boolean }[]
+  employers: { key: string; name: string; at: string; open_jobs: number }[]
+  total_jobs: number
 }
 
 export interface ApplyQuestion {

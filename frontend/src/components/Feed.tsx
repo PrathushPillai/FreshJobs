@@ -5,7 +5,7 @@ import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -303,6 +303,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
           <div className="mt-3 flex items-center justify-between gap-2 border-t border-dashed border-slate-200 pt-3">
             <span className="truncate text-xs font-medium text-slate-400">via {SOURCE_LABELS[job.source] ?? job.source}</span>
             <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+              <RemoveJobButton job={job} compact />
               <TrackControl job={job} compact />
               <a
                 href={job.url}

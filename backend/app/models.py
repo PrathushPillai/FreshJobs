@@ -329,6 +329,29 @@ class ResumeTailoring(Base):
     result: Mapped[dict] = mapped_column(JSON)
 
 
+class HiddenJob(Base):
+    """A job a user removed from their feed ("Remove from my feed"), with why. Never shown to them again in the
+    Feed, alerts, phone notifications or Apply today, until they restore it (My profile → Removed jobs)."""
+
+    __tablename__ = "hidden_jobs"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    job_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reason: Mapped[str] = mapped_column(String(30), default="not_interested")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class HiddenEmployer(Base):
+    """An employer a user never wants to see again (all its jobs, from every source: matched by company_key)."""
+
+    __tablename__ = "hidden_employers"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    company_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    name: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ApplyPick(Base):
     """One job in a user's "Apply today" queue (app/apply_queue.py): picked by rules from their best fresh matches
     (or added by hand), prepared (tailored resume, cover letter, the form's questions answered), then applied to

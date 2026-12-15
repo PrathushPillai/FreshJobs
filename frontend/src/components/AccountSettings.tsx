@@ -428,3 +428,83 @@ function DeleteAccount() {
     </div>
   )
 }
+
+const REASON_LABELS: Record<string, string> = {
+  not_interested: 'Not interested',
+  not_a_fit: 'Not a fit',
+  location: 'Wrong location',
+  seniority: 'Wrong level',
+  applied: 'Applied elsewhere',
+  spam: 'Spam or fake',
+  closed: 'Closed',
+}
+
+/** Jobs and employers the user removed from their feed, with Restore. */
+export function RemovedJobsCard() {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const { data } = useQuery({ queryKey: ['hidden'], queryFn: api.hidden, enabled: open })
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['hidden'] })
+    void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+  }
+  const restoreJob = useMutation({ mutationFn: (id: number) => api.unhideJob(id), onSuccess: refresh })
+  const restoreEmployer = useMutation({ mutationFn: (key: string) => api.unhideEmployer(key), onSuccess: refresh })
+  return (
+    <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between text-left">
+        <span>
+          <span className="font-display text-lg font-bold text-slate-900">Removed jobs</span>
+          <span className="ml-2 text-sm text-slate-500">Jobs and employers you took out of your feed. Bring any back here.</span>
+        </span>
+        <span className="text-sm text-brand-700">{open ? 'Close' : 'Show'}</span>
+      </button>
+      {open && data && (
+        <div className="mt-4 space-y-4 text-sm">
+          <div>
+            <p className="font-semibold text-slate-800">Employers ({data.employers.length})</p>
+            {data.employers.length === 0 ? (
+              <p className="text-slate-500">None.</p>
+            ) : (
+              <ul className="mt-1 divide-y divide-slate-100">
+                {data.employers.map((e) => (
+                  <li key={e.key} className="flex items-center justify-between gap-2 py-1.5">
+                    <span>
+                      {e.name || e.key} <span className="text-slate-400">· {e.open_jobs} open jobs hidden</span>
+                    </span>
+                    <button onClick={() => restoreEmployer.mutate(e.key)} className="text-xs font-semibold text-brand-700 hover:underline">
+                      Restore
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <p className="font-semibold text-slate-800">Jobs ({data.jobs.length})</p>
+            {data.jobs.length === 0 ? (
+              <p className="text-slate-500">None.</p>
+            ) : (
+              <ul className="mt-1 max-h-96 divide-y divide-slate-100 overflow-y-auto">
+                {data.jobs.map((j) => (
+                  <li key={j.job_id} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="min-w-0">
+                      <span className="block truncate text-slate-800">{j.title}</span>
+                      <span className="text-xs text-slate-400">
+                        {j.company} · {REASON_LABELS[j.reason] ?? j.reason}
+                        {j.closed && ' · closed'}
+                      </span>
+                    </span>
+                    <button onClick={() => restoreJob.mutate(j.job_id)} className="shrink-0 text-xs font-semibold text-brand-700 hover:underline">
+                      Restore
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}

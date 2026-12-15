@@ -30,7 +30,7 @@ from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
 from app import employer_signals
 from app.h1b import role_history, sponsor_index
-from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, UnseenJob, User, UserProfile
+from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, HiddenEmployer, HiddenJob, Job, JobEvent, JobLocation, JobMatch, UnseenJob, User, UserProfile
 from app.notify.email import email_configured, email_mode, send_test
 from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
@@ -49,6 +49,7 @@ from app.ask import router as ask_router
 from app.push_api import router as push_router
 from app.outreach_api import router as outreach_router
 from app.apply_api import router as apply_router
+from app.hidden_api import router as hidden_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -261,6 +262,7 @@ app.include_router(ask_router)
 app.include_router(push_router)
 app.include_router(outreach_router)
 app.include_router(apply_router)
+app.include_router(hidden_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -495,6 +497,7 @@ class JobDetailOut(JobOut):
     # The AI visa reader's verdict (pipeline/visa_reader.py): sponsorship, opt_cpt, us_persons_only,
     # clearance_required, evidence (the sentence it relied on) and model. None until the job has been read.
     visa_ai: dict | None = None
+    removed: dict | None = None  # {"reason", "employer"} when the user removed this job or its employer
     freshness: dict | None = None  # employer_signals.freshness: verdict, reasons, open days, usual time to close
 
 
@@ -812,6 +815,11 @@ def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
     return out
 
 
+def _hidden_keys(session: Session, user_id: int) -> list[str]:
+    """The employers a user removed from their feed (company_key)."""
+    return list(session.scalars(select(HiddenEmployer.company_key).where(HiddenEmployer.user_id == user_id)))
+
+
 # ---------- jobs ----------
 
 @app.get("/api/jobs", response_model=JobPage)
@@ -846,6 +854,8 @@ def list_jobs(
     # The Feed sends true (2026-12-11, the user's request): a job you've applied to (tracker status past "saved")
     # leaves the feed, as on other job sites; More → "Show jobs I've applied to" brings them back.
     hide_applied: bool = False,
+    # Jobs and employers the user removed from their feed stay out unless asked (My profile → Removed jobs).
+    hide_removed: bool = True,
     pay_stated: bool = False,  # only jobs whose posting states pay
     min_pay: int | None = Query(None, ge=0, le=2_000_000),  # ... reaching at least this a year (top of the range)
     since_hours: float | None = None,
@@ -1035,6 +1045,12 @@ def list_jobs(
             applied = select(Application.job_id).where(
                 Application.user_id == user.id, Application.job_id.is_not(None), Application.status != "saved")
             stmt = stmt.where(literal_column("+jobs.id").not_in(applied))
+        if hide_removed and user is not None:
+            removed = select(HiddenJob.job_id).where(HiddenJob.user_id == user.id)
+            stmt = stmt.where(literal_column("+jobs.id").not_in(removed))
+            keys = _hidden_keys(session, user.id)
+            if keys:  # every job of the employers they removed, from any source: ix_jobs_company_key, index-only
+                stmt = stmt.where(literal_column("+jobs.id").not_in(select(Job.id).where(Job.company_key.in_(keys))))
         if tracked != "any":
             mine_tracked = select(Application.job_id).where(Application.user_id == user.id, Application.job_id.is_not(None))
             if tracked == "tracked":  # the tracker's few jobs: an IN, not an EXISTS on every open job (5.6 s)
@@ -1212,6 +1228,10 @@ def get_job(job_id: int, session: Session = Depends(get_session), user: User = D
     data["visa_ai"] = {**read.verdict, "model": read.model} if read and read.verdict else None
     full = ensure_scores(session, [job.id], user.id).get(job.id)
     data["match"] = full.detail if full else None
+    hidden = session.get(HiddenJob, (user.id, job.id))
+    by_employer = bool(job.company_key) and session.get(HiddenEmployer, (user.id, job.company_key)) is not None
+    data["removed"] = {"reason": hidden.reason if hidden else "employer", "employer": by_employer} \
+        if hidden or by_employer else None
     return data
 
 

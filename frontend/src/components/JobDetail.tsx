@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
 
@@ -264,7 +264,9 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             Apply on company site ↗
           </a>
           <TrackControl job={j} />
+          <RemoveJobButton job={j} />
         </div>
+        {j.removed && <RemovedNote job={j} />}
         {closed ? (
           <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700 ring-1 ring-rose-200">
             This job has closed{check.data?.detail ? ` (${check.data.detail})` : ''}. It's hidden from the feed now.
@@ -793,5 +795,26 @@ function WhyMatch({ match }: { match: MatchDetail }) {
         </ul>
       )}
     </section>
+  )
+}
+
+/** On a job the user removed (opened from a link, a notification or the restore list): say so, with Restore. */
+function RemovedNote({ job }: { job: JobDetailType }) {
+  const queryClient = useQueryClient()
+  const restore = useMutation({
+    mutationFn: () => api.unhideJob(job.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['job', job.id] })
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      void queryClient.invalidateQueries({ queryKey: ['hidden'] })
+    },
+  })
+  return (
+    <p className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-700">
+      {job.removed?.employer ? `You removed every ${job.company} job from your feed.` : 'You removed this job from your feed.'}
+      <button onClick={() => restore.mutate()} disabled={restore.isPending} className="font-semibold text-brand-700 hover:underline">
+        Restore
+      </button>
+    </p>
   )
 }

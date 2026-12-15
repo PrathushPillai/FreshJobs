@@ -479,7 +479,7 @@ class DeleteAccountIn(BaseModel):
 def delete_account_data(db: Session, user_id: int) -> None:
     """Remove an account and everything that's theirs: sessions, links, settings, resume, tracker, scores."""
     for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches", "resume_tailorings", "outreach_drafts",
-                  "push_subscriptions", "push_notes", "apply_picks", "apply_answers", "extension_tokens"):
+                  "push_subscriptions", "push_notes", "apply_picks", "apply_answers", "extension_tokens", "hidden_jobs", "hidden_employers"):
         db.execute(text(f"DELETE FROM {table} WHERE user_id = :u"), {"u": user_id})
     db.execute(delete(User).where(User.id == user_id))
     db.commit()

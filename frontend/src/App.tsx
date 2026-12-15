@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
-import { AccountCard, AlertsCard, PhoneNotificationsCard, VerifyEmailBanner } from './components/AccountSettings'
+import { AccountCard, AlertsCard, PhoneNotificationsCard, RemovedJobsCard, VerifyEmailBanner } from './components/AccountSettings'
+import { Toaster } from './components/ui'
 import AuthScreen from './components/AuthScreen'
 import DownScreen from './components/DownScreen'
 import Feed from './components/Feed'
@@ -315,6 +316,7 @@ export default function App() {
               <PhoneNotificationsCard />
               <Profile onSeeMatches={() => goTo('Feed')} />
               <AlertsCard />
+              <RemovedJobsCard />
               <AccountCard user={user} />
             </div>
           )}
@@ -326,6 +328,7 @@ export default function App() {
           {tab === 'Admin' && user.is_admin && <Admin />}
         </Suspense>
       </main>
+      <Toaster />
       <nav
         aria-label="Tabs"
         className="no-scrollbar fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-white/10 bg-ink/95 pb-[env(safe-area-inset-bottom)] text-white backdrop-blur-xl sm:hidden"
