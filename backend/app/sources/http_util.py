@@ -142,8 +142,9 @@ class Spacer:
             self._locks = {loop: asyncio.Lock()}  # drop the old loops' locks
             lock = self._locks[loop]
         async with lock:
-            wait = max(self._last + self.seconds, self._paused_until) - time.monotonic()
-            if wait > 0:
+            # Checked again after each sleep: a pause (or a slower pace) set meanwhile, by a 429 to the request
+            # before, holds this one too. Before 2026-12-02 it went out anyway, so Workable's refusals came in pairs.
+            while (wait := max(self._last + self.seconds, self._paused_until) - time.monotonic()) > 0:
                 await asyncio.sleep(wait)
             self._last = time.monotonic()
 
@@ -239,3 +240,64 @@ def ld_locations(posting: dict) -> list[str]:
         if text and text not in out:
             out.append(text)
     return out
+
+
+_LD_UNITS = {"HOUR": "hour", "HOURLY": "hour", "DAY": "day", "DAILY": "day", "WEEK": "week", "WEEKLY": "week",
+             "MONTH": "month", "MONTHLY": "month", "YEAR": "year", "YEARLY": "year", "ANNUAL": "year", "ANNUALLY": "year"}
+
+
+def _ld_number(v) -> float | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v > 0 else None
+    if isinstance(v, str):
+        try:
+            n = float(v.replace(",", "").replace("$", "").strip())
+        except ValueError:
+            return None
+        return n if n > 0 else None
+    return None
+
+
+def ld_pay(posting: dict) -> dict:
+    """Pay from a JobPosting's baseSalary (schema.org MonetaryAmount; what Google for Jobs reads): {} when it has
+    none, it isn't in US dollars, or it's implausible for a year's pay (placeholders like 0 or 1, a misread unit).
+    Returns NormalizedJob's pay fields."""
+    from app.pipeline.pay import ANNUAL_MAX, ANNUAL_MIN, PER_YEAR
+
+    raw = posting.get("baseSalary") if isinstance(posting, dict) else None
+    if isinstance(raw, list):
+        raw = next((r for r in raw if isinstance(r, dict)), None)
+    if not isinstance(raw, dict):
+        return {}
+    currency = (raw.get("currency") or raw.get("salaryCurrency") or "USD")
+    if not isinstance(currency, str) or currency.strip().upper() not in ("USD", "US$", "$"):
+        return {}
+    value = raw.get("value")
+    unit = raw.get("unitText")
+    if isinstance(value, dict):
+        unit = value.get("unitText") or unit
+        low = _ld_number(value.get("minValue")) or _ld_number(value.get("value"))
+        high = _ld_number(value.get("maxValue")) or low
+    else:
+        low = high = _ld_number(value)
+    if low is None:
+        return {}
+    period = _LD_UNITS.get(str(unit or "YEAR").strip().upper())
+    if period is None:
+        return {}
+    low, high = min(low, high), max(low, high)
+    if period == "year" and high < 1000:  # an hourly rate labelled YEAR
+        period = "hour"
+    per_year = high * PER_YEAR[period]
+    if per_year > ANNUAL_MAX or low * PER_YEAR[period] < ANNUAL_MIN:
+        return {}
+    return {"pay_min": low, "pay_max": high, "pay_period": period, "pay_currency": "USD"}
+
+
+def set_ld_pay(job, posting: dict) -> None:
+    """Copy a JobPosting's pay onto a NormalizedJob that has none yet."""
+    if getattr(job, "pay_min", None) is None:
+        for k, v in ld_pay(posting).items():
+            setattr(job, k, v)

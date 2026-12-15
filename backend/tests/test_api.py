@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from tests.conftest import sign_up
 
 from app.main import app
-from app.models import Company
+from app.models import Company, Job
 from app.pipeline.poller import process_company
 from app.prefs import get_prefs
 from app.sources import NormalizedJob
@@ -30,7 +30,7 @@ def client(session, now):
         nj("1", "Data Analyst", "Austin, TX", "Requires 1+ years of SQL experience."),
         nj("2", "Business Intelligence Developer", "Toronto, ON"),
         nj("3", "Senior Software Engineer", "Seattle, WA", "8+ years of professional experience."),
-        nj("4", "Registered Nurse", "London, UK"),
+        nj("4", "Mainframe Programmer", "London, UK"),
         nj("5", "Data Engineer", "Remote", "Must be a US citizen."),
     ], prefs, now)
     session.commit()
@@ -45,7 +45,7 @@ def titles(resp):
 
 
 def test_any_role_searchable(client):
-    assert titles(client.get("/api/jobs", params={"q": "nurse"})) == ["Registered Nurse"]
+    assert titles(client.get("/api/jobs", params={"q": "mainframe"})) == ["Mainframe Programmer"]
 
 
 def test_related_role_search(client):
@@ -65,13 +65,27 @@ def test_location_filters(client):
     assert titles(client.get("/api/jobs", params={"countries": "United States", "states": "TX"})) == ["Data Analyst"]
     assert titles(client.get("/api/jobs", params={"countries": "United States", "cities": "Seattle"})) == ["Senior Software Engineer"]
     assert titles(client.get("/api/jobs", params=[("countries", "Canada"), ("countries", "United Kingdom")])) == [
-        "Business Intelligence Developer", "Registered Nurse"]
+        "Business Intelligence Developer", "Mainframe Programmer"]
 
 
 def test_location_facets(client):
     facets = client.get("/api/facets/locations", params={"country": "United States"}).json()
     assert {c["name"] for c in facets["countries"]} >= {"United States", "Canada", "United Kingdom"}
     assert {s["name"] for s in facets["states"]} == {"TX", "WA"}
+
+
+def test_location_counts_leave_out_non_it_jobs(client, session, now):
+    """The picker counts what the IT feed shows (2026-12-11): a line cook in Dallas adds no Dallas or TX count."""
+    from app import main
+
+    acme = session.query(Company).filter_by(slug="acme").one()
+    process_company(session, acme, [nj("1", "Data Analyst", "Austin, TX"), nj("6", "Line Cook", "Dallas, TX")],
+                    get_prefs(session), now)
+    session.commit()
+    main._facets.update(at=None, rows=[])
+    facets = client.get("/api/facets/locations", params={"country": "United States", "state": "TX"}).json()
+    assert {c["name"]: c["count"] for c in facets["states"]}["TX"] == 1
+    assert "Dallas" not in {c["name"] for c in facets["cities"]}
 
 
 def test_experience_filters(client):
@@ -84,16 +98,16 @@ def test_experience_filters(client):
 
 
 def test_tracker_flow(client):
-    job = client.get("/api/jobs", params={"q": "nurse"}).json()["items"][0]
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
     created = client.post("/api/applications", json={"job_id": job["id"], "status": "applied"})
     assert created.status_code == 201
     app_id = created.json()["id"]
     assert created.json()["applied_at"] is not None
     assert client.post("/api/applications", json={"job_id": job["id"]}).status_code == 409
 
-    tracked = client.get("/api/jobs", params={"q": "nurse"}).json()["items"][0]
+    tracked = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
     assert tracked["application"] == {"id": app_id, "status": "applied"}
-    assert titles(client.get("/api/jobs", params={"tracked": "untracked", "q": "nurse"})) == []
+    assert titles(client.get("/api/jobs", params={"tracked": "untracked", "q": "mainframe"})) == []
 
     patched = client.patch(f"/api/applications/{app_id}", json={"status": "interviewing", "notes": "Phone screen Fri"})
     assert patched.json()["status"] == "interviewing" and patched.json()["notes"] == "Phone screen Fri"
@@ -104,6 +118,18 @@ def test_tracker_flow(client):
     assert len(client.get("/api/applications").json()) == 2
     assert client.delete(f"/api/applications/{app_id}").status_code == 204
     assert len(client.get("/api/applications").json()) == 1
+
+
+def test_applied_jobs_leave_the_feed_when_asked(client):
+    """The Feed sends hide_applied=true: a job you applied to (any status past "saved") leaves it; saved ones stay."""
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
+    app_id = client.post("/api/applications", json={"job_id": job["id"], "status": "saved"}).json()["id"]
+    assert titles(client.get("/api/jobs", params={"q": "mainframe", "hide_applied": True})) != []
+    client.patch(f"/api/applications/{app_id}", json={"status": "applied"})
+    assert titles(client.get("/api/jobs", params={"q": "mainframe", "hide_applied": True})) == []
+    assert titles(client.get("/api/jobs", params={"q": "mainframe"})) != []  # shown when not asked to hide
+    client.patch(f"/api/applications/{app_id}", json={"status": "interviewing"})
+    assert titles(client.get("/api/jobs", params={"q": "mainframe", "hide_applied": True, "sort": "posted"})) == []
 
 
 def test_recruiter_links_without_hunter(client, monkeypatch):
@@ -237,7 +263,7 @@ def test_verify_closes_a_job_whose_apply_page_is_gone(client):
     import httpx
     import respx
 
-    job = client.get("/api/jobs", params={"q": "nurse"}).json()["items"][0]
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
     with respx.mock:
         respx.get(job["url"]).mock(return_value=httpx.Response(404))
         resp = client.post(f"/api/jobs/{job['id']}/verify").json()
@@ -254,10 +280,10 @@ def test_job_list_reports_when_its_count_is_capped(client, monkeypatch):
 
 
 def test_related_roles_are_suggested_and_only_searched_when_picked(client):
-    page = client.get("/api/jobs", params={"q": "nurse", "related": "false"}).json()
+    page = client.get("/api/jobs", params={"q": "mainframe", "related": "false"}).json()
     plain = {j["id"] for j in page["items"]}
     assert page["related_terms"] is not None  # suggestions are always returned
-    picked = client.get("/api/jobs", params={"q": "nurse", "related": "false", "also": ["data analyst"]}).json()
+    picked = client.get("/api/jobs", params={"q": "mainframe", "related": "false", "also": ["data analyst"]}).json()
     assert plain <= {j["id"] for j in picked["items"]}
     assert client.get("/api/roles/suggestions", params={"roles": ["data analyst"]}).status_code == 200
 
@@ -273,7 +299,7 @@ def test_repeat_kinds_labelled_and_filterable(client, session, now):
     process_company(session, acme, [nj("1", "Data Analyst", "Austin, TX", "Requires 1+ years of SQL experience."),
                                     nj("2", "Business Intelligence Developer", "Toronto, ON"),
                                     nj("3", "Senior Software Engineer", "Seattle, WA", "8+ years of professional experience."),
-                                    nj("4", "Registered Nurse", "London, UK"),
+                                    nj("4", "Mainframe Programmer", "London, UK"),
                                     nj("5", "Data Engineer", "Remote", "Must be a US citizen."), old], prefs, now)
     process_company(session, agg, [], prefs, now)  # the aggregator's baseline poll
     process_company(session, agg, [nj("a1", "Data Analyst", "Austin, TX", "Requires 1+ years of SQL experience.", "Acme")],
@@ -318,7 +344,7 @@ def test_student_visa_and_everify_signals(client, session, now):
         nj("1", "Data Analyst", "Austin, TX", "Requires 1+ years of SQL experience."),
         nj("2", "Business Intelligence Developer", "Toronto, ON"),
         nj("3", "Senior Software Engineer", "Seattle, WA", "8+ years of professional experience."),
-        nj("4", "Registered Nurse", "London, UK"),
+        nj("4", "Mainframe Programmer", "London, UK"),
         nj("5", "Data Engineer", "Remote", "Must be a US citizen."),
         nj("7", "Analytics Engineer", "Boston, MA",
            "We're happy to sponsor international candidates (e.g., STEM OPT, OPT, H1B). We participate in E-Verify."),
@@ -337,7 +363,7 @@ def test_fresh_counts_in_one_request(client, session):
     from app.models import Job
 
     today = datetime.now(timezone.utc)
-    for title, hours in (("Data Analyst", 0.5), ("Business Intelligence Developer", 3), ("Registered Nurse", 30)):
+    for title, hours in (("Data Analyst", 0.5), ("Business Intelligence Developer", 3), ("Mainframe Programmer", 30)):
         session.query(Job).filter_by(title=title).one().listed_at = today - timedelta(hours=hours)
     session.query(Job).filter_by(title="Senior Software Engineer").one().listed_at = today - timedelta(hours=12)
     session.commit()
@@ -358,11 +384,11 @@ def test_job_lists_are_cached_until_something_changes(client, session):
 def test_adding_or_removing_a_role_updates_for_you_at_once(client):
     for_you = lambda: titles(client.get("/api/jobs", params={"alert_roles_only": True, "hide_no_sponsor": False}))  # noqa: E731
     prefs = client.get("/api/prefs").json()
-    assert "Registered Nurse" not in for_you() and "Data Analyst" in for_you()
-    client.put("/api/prefs", json={**prefs, "include_keywords": [*prefs["include_keywords"], "nurse"]})
-    assert "Registered Nurse" in for_you()  # no waiting for a background recheck
+    assert "Mainframe Programmer" not in for_you() and "Data Analyst" in for_you()
+    client.put("/api/prefs", json={**prefs, "include_keywords": [*prefs["include_keywords"], "mainframe"]})
+    assert "Mainframe Programmer" in for_you()  # no waiting for a background recheck
     client.put("/api/prefs", json={**prefs, "include_keywords": [k for k in prefs["include_keywords"] if k != "data analyst"]})
-    assert "Registered Nurse" not in for_you() and "Data Analyst" not in for_you()
+    assert "Mainframe Programmer" not in for_you() and "Data Analyst" not in for_you()
 
 
 def test_ranked_search_pages_in_the_same_order_as_one_page(client):
@@ -380,7 +406,7 @@ def test_symbols_only_search_returns_nothing_quickly(client):
 
 
 def test_tracked_only_filter(client):
-    job_id = client.get("/api/jobs", params={"q": "nurse", "countries": "United Kingdom"}).json()["items"][0]["id"]
+    job_id = client.get("/api/jobs", params={"q": "mainframe", "countries": "United Kingdom"}).json()["items"][0]["id"]
     client.post("/api/applications", json={"job_id": job_id, "status": "saved"})
     tracked = client.get("/api/jobs", params={"tracked": "tracked", "countries": "United Kingdom"}).json()["items"]
     assert [j["id"] for j in tracked] == [job_id]
@@ -395,7 +421,7 @@ def test_companies_list_busiest_first_and_searchable(client, session):
 
     assert [c["name"] for c in client.get("/api/companies", params={"q": "zqglob"}).json()] == ["Zqglobex"]
     assert "Zqglobex" in [c["name"] for c in client.get("/api/companies", params={"q": "lever", "limit": 50_000}).json()]
-    assert len(client.get("/api/companies", params={"limit": 1}).json()) == 1
+    assert [c["name"] for c in client.get("/api/companies", params={"limit": 1}).json()] == ["Acme"]  # busiest only
 
 
 def test_a_job_found_closed_leaves_cached_feed_pages_at_once(client, monkeypatch):
@@ -423,7 +449,7 @@ def test_sponsor_likely_verdict_and_filter(client, session):
     jobs["Data Analyst"].h1b_filings = 250  # likely: 10+ filings
     jobs["Senior Software Engineer"].h1b_filings = 3  # possible: a few filings
     jobs["Business Intelligence Developer"].everify = "yes"  # possible: E-Verify only (STEM OPT)
-    jobs["Registered Nurse"].sponsors_text = True  # likely: the posting says so
+    jobs["Mainframe Programmer"].sponsors_text = True  # likely: the posting says so
     jobs["Data Engineer"].h1b_filings = 900  # ruled out by its text, whatever the filings
     session.commit()
     from app import main
@@ -432,11 +458,11 @@ def test_sponsor_likely_verdict_and_filter(client, session):
     all_jobs = client.get("/api/jobs", params={"hide_no_sponsor": False}).json()["items"]
     assert {j["title"]: j["sponsor_likely"] for j in all_jobs} == {
         "Data Analyst": "likely", "Senior Software Engineer": "possible",
-        "Business Intelligence Developer": "possible", "Registered Nurse": "likely", "Data Engineer": "ruled_out"}
+        "Business Intelligence Developer": "possible", "Mainframe Programmer": "likely", "Data Engineer": "ruled_out"}
     likely = {"hide_no_sponsor": False, "sponsor_likely": "likely"}
-    assert titles(client.get("/api/jobs", params=likely)) == ["Data Analyst", "Registered Nurse"]
+    assert titles(client.get("/api/jobs", params=likely)) == ["Data Analyst", "Mainframe Programmer"]
     assert titles(client.get("/api/jobs", params={**likely, "sponsor_likely": "possible"})) == [
-        "Business Intelligence Developer", "Data Analyst", "Registered Nurse", "Senior Software Engineer"]
+        "Business Intelligence Developer", "Data Analyst", "Mainframe Programmer", "Senior Software Engineer"]
 
 
 def test_startup_survives_a_locked_database(monkeypatch):
@@ -531,3 +557,274 @@ def test_job_employer_kind_rules():
     assert job_employer_kind("Blue Ridge Consulting Group", "lever", idx) == "consultancy"  # the name says so
     assert job_employer_kind("TekPro Staffing", "ashby", idx) == "staffing"
     assert job_employer_kind("Stripe", "greenhouse", idx) == ""
+
+
+def test_non_it_jobs_are_hidden_by_default_and_shown_with_it_only_off(session, now):
+    """FreshJobs is an IT job feed (2026-11-19): clearly non-IT jobs (pipeline/tech_roles) are hidden unless the
+    Feed's "Show non-IT jobs" sends it_only=false; jobs not labelled yet (it_role NULL) are shown."""
+    from app.models import Job
+
+    co = Company(name="Clinic", ats="greenhouse", slug="clinic")
+    session.add(co)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, co, [], prefs, now - timedelta(hours=1))
+    process_company(session, co, [nj("n", "Registered Nurse", "Austin, TX"), nj("d", "Data Analyst", "Austin, TX"),
+                                  nj("u", "Unlabelled Role", "Austin, TX")], prefs, now)
+    session.query(Job).filter_by(title="Unlabelled Role").update({"it_role": None})
+    session.commit()
+    with TestClient(app) as c:
+        sign_up(c)
+        shown = titles(c.get("/api/jobs"))
+        assert "Registered Nurse" not in shown and "Data Analyst" in shown and "Unlabelled Role" in shown
+        assert "Registered Nurse" in titles(c.get("/api/jobs", params={"it_only": False}))
+        nurse = next(j for j in c.get("/api/jobs", params={"it_only": False}).json()["items"]
+                     if j["title"] == "Registered Nurse")
+        assert nurse["it_role"] == "other"
+        # "This is an IT job": shown again, and never relabelled by a later re-read.
+        assert c.post(f"/api/jobs/{nurse['id']}/it-role").json()["it_role"] == "kept"
+        assert "Registered Nurse" in titles(c.get("/api/jobs"))
+    from app.pipeline.poller import apply_flags
+    job = session.get(Job, nurse["id"])
+    session.refresh(job)
+    apply_flags(session, job, prefs)
+    assert job.it_role == "kept"
+
+
+def test_a_big_state_is_walked_in_the_sort_index(client, session, monkeypatch):
+    """A state or city with many jobs is checked while walking the sort index ("+jobs.id"), never by looking each
+    job up: a lookup reads the row past its description, where it_role is (state CA took 54 s, 2026-11-19)."""
+    from sqlalchemy import event
+
+    import app.main as m
+
+    monkeypatch.setattr(m, "PLACE_WALK_MIN", 0)
+    statements = []
+
+    def seen(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        assert titles(client.get("/api/jobs", params={"countries": "United States", "states": "TX"})) == ["Data Analyst"]
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert any("+jobs.id IN" in st for st in statements)
+
+
+def test_counts_with_their_own_plan_match_the_lists(client, session, monkeypatch):
+    """A big state and "sponsors only" are counted with their own plan (job_locations ids checked in ix_jobs_id_feed;
+    a plain h1b_filings range): the count must still equal the jobs listed, alone and combined."""
+    import app.main as m
+    from app.models import Job
+
+    monkeypatch.setattr(m, "PLACE_WALK_MIN", 0)
+    for job in session.query(Job):
+        job.h1b_filings = 25 if job.title in ("Data Analyst", "Senior Software Engineer") else 0
+    session.commit()
+    for params in ({"countries": "United States", "states": "TX"}, {"sponsors_only": True, "countries": []},
+                   {"sponsors_only": True, "countries": "United States", "states": "TX"},
+                   {"countries": "United States", "states": "TX", "alert_roles_only": True}):
+        body = client.get("/api/jobs", params=params).json()
+        assert body["total"] == len(body["items"]), params
+
+
+def test_a_job_its_board_stopped_listing_carries_unseen_days(client, session):
+    """A job its own board hasn't listed for 14+ days (Workday refusing us) gets unseen_days, a "may be closed"
+    badge; a job seen recently, or a closed one, doesn't."""
+    from app.main import UNSEEN_DAYS, unseen_days
+    from app.models import Job
+
+    for other in session.query(Job):  # the fixture's jobs were seen at its fixed date; make them seen today
+        other.last_seen_at = datetime.now(timezone.utc)
+    job = session.query(Job).filter(Job.title == "Mainframe Programmer").one()
+    job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=20, hours=1)
+    session.commit()
+    seen = {j["title"]: j["unseen_days"] for j in client.get("/api/jobs", params={"q": "mainframe"}).json()["items"]}
+    assert seen == {"Mainframe Programmer": 20}
+    assert client.get(f"/api/jobs/{job.id}").json()["unseen_days"] == 20
+    assert all(j["unseen_days"] is None for j in client.get("/api/jobs", params={"q": "data analyst"}).json()["items"])
+    job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=UNSEEN_DAYS - 1)
+    assert unseen_days(job) is None
+    job.last_seen_at = datetime.now(timezone.utc) - timedelta(days=40)
+    job.closed_at = datetime.now(timezone.utc)
+    assert unseen_days(job) is None
+
+
+def test_a_repeated_place_part_is_shown_once():
+    from app.main import tidy_location
+
+    assert tidy_location("Austin, TX, TX, US") == "Austin, TX, US"
+    assert tidy_location("San Antonio, TX, TX") == "San Antonio, TX"
+    assert tidy_location("New York, New York, NY") == "New York, NY"  # still readable
+    assert tidy_location("Remote") == "Remote"
+    assert tidy_location("") == ""
+
+
+def test_pay_filters_keep_jobs_that_state_pay(client, session):
+    """More -> "Only jobs that show pay" and a minimum pay a year (the top of the stated range, any period)."""
+    from sqlalchemy import update
+
+    session.execute(update(Job).where(Job.title == "Data Analyst").values(
+        pay_min=40, pay_max=50, pay_period="hour", pay_year=104000))
+    session.execute(update(Job).where(Job.title == "Senior Software Engineer").values(
+        pay_min=180000, pay_max=220000, pay_period="year", pay_year=220000))
+    session.commit()
+    base = {"alert_roles_only": False}
+    assert titles(client.get("/api/jobs", params={**base, "pay_stated": True})) == ["Data Analyst", "Senior Software Engineer"]
+    assert titles(client.get("/api/jobs", params={**base, "min_pay": 150000})) == ["Senior Software Engineer"]
+    assert titles(client.get("/api/jobs", params={**base, "min_pay": 100000, "sort": "posted"})) == ["Data Analyst", "Senior Software Engineer"]
+    item = next(j for j in client.get("/api/jobs", params={**base, "pay_stated": True}).json()["items"] if j["title"] == "Data Analyst")
+    assert (item["pay_min"], item["pay_max"], item["pay_period"]) == (40, 50, "hour")
+
+
+def test_highest_pay_sort_lists_jobs_that_state_pay_best_paid_first(client, session):
+    from sqlalchemy import update
+
+    session.execute(update(Job).where(Job.title == "Data Analyst").values(
+        pay_min=40, pay_max=50, pay_period="hour", pay_year=104000))
+    session.execute(update(Job).where(Job.title == "Senior Software Engineer").values(
+        pay_min=180000, pay_max=220000, pay_period="year", pay_year=220000))
+    session.commit()
+    base = {"alert_roles_only": False, "sort": "pay"}
+
+    def in_order(params):
+        resp = client.get("/api/jobs", params=params)
+        assert resp.status_code == 200, resp.text
+        return [j["title"] for j in resp.json()["items"]]
+
+    assert in_order(base) == ["Senior Software Engineer", "Data Analyst"]
+    assert in_order({**base, "min_pay": 150000}) == ["Senior Software Engineer"]
+    # with repeats shown (the merged two-part page) the order holds too
+    assert in_order({**base, "show_reposts": True, "repeat_kinds": ["repost"]})[:2] == \
+        ["Senior Software Engineer", "Data Analyst"]
+
+
+def test_highest_pay_sort_walks_the_pay_sort_index(session):
+    from sqlalchemy import text as sql
+
+    plan = " ".join(r[-1] for r in session.execute(sql(
+        "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE closed_at IS NULL AND is_repost IS 0 AND pay_year IS NOT NULL "
+        "AND it_role IS NOT 'other' ORDER BY pay_year DESC, first_seen_at DESC LIMIT 50")))
+    assert "ix_jobs_by_pay" in plan and "TEMP B-TREE" not in plan
+
+
+def test_alert_pay_floor_leaves_out_only_jobs_stating_less(client, session):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import User, UserPrefs
+    from app.pipeline.alerts import jobs_for
+
+    now = datetime.now(timezone.utc)
+    session.query(Job).update({Job.role_match: True, Job.us_eligible: True, Job.baseline: False,
+                               Job.first_seen_at: now, Job.pay_year: None})
+    session.query(Job).filter(Job.title == "Data Analyst").update({Job.pay_year: 80000})
+    session.query(Job).filter(Job.title == "Senior Software Engineer").update({Job.pay_year: 220000})
+    user = User(email="pay@example.com", password_hash="x", unsubscribe_token="t-pay")
+    session.add(user)
+    session.flush()
+    prefs = UserPrefs(user_id=user.id, include_keywords=["analyst", "engineer", "scientist", "developer"],
+                      exclude_keywords=[], alert_watermark=now - timedelta(hours=1), alert_min_pay=150000,
+                      hide_no_sponsor=False, exclude_senior=False)
+    session.add(prefs)
+    session.commit()
+    got = [j.title for j in jobs_for(session, user, prefs, now)]
+    assert "Data Analyst" not in got and "Senior Software Engineer" in got
+    assert len(got) > 1  # jobs that state no pay are kept
+
+
+def test_pay_filter_reads_only_the_pay_index(session):
+    from sqlalchemy import text as sql
+
+    plan = " ".join(r[-1] for r in session.execute(sql(
+        "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE pay_year >= 150000")))
+    assert "ix_jobs_pay_year" in plan and "COVERING INDEX" in plan
+
+
+def test_search_count_reads_the_id_index_not_job_rows(client, session):
+    """A search's capped count goes through ix_jobs_id_feed (db.indexed_by): SQLite's own plan looked each match up by
+    rowid and read the row past its description (14 s for a broad search in one state on the server, 2026-12-14)."""
+    from sqlalchemy import event
+    from sqlalchemy import text as sql_text
+
+    import app.db as db
+
+    sent = []
+
+    def grab(conn, cursor, statement, *args):
+        sent.append(statement)
+
+    event.listen(db.engine, "after_cursor_execute", grab)
+    try:
+        r = client.get("/api/jobs", params={"q": "data analyst", "alert_roles_only": False,
+                                            "countries": "United States", "states": "TX"})
+    finally:
+        event.remove(db.engine, "after_cursor_execute", grab)
+    assert r.status_code == 200 and r.json()["total"] >= 1
+    counts = [st for st in sent if "count_1" in st and "jobs_fts" in st]
+    assert counts and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in counts)
+    plan = " ".join(row[-1] for row in session.execute(sql_text("EXPLAIN QUERY PLAN " + counts[0].replace("?", "NULL"))))
+    assert "ix_jobs_id_feed" in plan
+    # The page itself, started from the (few) matches, reads its sort column from the same index.
+    pages = [st for st in sent if "jobs_fts" in st and "ORDER BY" in st and "count_1" not in st]
+    assert pages and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in pages)
+
+
+def test_broad_search_in_a_state_reads_its_matches_once(client, session, monkeypatch, now):
+    """A broad search in a state reads its full-text matches once, narrowed to the place, into a temp table, and
+    takes the count and every tier from it ("tableau developer" in CA: related roles matched 475k jobs, read twice,
+    4-6 s; 2026-12-15). Same results, same order, same total."""
+    from sqlalchemy import event
+
+    import app.db as db
+    import app.main as m
+
+    beta = Company(name="Beta", ats="lever", slug="beta")
+    session.add(beta)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, beta, [], prefs, now - timedelta(hours=3))  # baseline poll
+    roles = ["Business Intelligence Developer", "Data Analytics Lead", "Analyst, Data", "Senior Data Analyst",
+             "BI Analyst", "Data Analytics Engineer"]
+    for n in range(len(roles)):  # one new job a poll, so each is listed at its own time
+        process_company(session, beta, [nj(f"b{k}", t, "Dallas, TX") for k, t in enumerate(roles[:n + 1])],
+                        prefs, now - timedelta(minutes=50 - n))
+    session.commit()
+    params = {"q": "data analyst", "alert_roles_only": False, "countries": "United States", "states": "TX",
+              "sort": "posted", "it_only": False}
+    before = client.get("/api/jobs", params=params).json()
+    monkeypatch.setattr(m, "FTS_FIRST_MAX", 0)  # every search and tier is "broad"
+    sent = []
+
+    def grab(conn, cursor, statement, parameters, *args):
+        sent.append((statement, str(parameters)))
+
+    event.listen(db.engine, "after_cursor_execute", grab)
+    try:
+        after = client.get("/api/jobs", params={**params, "limit": 49, "offset": 0}).json()
+    finally:
+        event.remove(db.engine, "after_cursor_execute", grab)
+    assert sum(st.startswith("INSERT") and "search_ids" in st and "jobs_fts" in st for st, _ in sent) == 1
+    # The related roles' match list ("business intelligence" is one) is read only by that insert.
+    assert "business intelligence" in after["related_terms"]
+    assert [st for st, p in sent if "business intelligence" in p and not st.startswith("INSERT")
+            and "LIMIT" not in st.split("jobs_fts")[-1][:60]] == []
+    assert after["total"] == before["total"]
+    assert len(before["items"]) >= 2 and before["related_terms"]
+    assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]
+
+
+@pytest.mark.parametrize("sort", ["match", "company", "newest"])
+def test_narrowed_search_keeps_results_in_every_sort(client, session, monkeypatch, sort):
+    """Best match and Company A-Z searches in a state are narrowed too (Best match + "tableau developer" in CA:
+    97 s cold, 22 s, 2026-12-15): the same jobs in the same order as the plain plan."""
+    import app.main as m
+
+    params = {"q": "data analyst", "alert_roles_only": False, "countries": "United States", "states": "TX",
+              "sort": sort, "it_only": False}
+    before = client.get("/api/jobs", params=params).json()
+    monkeypatch.setattr(m, "FTS_FIRST_MAX", 0)
+    after = client.get("/api/jobs", params={**params, "limit": 49}).json()
+    assert before["items"] and after["total"] == before["total"]
+    assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]

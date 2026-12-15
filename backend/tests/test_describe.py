@@ -45,6 +45,74 @@ def test_short_descriptions_count_as_missing(session, now):
     jobs = process_company(session, company, [
         NormalizedJob(external_id="1", title="Intern", url="u1", locations=["NY"], description="\n"),
         NormalizedJob(external_id="2", title="Intern", url="u2", locations=["NY"], description="Category: Software\nTerms: Summer 2026"),
-        NormalizedJob(external_id="3", title="Intern", url="u3", locations=["NY"], description="A real description. " * 10),
+        NormalizedJob(external_id="3", title="Software Engineering Intern", url="u3", locations=["NY"], description="A real description. " * 10),
     ], get_prefs(session), now)
     assert [j.described for j in sorted(jobs, key=lambda j: j.external_id)] == [False, False, True]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_phenom_page_without_json_ld_uses_its_embedded_job():
+    page = ('<html><script src="https://cdn.phenompeople.com/x.js"></script><script>phApp.ddo = '
+            '{"jobDetail": {"data": {"job": {"description": "<p>Stock the sales floor.</p>"}}}}; '
+            'phApp.experimentData = {};</script></html>')
+    respx.get("https://jobs.tjx.com/global/en/job/R2325246").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        text = await fetch_description(client, "https://jobs.tjx.com/global/en/job/R2325246")
+    assert text == "Stock the sales floor."
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_json_ld_description_escaped_twice_loses_its_tags():
+    page = ('<script type="application/ld+json">{"@type":"JobPosting","description":'
+            '"Marshalls&lt;div&gt;&lt;p style=\\"text-align:left\\"&gt;At TJX&lt;/p&gt;&lt;/div&gt;"}</script>')
+    respx.get("https://jobs.tjx.com/global/en/job/REQ1").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        text = await fetch_description(client, "https://jobs.tjx.com/global/en/job/REQ1")
+    assert "<" not in text and "At TJX" in text
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_on_demand_description_brings_the_postings_pay():
+    respx.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs/123").mock(return_value=httpx.Response(200, json={
+        "content": "&lt;p&gt;Greenhouse text&lt;/p&gt;",
+        "pay_input_ranges": [{"min_cents": 15000000, "max_cents": 18000000, "currency_type": "USD", "title": "US Salary"}]}))
+    page = ('<script type="application/ld+json">{"@type":"JobPosting","description":"<p>From the page</p>",'
+            '"baseSalary":{"currency":"USD","value":{"minValue":30,"maxValue":40,"unitText":"HOUR"}}}</script>')
+    respx.get("https://careers.example.com/jobs/9").mock(return_value=httpx.Response(200, text=page))
+    async with httpx.AsyncClient() as client:
+        gh, ld = {}, {}
+        await fetch_description(client, "https://job-boards.greenhouse.io/acme/jobs/123", gh)
+        await fetch_description(client, "https://careers.example.com/jobs/9", ld)
+    assert (gh["pay_min"], gh["pay_max"], gh["pay_period"]) == (150000, 180000, "year")
+    assert (ld["pay_min"], ld["pay_max"], ld["pay_period"]) == (30, 40, "hour")
+
+
+JAZZ_PAGE_NO_LD = """<div class='job-header'><div class='container'><h2>Data Center Technician</h2>
+<div class="job-attributes-container"><div title="Location">
+<i class='fa fa-map-marker'></i>Tacoma, WA                    </div></div></div></div>
+<div class='col col-xs-7 description' id="job-description"><h3>Job Description: Data Center Technician</h3>
+<p><strong>Overview:</strong> The Archetype Strategy is seeking a detail-oriented Data Center Technician to install data
+cabinets and racks, run pre-connectorized fiber and keep our data centers reliable and secure.</p>
+<a class="share" id="resumator-mobile-share-button">Share</a>
+<button type="button" id="resumator-mobile-apply-button" class='btn'>Apply</button></div>
+<div id="job-application-form-container">Name Email Phone Resume</div>"""
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_jazzhr_page_without_json_ld_gives_its_description_and_place():
+    # 2026-12-15: 5,915 open IT JazzHR jobs had no description: their pages carry no JobPosting JSON-LD.
+    from app.sources.jazzhr import _from_url, _with_details
+    job = _with_details(_from_url("archetypestrategy", "WhZ9e3FE1U", "Data-Center-Technician"), JAZZ_PAGE_NO_LD)
+    assert job.locations == ["Tacoma, WA"]
+    assert job.description.startswith("Job Description: Data Center Technician")
+    assert "pre-connectorized fiber" in job.description
+    assert "Resume" not in job.description and not job.description.endswith(("Share", "Apply"))
+    url = "https://archetypestrategy.applytojob.com/apply/WhZ9e3FE1U/Data-Center-Technician"
+    respx.get(url).mock(return_value=httpx.Response(200, text=JAZZ_PAGE_NO_LD))
+    async with httpx.AsyncClient() as client:
+        text = await fetch_description(client, url)
+    assert text and "pre-connectorized fiber" in text

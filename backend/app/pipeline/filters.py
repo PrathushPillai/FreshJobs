@@ -45,6 +45,8 @@ FOREIGN_CITIES = {
         "bhopal", "raipur", "ranchi", "patna", "guwahati", "gandhinagar", "vellore", "tiruchirappalli", "trichy",
         "faridabad", "ghaziabad", "manesar", "hinjewadi", "whitefield", "gachibowli", "madhapur", "kharadi",
         "aurangabad", "rajkot", "kozhikode", "calicut", "thrissur", "nellore", "guntur", "kakinada", "salem",
+        # 2026-12-13 feed audit: plants of Tech Mahindra and Sun Pharma read as Indiana
+        "cheyyar", "madhurantakam", "madhurantaka", "sriperumbudur", "oragadam", "hosur", "chakan", "pithampur",
     }),
     "CA": ("Canada", {
         "toronto", "vancouver", "montreal", "montréal", "ottawa", "calgary", "edmonton", "waterloo", "kitchener",
@@ -55,6 +57,7 @@ FOREIGN_CITIES = {
         "berlin", "munich", "münchen", "muenchen", "frankfurt", "frankfurt am main", "hamburg", "cologne", "köln",
         "stuttgart", "düsseldorf", "dusseldorf", "leipzig", "dresden", "nuremberg", "nürnberg", "hannover",
         "heidelberg", "karlsruhe", "bonn", "mannheim", "walldorf", "darmstadt", "aachen", "potsdam",
+        "erlangen", "wolfsburg", "ingolstadt", "regensburg", "wiesbaden", "mainz", "freiburg", "bremen", "augsburg",
     }),
     "IL": ("Israel", {
         "tel aviv", "tel aviv-yafo", "jerusalem", "haifa", "herzliya", "petah tikva", "petach tikva", "ra'anana",
@@ -75,7 +78,8 @@ NEVER_US = {city: country for country, cities in (
     ("India", ("hyderabad", "secunderabad", "bangalore", "bengaluru", "pune", "chennai", "mumbai", "navi mumbai",
                "gurgaon", "gurugram", "noida", "greater noida", "kolkata", "kochi", "cochin", "coimbatore",
                "trivandrum", "thiruvananthapuram", "mohali", "ahmedabad", "visakhapatnam", "bhubaneswar", "mysuru",
-               "hinjewadi", "whitefield", "gachibowli", "madhapur")),
+               "hinjewadi", "whitefield", "gachibowli", "madhapur", "cheyyar", "cheyyar cc", "madhurantakam",
+               "madhurantaka", "sriperumbudur", "oragadam")),
     ("Canada", ("toronto", "montreal", "montréal", "mississauga", "brampton")),
     ("Israel", ("tel aviv", "tel aviv-yafo", "herzliya", "petah tikva", "petach tikva", "ra'anana", "raanana")),
     ("Germany", ("munich", "münchen", "frankfurt am main", "düsseldorf")),
@@ -110,6 +114,12 @@ _US_NAMED = re.compile(r"(?i:\b(?:united states|u\.s\.a\.?|usa)\b)|(?<![A-Za-z])
 # Regions that never include the US: a part naming only one of these is abroad.
 _FOREIGN_REGIONS = re.compile(r"\b(latin america|latam|south america|central america|emea|apac|asia|europe|eu|"
                               r"middle east|africa|oceania|anz|caribbean|nordics|dach|benelux|uk ?& ?i)\b", re.I)
+# English counties with no US namesake: checked before the parsed places, since the city may share a US name
+# ("Cambridge, Cambridgeshire" was Cambridge, MA, 2026-12-14). Not Hampshire (New Hampshire), Berkshire or Cheshire.
+_UK_COUNTIES = re.compile(r"\b(cambridgeshire|oxfordshire|hertfordshire|buckinghamshire|bedfordshire|"
+                          r"northamptonshire|warwickshire|leicestershire|nottinghamshire|derbyshire|staffordshire|"
+                          r"gloucestershire|wiltshire|worcestershire|lincolnshire|lancashire|yorkshire|shropshire|"
+                          r"greater london|greater manchester|west midlands)\b", re.I)
 _STATE_CODE = re.compile(r",\s*(" + "|".join(US_STATES) + r")\b")
 # "Baja California" is in Mexico, not the US state inside its name.
 _STATE_NAME = re.compile(r"(?<!baja )\b(" +"|".join(US_STATES.values()) + r")\b", re.I)
@@ -127,11 +137,13 @@ def is_us_location(location: str, remote: bool) -> bool:
     """True if at least one of the job's locations is in the US (or remote without a non-US region)."""
     if not location:
         return remote
-    from app.pipeline.locations import parse_locations
+    from app.pipeline.locations import bracket_codes, parse_locations
 
-    for part in re.split(r"\s*\|\s*|;", location):
+    for part in re.split(r"\s*\|\s*|;", bracket_codes(location)):
         # The parsed places first: a country found there settles it. Codes alone misled the checks below:
         # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
+        if _UK_COUNTIES.search(part) and not _US_NAMED.search(part):
+            continue
         countries = {p.country for p in parse_locations(part) if p.country}
         if "United States" in countries or _US_NAMED.search(part):
             return True  # a list naming the US among others: "Canada (Remote), United States (Remote), UK (Remote)"

@@ -118,7 +118,11 @@ _BACHELOR = re.compile(r"\bbachelor|\bb\.?s\.?\b|\bb\.?a\.?\b|\bb\.?tech\b|\bund
 _OR_SPLIT = re.compile(r",?\s+or\s+(?=(?:a\s+|an\s+)?(?:\d|high school|associate|bachelor|master|ph\.?d|doctorate|b\.?s|m\.?s))", re.I)  # not "or equivalent": that belongs to the degree before it
 _IN_LIEU = re.compile(r"in\s+lieu\s+of|instead\s+of\s+a\s+degree|without\s+a\s+degree|in\s+place\s+of\s+a\s+degree", re.I)
 _CLAUSES = re.compile(r"(?<=[.;!?])\s+|\n+|\s(?=\bOR\b)|\s[-*•]\s")
-_YEARS_AFTER = re.compile(r"experience\s*(?:of|:)?\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)", re.I)
+_YEARS_AFTER = re.compile(r"experience\s*(?:of|:|-|–)?\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)", re.I)
+# A labelled field with a bare number: "Minimum years of experience: 8", "Years of experience: 5+" (staffing posts;
+# the browser walkthrough of 2026-12-13 found one shown as "Not stated").
+_YEARS_FIELD = re.compile(r"years?\s+of\s+(?:relevant\s+|professional\s+|work\s+)?experience\s*(?:required\s*)?[:\-–]\s*"
+                          r"(\d{1,2})\s*\+?(?![\d.,%])", re.I)
 
 _LEVEL_RANK = {"entry": 0, "mid": 1, "senior": 2}
 
@@ -143,7 +147,8 @@ def experience_years(text: str) -> int | None:
     for clause, alternative in clauses:
         if not clause.strip():
             continue
-        years = [int(m.group(1)) for m in _YEARS.finditer(clause)] + [int(m.group(1)) for m in _YEARS_AFTER.finditer(clause)]
+        years = [int(m.group(1)) for m in _YEARS.finditer(clause)] + [int(m.group(1)) for m in _YEARS_AFTER.finditer(clause)] + [
+            int(m.group(1)) for m in _YEARS_FIELD.finditer(clause)]
         if not years and _WORK_WORDS.search(clause) and not _COMPANY_HISTORY.search(clause):
             years = [int(m.group(1)) for m in _YEARS_PLUS.finditer(clause)]
         years = [y for y in years if 0 <= y <= 20]
@@ -205,10 +210,10 @@ def listed_window(posted_at, first_seen_at, baseline: bool, earliest=None):
         # Caught on a later poll: it went live since the previous check. Listed before we started
         # tracking the source: unknown (our first scan's time would wrongly read as "posted just now").
         return (None, None) if baseline else caught()
+    if baseline:  # before the next test: an undated first-scan job is dated a week back (poller), then enriched
+        return posted_at, None
     if posted_at > first_seen_at:
         return caught()
-    if baseline:
-        return posted_at, None
     date_only = (posted_at.hour, posted_at.minute, posted_at.second, posted_at.microsecond) == (0, 0, 0, 0)
     if date_only and first_seen_at - posted_at < timedelta(days=2):
         return caught(posted_at)

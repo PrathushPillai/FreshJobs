@@ -68,15 +68,15 @@ def client(session, now, monkeypatch):
     session.add(acme)
     session.flush()
     prefs = get_prefs(session)
-    prefs.include_keywords = ["data engineer", "nurse"]
+    prefs.include_keywords = ["data engineer", "mainframe"]
     process_company(session, acme, [], prefs, now)
     process_company(session, acme, [
         NormalizedJob(external_id="1", title="Data Engineer", url="u1", locations=["Boston, MA"],
                       description="Python, SQL, Airflow, dbt, Snowflake, AWS. 2+ years of experience."),
         NormalizedJob(external_id="2", title="Senior Data Engineer", url="u2", locations=["Boston, MA"],
                       description="Scala, Kafka, Flink, Kubernetes, Go. 8+ years of experience."),
-        NormalizedJob(external_id="3", title="Registered Nurse", url="u3", locations=["Boston, MA"],
-                      description="Patient care and charting. Must be a US citizen."),
+        NormalizedJob(external_id="3", title="Mainframe Programmer", url="u3", locations=["Boston, MA"],
+                      description="COBOL, JCL and CICS batch jobs. Must be a US citizen."),
     ], prefs, now)
     session.commit()
     with TestClient(app) as c:
@@ -93,7 +93,7 @@ def test_upload_scores_and_sorts_by_match(client, monkeypatch):
     page = client.get("/api/jobs", params={"sort": "match", "alert_roles_only": True, "hide_no_sponsor": False,
                                           "countries": "United States"}).json()["items"]
     titles = [j["title"] for j in page]
-    assert titles[0] == "Data Engineer" and titles[-1] == "Registered Nurse"
+    assert titles[0] == "Data Engineer" and titles[-1] == "Mainframe Programmer"
     best = page[0]["match"]
     assert best["score"] >= 70 and "Airflow" in best["matched"]
     assert page[-1]["match"]["score"] < 40
@@ -103,7 +103,7 @@ def test_upload_scores_and_sorts_by_match(client, monkeypatch):
     nurse_before = page[-1]["match"]["score"]
     client.put("/api/profile", json={"needs_sponsorship": False})
     nurse = next(j for j in client.get("/api/jobs", params={"sort": "match", "alert_roles_only": True, "hide_no_sponsor": False,
-                                                           "countries": "United States"}).json()["items"] if j["title"] == "Registered Nurse")
+                                                           "countries": "United States"}).json()["items"] if j["title"] == "Mainframe Programmer")
     assert nurse["match"]["score"] > nurse_before
     # Deleting the resume removes the scores.
     assert client.delete("/api/profile/resume").json()["has_resume"] is False
@@ -191,3 +191,66 @@ def test_lists_never_wait_for_scoring_and_matches_fills_in(client, monkeypatch):
     # Once scored, the list carries them.
     again = client.get("/api/jobs", params={"hide_no_sponsor": False, "countries": "United States", "limit": 49}).json()["items"]
     assert all(j["match"] is not None for j in again)
+
+
+def test_visa_details_save_without_a_resume(client):
+    """A student with no resume yet can still say they need sponsorship (2026-12-13 audit); resume fields can't."""
+    body = {"needs_sponsorship": True, "visa_status": "F-1 OPT", "opt_end": "2027-06-30", "locations": ["Boston, MA"]}
+    out = client.put("/api/profile", json=body).json()
+    assert out["has_resume"] is False and out["visa_status"] == "F-1 OPT" and out["needs_sponsorship"] is True
+    assert client.get("/api/profile").json()["opt_end"] == "2027-06-30"
+    assert client.put("/api/profile", json={"years": 3}).status_code == 400
+
+
+def test_best_match_lists_recent_jobs_before_older_better_matches(client, session, monkeypatch):
+    # 2026-12-15: a 2017 posting that still fits topped Best match; recent jobs now come first, each group by score.
+    from datetime import timedelta
+    from app.models import Job
+    monkeypatch.setattr(scoring, "refresh_in_background", scoring.refresh)
+    data = base64.b64encode(RESUME.encode()).decode()
+    client.post("/api/profile/resume", json={"filename": "resume.txt", "data_base64": data})
+    params = {"sort": "match", "alert_roles_only": True, "hide_no_sponsor": False, "countries": "United States"}
+    before = [j["title"] for j in client.get("/api/jobs", params=params).json()["items"]]
+    assert before[0] == "Data Engineer"
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc)
+    for job in session.query(Job):
+        job.listed_at = job.first_seen_at = today - (timedelta(days=400) if job.title == "Data Engineer"
+                                                     else timedelta(days=1))
+    session.commit()
+    params["limit"] = 50
+    after = [j["title"] for j in client.get("/api/jobs", params=params).json()["items"]]
+    assert after[-1] == "Data Engineer" and set(after) == set(before)
+    # Paging walks across the two groups without losing or repeating a job.
+    paged = [j["title"] for o in range(3) for j in client.get(
+        "/api/jobs", params={**params, "limit": 1, "offset": o}).json()["items"]]
+    assert paged == after
+
+
+def test_best_match_lists_jobs_their_board_stopped_listing_last(client, session, monkeypatch):
+    # 2026-12-15: 31% of open IT jobs were Workday jobs unseen for 14+ days (Workday refuses us); Best match lists
+    # them after every job seen recently, whatever their score. Nothing is hidden.
+    from datetime import datetime, timedelta, timezone
+    from app.models import Job, UnseenJob
+    from app.pipeline import unseen
+    monkeypatch.setattr(scoring, "refresh_in_background", scoring.refresh)
+    data = base64.b64encode(RESUME.encode()).decode()
+    client.post("/api/profile/resume", json={"filename": "resume.txt", "data_base64": data})
+    today = datetime.now(timezone.utc)
+    for job in session.query(Job):
+        job.listed_at = job.first_seen_at = today - timedelta(days=1)
+        job.last_seen_at = today - (timedelta(days=20) if job.title == "Data Engineer" else timedelta(hours=1))
+    session.commit()
+    assert unseen.refresh(session) == {"unseen": 1, "added": 1, "removed": 0}
+    assert [u.job_id for u in session.query(UnseenJob)] == [session.query(Job).filter_by(title="Data Engineer").one().id]
+    params = {"sort": "match", "alert_roles_only": True, "hide_no_sponsor": False, "countries": "United States",
+              "limit": 50}
+    titles = [j["title"] for j in client.get("/api/jobs", params=params).json()["items"]]
+    assert titles[-1] == "Data Engineer" and len(titles) == 3
+    # Seen again: it leaves the table at the next refresh and ranks by score again.
+    best = session.query(Job).filter_by(title="Data Engineer").one()
+    best.last_seen_at = today
+    session.commit()
+    assert unseen.refresh(session) == {"unseen": 0, "added": 0, "removed": 1}
+    params["limit"] = 49  # another query string: the response cache keeps pages for 60 s
+    assert client.get("/api/jobs", params=params).json()["items"][0]["title"] == "Data Engineer"

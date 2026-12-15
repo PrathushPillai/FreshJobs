@@ -27,6 +27,7 @@ from app.h1b import job_employer_kind, sponsor_index
 from app.models import Company, Job, JobEvent, JobLocation, UserPrefs
 from app.pipeline.dedupe import find_original, fingerprint
 from app.pipeline.listing_quality import listing_flag
+from app.pipeline.tech_roles import classify_job
 from app.pipeline.visa_reader import apply_verdict, verdict_for
 from app.pipeline.discovery import discover
 from app.pipeline.harvest import harvest
@@ -35,6 +36,7 @@ from app.pipeline.startup_lists import maybe_sync_lists
 from app.pipeline.startups import maybe_sync_yc
 from app.pipeline.filters import is_us_location, role_matches
 from app.pipeline.locations import parse_locations
+from app.pipeline.pay import per_year, stated_pay
 from app.pipeline.normalize import clean_title, company_key, experience_level, experience_years, listed_window, seniority
 from app.everify import status_for as everify_status
 from app.pipeline.sponsorship import find_no_sponsor_phrase, mentions_everify, says_sponsors, student_visa_signal
@@ -47,6 +49,34 @@ USER_AGENT = "job-portal-personal/0.1 (personal job search tool)"
 # How stale a still-listed job's last_seen_at may get before it is rewritten (see process_company).
 LAST_SEEN_RESOLUTION = timedelta(hours=24)  # was 6 h: on the cloud server's slow disk those rewrites (~80 a second
 # across 1.8M jobs) were a quarter of the fast lane's saving time; aggregators close after stale_days (14), so a day is enough
+
+
+
+UNDATED_BASELINE_AGE = timedelta(days=7)  # a first-scan job with no date: see process_company
+
+def _ai_rescued(session: Session, title: str) -> bool:
+    """Whether pipeline/ai_titles' nightly review called this title IT (cached; never fails a save)."""
+    from app.pipeline import ai_titles
+
+    try:
+        with session.no_autoflush:
+            return ai_titles.rescued(session, title)
+    except Exception:
+        return False
+
+
+def _board_setting(session: Session, which: str, company_id: int | None):
+    """A nightly step's per-board verdict (cached in each process; never fails a save): "staffing" gives
+    staffing_review.label_for, "store" store_boards.is_store_board."""
+    try:
+        with session.no_autoflush:
+            if which == "staffing":
+                from app.pipeline.staffing_review import label_for
+                return label_for(session, company_id)
+            from app.pipeline.store_boards import is_store_board
+            return is_store_board(session, company_id)
+    except Exception:
+        return None
 
 
 def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
@@ -70,9 +100,35 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     job.h1b_filings = sponsor_index(session).filings(job.company_name or "")
     job.employer_kind = job_employer_kind(job.company_name or "", job.company.ats if job.company else "",
                                           sponsor_index(session))
-    job.listing_flag = listing_flag(job.title, job.description)
-    job.places = [JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
+    if (ai_kind := _board_setting(session, "staffing", job.company_id)) is not None:
+        job.employer_kind = ai_kind  # the AI staffing review's verdict on this board (pipeline/staffing_review)
+    # "blast" (copies of one posting in many cities) is decided across jobs by pipeline/blasting, not from this
+    # job's text: re-reading the job keeps it.
+    job.listing_flag = listing_flag(job.title, job.description) or ("blast" if job.listing_flag == "blast" else None)
+    if job.it_role != "kept":  # a person marked it as IT ("This is an IT job"): never relabelled
+        job.it_role = classify_job(job.title, job.description)
+        if job.it_role == "other" and _ai_rescued(session, job.title):  # the nightly AI review called this title IT
+            job.it_role = "edge"
+        elif job.it_role == "edge" and _board_setting(session, "store", job.company_id):
+            job.it_role = "other"  # a vague title on a store/plant chain's board (pipeline/store_boards)
+    job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
+    if job.pay_source != "ats" and job.description:  # the ATS's own pay field wins over the text
+        if found := stated_pay(job.description):
+            job.pay_min, job.pay_max, job.pay_period = found
+            job.pay_currency, job.pay_source = "USD", "text"
+    job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period, job.pay_currency)
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
+
+
+def drop_description_if_not_it(job: Job) -> None:
+    """Keep no description for a job that is clearly not IT (it_role "other") and in nobody's For you, once its
+    flags are derived from it (2026-12-07, the user's decision; scripts/drop_non_it_descriptions.py did the saved
+    ones). Non-IT jobs were ~78% of open jobs and their descriptions ~9 GB of the database. described = NULL marks
+    "dropped on purpose": enrichment asks only for described = 0, so it never fetches them again, and opening such a
+    job in the Feed fetches its description on demand (POST /api/jobs/{id}/describe, which re-runs apply_flags)."""
+    if job.it_role == "other" and not job.role_match and job.described:
+        job.description = ""
+        job.described = None
 
 
 def refresh_role_match(include: list[str], exclude: list[str], batch: int = 50_000) -> int:
@@ -287,6 +343,117 @@ def _is_aggregator(company: Company) -> bool:
     return bool(getattr(ADAPTERS.get(company.ats), "aggregator", False))
 
 
+# Employers left out of multi-employer sources (JazzHR, Workable...), by the start of their company_key. A
+# single-employer board is switched off instead. Syms Strategic Group (JazzHR, 2026-12-03, the user's call): 246
+# open jobs that were 5 IT titles copied across many cities, 8% of the newest US jobs (location blasting). Their
+# saved jobs were closed by hand; jobs no longer listed close after stale_days anyway.
+BLOCKED_EMPLOYERS = ("symsstrategicgroup",)
+
+
+def is_blocked_employer(name: str | None) -> bool:
+    key = company_key(name or "")
+    return bool(key) and key.startswith(BLOCKED_EMPLOYERS)
+
+
+# Apply-by dates (Job.valid_through, from the posting's schema.org validThrough or its ATS's close date). A calendar
+# day is stored as noon UTC (sources.base.parse_deadline), so with DEADLINE_GRACE a job closes once that day is over
+# in Hawaii-to-Pacific time (08:00 UTC the next day); a deadline with a time of day gets the same 20 hours. Dates
+# no source means seriously are dropped: placeholders far ahead (2099, "+10 years", and iCIMS's posting date + 1 year,
+# on 28 of 63 sampled iCIMS pages on 2026-12-12) and dates months before we saw the job, or before it was posted.
+DEADLINE_GRACE = timedelta(hours=20)
+DEADLINE_MAX_AHEAD = timedelta(days=300)
+DEADLINE_MAX_BEHIND = timedelta(days=90)  # a company site listed a job "valid through" 2025-12-31 on 2026-12-12
+DEADLINE_MAX_AFTER_POSTING = timedelta(days=330)
+
+
+def sane_deadline(value: datetime | None, now: datetime, posted_at: datetime | None = None) -> datetime | None:
+    if value is None or value > now + DEADLINE_MAX_AHEAD or value < now - DEADLINE_MAX_BEHIND:
+        return None
+    if posted_at is not None and not (posted_at - timedelta(days=1) <= value < posted_at + DEADLINE_MAX_AFTER_POSTING):
+        return None
+    return value
+
+
+def deadline_passed(value: datetime | None, now: datetime) -> bool:
+    return value is not None and value + DEADLINE_GRACE < now
+
+
+def board_vouches(ats: str) -> bool:
+    """True if this platform's listing is complete, so a job it still lists is open whatever its apply-by date says.
+
+    Measured 2026-12-12 (see close_past_deadline): boards keep listing jobs whose validThrough has passed, and those
+    jobs still take applications, so a working complete board's word wins; the job then shows its passed date."""
+    adapter = ADAPTERS.get(ats)
+    return bool(adapter and adapter.complete_feed and not adapter.capped_ages_out)
+
+
+def close_past_deadline(session: Session, now: datetime, *, limit: int = 5000) -> dict:
+    """Close open jobs whose apply-by date has passed (with DEADLINE_GRACE), except jobs a complete board that
+    fetched fine in the last day still lists (board_vouches): those close when the board drops them. So this
+    closes aggregator jobs (Google Jobs, remote boards, Hacker News...) and jobs of boards we can't read any more
+    (Workday's refusals), which otherwise lingered for stale_days or until a liveness check. Commits.
+
+    Index-only through the partial index ix_jobs_open_deadline (valid_through, company_id, closed_at: open jobs
+    with a date; without closed_at as a column SQLite read each row to test it),
+    so the jobs kept for their boards cost nothing to read again each hour. At most `limit` close per run."""
+    cutoff = now - DEADLINE_GRACE
+    if is_sqlite:  # left alone, SQLite walks a feed index over every open job (closed_at IS NULL)
+        rows = session.execute(text(
+            "SELECT id, company_id, valid_through FROM jobs INDEXED BY ix_jobs_open_deadline WHERE closed_at IS NULL "
+            "AND valid_through IS NOT NULL AND valid_through < :cutoff ORDER BY valid_through")
+            .columns(Job.id, Job.company_id, Job.valid_through), {"cutoff": cutoff.strftime("%Y-%m-%d %H:%M:%S")}).all()
+    else:
+        rows = session.execute(
+            select(Job.id, Job.company_id, Job.valid_through)
+            .where(Job.closed_at.is_(None), Job.valid_through.is_not(None), Job.valid_through < cutoff)
+            .order_by(Job.valid_through)).all()
+    if not rows:
+        return {"closed": 0, "still_listed": 0}
+    companies = {c.id: c for c in session.scalars(select(Company).where(Company.id.in_({r.company_id for r in rows})))}
+    fresh = now - timedelta(hours=24)
+    to_close: list[tuple[int, datetime]] = []
+    kept = 0
+    for r in rows:
+        c = companies.get(r.company_id)
+        if c is not None and c.enabled and board_vouches(c.ats) and c.last_ok_at and c.last_ok_at >= fresh:
+            kept += 1
+        elif len(to_close) < limit:
+            to_close.append((r.id, r.valid_through))
+    for i in range(0, len(to_close), 500):
+        chunk = to_close[i:i + 500]
+        session.execute(update(Job).where(Job.id.in_([j for j, _ in chunk])).values(closed_at=now)
+                        .execution_options(synchronize_session=False))
+        session.add_all(JobEvent(job_id=j, kind="closed", at=now,
+                                 detail=f"its apply-by date ({vt:%b %d, %Y}) has passed") for j, vt in chunk)
+    session.commit()
+    return {"closed": len(to_close), "still_listed": kept}
+
+
+# A full scan of a complete board that misses a large share of its open jobs is usually cut short (a refused page,
+# an unsorted list read halfway), not the employer closing them: Wipro, DSV, Allied Universal, Northrop Grumman,
+# ManTech and Tesco closed and reopened thousands of jobs again and again (136,750 reopens in 11 days, 2026-12-13
+# audit). Such a scan closes nothing until SHRINK_CONFIRM of them come in a row; then the board really shrank.
+SHRINK_MIN_OPEN = 30
+SHRINK_SHARE = 0.3
+SHRINK_CONFIRM = 3
+_shrinks: dict[int, int] = {}  # company id -> suspicious full scans in a row (per worker process)
+
+
+def suspicious_shrink(company_id: int, existing: dict, seen_ids: set) -> bool:
+    """True if this full scan misses too many open jobs to be trusted yet (and counts it)."""
+    open_ids = [ext for ext, row in existing.items() if row.closed_at is None]
+    missing = sum(1 for ext in open_ids if ext not in seen_ids)
+    if len(open_ids) < SHRINK_MIN_OPEN or missing <= SHRINK_SHARE * len(open_ids):
+        _shrinks.pop(company_id, None)
+        return False
+    _shrinks[company_id] = _shrinks.get(company_id, 0) + 1
+    if _shrinks[company_id] >= SHRINK_CONFIRM:
+        return False  # the same shortfall again and again: believe it
+    log.info("Full scan of source %s misses %d of %d open jobs: closing nothing this time", company_id, missing,
+             len(open_ids))
+    return True
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -296,6 +463,8 @@ def process_company(
     complete: the listing contains every open job, so jobs missing from it can be closed.
     """
     first_poll = company.poll_count == 0
+    if BLOCKED_EMPLOYERS and _is_aggregator(company):
+        fetched = [nj for nj in fetched if not is_blocked_employer(nj.company_name)]
     # After a gap in checking (server off, source polled rarely), new jobs went live some time since the
     # previous successful check, not just now (see normalize.listed_window).
     gap_start = company.last_ok_at or (company.last_polled_at if (company.last_status or "").startswith("ok") else None)
@@ -317,32 +486,44 @@ def process_company(
     aggregator = _is_aggregator(company)
     flip_later: list[tuple[int, Job, str]] = []  # (aggregator copy's id, the board's new job, board name)
     pending: deque[Job] = deque()  # new jobs whose ids haven't been moved into same_poll_ids yet
+    deadlines: dict[datetime, list[int]] = {}  # apply-by date -> known jobs to give it (written with other changes)
+    vouches = board_vouches(company.ats)
+    lists_gone = bool(getattr(ADAPTERS.get(company.ats), "lists_gone_jobs", False))
 
     for nj in fetched:
         if nj.external_id in seen_ids:
             continue
         seen_ids.add(nj.external_id)
         row = existing.get(nj.external_id)
+        valid_through = sane_deadline(nj.valid_through, now, nj.posted_at)
         if row is not None:
+            if row.closed_at is not None and (lists_gone or (not vouches and deadline_passed(valid_through, now))):
+                continue  # closed, and still listed only by a source whose listing doesn't vouch for it
             # Only write when something changed. Rewriting last_seen_at on every job every poll rewrote
             # ~900k rows (with their descriptions) per pass and held the write lock for tens of seconds.
             # last_seen_at only has to be accurate to the day (aggregators close after stale_days).
             if row.last_seen_at is None or now - row.last_seen_at > LAST_SEEN_RESOLUTION:
                 refresh_seen.append(row.id)
+                if valid_through is not None:  # rewritten with last_seen_at, so a moved date costs no extra write
+                    deadlines.setdefault(valid_through, []).append(row.id)
             if row.missed_polls:
                 reset_missed.append(row.id)
-            if not row.described and nj.description:
+            if row.described is False and nj.description:  # NULL: dropped on purpose (drop_description_if_not_it)
                 # Enrichment: saved without its details (e.g. a Workday first scan), fetched now.
                 job = session.get(Job, row.id)
                 job.description = nj.description
                 job.posted_at = job.posted_at or nj.posted_at
+                job.valid_through = valid_through or job.valid_through
                 job.location = nj.location[:400] or job.location
                 job.remote = job.remote or nj.remote
                 with session.no_autoflush:
                     apply_flags(session, job, prefs)
+                drop_description_if_not_it(job)
             if row.closed_at is not None:
                 reopened.append(row.id)
                 session.add(JobEvent(job_id=row.id, kind="reopened", at=now))
+                if valid_through is not None and row.id not in deadlines.get(valid_through, ()):
+                    deadlines.setdefault(valid_through, []).append(row.id)  # a moved date reopens it
             continue
 
         job = Job(
@@ -355,9 +536,18 @@ def process_company(
             url=nj.url,
             description=nj.description,
             department=nj.department[:200],
+            pay_min=nj.pay_min, pay_max=nj.pay_max, pay_period=nj.pay_period, pay_currency=nj.pay_currency,
+            pay_source="ats" if nj.pay_min is not None else None,
             posted_at=nj.posted_at,
-            # On a source's first scan we can't tell when jobs appeared, so fall back to the posted date.
-            first_seen_at=min(nj.posted_at, now) if first_poll and nj.posted_at else now,
+            valid_through=valid_through,
+            # On a source's first scan we can't tell when jobs appeared, so fall back to the posted date; an undated
+            # one was already open before we looked, so it is dated UNDATED_BASELINE_AGE back and doesn't top
+            # "newest found" (2026-12-13: 546 of the newest 2,000 feed jobs were first-scan jobs of new Comeet and
+            # Taleo boards: VAST Data 108, UT Southwestern 129).
+            # A date in the future isn't a posting date (Stony Brook's Taleo board, 2026-12-14: 20 first-scan jobs
+            # "posted" Dec 24 topped "newest found"): such a job counts as undated.
+            first_seen_at=((nj.posted_at if nj.posted_at and nj.posted_at <= now + timedelta(hours=1) else
+                            now - UNDATED_BASELINE_AGE) if first_poll else now),
             last_seen_at=now,
             listed_earliest=None if first_poll else gap_start,
             baseline=first_poll,
@@ -376,6 +566,7 @@ def process_company(
                 settings.repost_window_days, same_poll_ids, company.id, titles,
                 url=nj.url, aggregator=aggregator,
             )
+        drop_description_if_not_it(job)  # after the repost check, which compares descriptions
         kind, detail = "seen", ""
         if (original is not None and original.closed_at is None and original.company_id != company.id
                 and not aggregator and _is_aggregator(original.company)):
@@ -405,6 +596,8 @@ def process_company(
 
     missed: dict[int, list[int]] = {}  # new missed_polls -> job ids still short of closing
     to_close: list[int] = []
+    if complete and suspicious_shrink(company.id, existing, seen_ids):
+        complete = False  # treated like a partial scan: nothing is counted missing this time
     for ext_id, row in existing.items():
         if ext_id in seen_ids or row.closed_at is not None:
             continue
@@ -415,7 +608,7 @@ def process_company(
                 to_close.append(row.id)
                 session.add(JobEvent(job_id=row.id, kind="closed", at=now))
             missed.setdefault(misses, []).append(row.id)
-        elif ((not ADAPTERS[company.ats].complete_feed or ADAPTERS[company.ats].capped_ages_out)
+        elif ((not ADAPTERS[company.ats].complete_feed or ADAPTERS[company.ats].ages_out(company.slug))
               and row.last_seen_at < now - timedelta(days=settings.stale_days)):
             # Aggregators (and capped newest-N feeds) only list recent jobs, so age jobs out instead.
             to_close.append(row.id)
@@ -435,12 +628,14 @@ def process_company(
     for misses, ids in missed.items():
         bulk(ids, missed_polls=misses)
     bulk(to_close, closed_at=now)
+    for valid_through, ids in deadlines.items():
+        bulk(ids, valid_through=valid_through)
     # Jobs this session already holds (added in an earlier poll of the same session, as in tests, or loaded
     # for enrichment) would keep their old values: let them reload on next access.
     for job_id in touched:
         obj = session.identity_map.get(identity_key(Job, job_id))
         if obj is not None:
-            session.expire(obj, ["last_seen_at", "missed_polls", "closed_at"])
+            session.expire(obj, ["last_seen_at", "missed_polls", "closed_at", "valid_through"])
 
     if flip_later:
         session.flush()  # the board's new jobs need their ids
@@ -453,6 +648,9 @@ def process_company(
             session.add(JobEvent(job_id=copy_id, kind="duplicate", at=now,
                                  detail=f"also listed on {board_name}'s own board (job {job.id})"))
 
+    people = next((nj.people for nj in fetched if nj.people), None)
+    if people and company.people != people:
+        company.people = people
     company.poll_count += 1
     company.last_polled_at = now
     company.last_ok_at = now
@@ -462,6 +660,7 @@ def process_company(
 
 RETRY_FAILS = 2  # failures in a row a previously working board is retried at its normal pace
 RATE_LIMITED_RETRY_MINUTES = 30  # after that, a rate-limited (429) board is retried this often, not every 3 hours
+REFUSED_MAX_MINUTES = 1440  # ...doubling each refusal, up to once a day (2026-12-14: Workday's block)
 
 
 # Activity-paced polling (2026-11-12). Checking all ~13,600 fast-lane boards every 5 minutes needed more CPU than
@@ -515,10 +714,18 @@ def note_new_jobs(company_id: int) -> None:
 
 
 def activity_factor(company: Company) -> int:
-    """How many times its normal interval a board waits, from how recently it posted (QUIET_FACTORS). While the
-    database holds less than that much history (a boundary of 0) or before the first load, 1."""
+    """How many times its normal interval a board waits, from how recently it posted (QUIET_FACTORS); 1 unless
+    activity_pacing is on or the board's platform is paced_by_activity."""
+    adapter = ADAPTERS.get(company.ats)
+    paced = settings.activity_pacing or (adapter is not None and adapter.paced_by_activity)
+    return activity_class(company) if paced else 1
+
+
+def activity_class(company: Company) -> int:
+    """1 if the board posted within a day, 2 within a week, else QUIET_FACTOR. While the database holds less than
+    that much history (a boundary of 0) or before the first load, 1."""
     cuts = _activity["cuts"]
-    if not settings.activity_pacing or not cuts:
+    if not cuts:
         return 1
     newest = _activity["max_id"].get(company.id, 0)
     for days, factor in QUIET_FACTORS:
@@ -527,13 +734,27 @@ def activity_factor(company: Company) -> int:
     return QUIET_FACTOR
 
 
+def fetch_order(companies: list[Company], now: datetime, *, by_activity: bool) -> list[Company]:
+    """The order fetch slots are handed out in. Longest-waiting first, so if the poll's deadline cuts it short the
+    sources left over are the ones checked most recently. With by_activity, the wait is divided by the board's
+    activity_class: a board that posted today and waited 6 minutes goes before a board silent for a week that waited
+    20. Never-polled boards go first either way."""
+    def key(c: Company) -> float:
+        if c.last_polled_at is None:
+            return float("inf")
+        waited = (now - c.last_polled_at).total_seconds()
+        return waited / activity_class(c) if by_activity else waited
+
+    return sorted(companies, key=key, reverse=True)
+
+
 def _due(company: Company, now: datetime) -> bool:
     adapter = ADAPTERS.get(company.ats)
     if adapter is None or not adapter.is_configured():
         return False
     if company.last_polled_at is None:
         return True
-    interval = adapter.min_interval_minutes
+    interval = adapter.interval_for(company.slug or "")
     factor = activity_factor(company)
     if factor > 1:  # boards with no interval of their own (Greenhouse, Lever...) go at the lane's poll pace
         interval = max(interval, settings.poll_minutes) * factor
@@ -551,10 +772,19 @@ def _due(company: Company, now: datetime) -> bool:
     # A rate limit (429) passes in minutes: such a board waits RATE_LIMITED_RETRY_MINUTES, not 3 hours. On Monday
     # 2026-11-16, Workday's 429s on the week's first wave of postings parked 2,461 of 4,937 Workday boards, and the
     # median Workday board went 8 hours without a good check.
+    # A board refused again and again backs off (30, 60, 120, then 180 minutes): during Workday's block (from
+    # 2026-11-16) ~2,800 refused Workday boards were all due every 30 minutes, the slow lane cut ~4,900 boards
+    # short per pass, and the health monitor warned that it couldn't keep up.
+    # The back-off now goes on to once a day (REFUSED_MAX_MINUTES; 2026-12-14): with 3,349 Workday boards refused
+    # for weeks and all due every 3 hours, the workday lane tried ~54 boards a 45-minute pass, mostly refused
+    # ones, while the ~370 boards that still answer waited their turn behind them.
     rate_limited = failing and company.last_ok_at is not None and "HTTP 429" in status
     if rate_limited and not retry_soon:
-        interval = max(interval, RATE_LIMITED_RETRY_MINUTES)
-    elif empty_and_slowed or (failing and not retry_soon):
+        extra = max((company.fail_streak or 0) - RETRY_FAILS - 1, 0)
+        interval = max(interval, min(RATE_LIMITED_RETRY_MINUTES * 2 ** min(extra, 6), REFUSED_MAX_MINUTES))
+    elif empty_and_slowed:
+        interval = max(interval, adapter.empty_interval_minutes or settings.idle_poll_minutes)
+    elif failing and not retry_soon:
         interval = max(interval, settings.idle_poll_minutes)
     if interval <= 0:
         return True
@@ -594,8 +824,29 @@ async def _fetch(client: httpx.AsyncClient, sem: asyncio.Semaphore, company: Com
             return company, None, False, f"{type(e).__name__}: {e}"[:300]
 
 
-def _save(session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime, complete: bool) -> list[Job]:
+def switched_off_meanwhile(session: Session, company: Company) -> bool:
+    """The board was switched off after this poll read its sources (by hand, by the copy-board or board review
+    steps): saving it now would reopen every job it lists, which had to be closed again by hand each time (AO
+    Garcia 3,156, Sanmar, Allied Universal's copy portal 1,990 on 2026-12-14). A column read, so the database's
+    value, not the copy the session loaded at the start of the poll."""
+    return session.execute(select(Company.enabled).where(Company.id == company.id)).scalar() is False
+
+
+def _save(session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime, complete: bool) -> list[Job] | None:
+    if switched_off_meanwhile(session, company):
+        session.expire(company)  # keep the database's enabled = False and status
+        session.commit()
+        log.info("%s (%s/%s) was switched off during the poll: not saved", company.name, company.ats, company.slug)
+        return None
     new_jobs = process_company(session, company, fetched, prefs, now, complete=complete, commit_every=200)
+    if new_jobs:
+        try:
+            from app.employer_signals import record_new_jobs
+
+            with session.begin_nested():  # a savepoint: a failed count rolls back alone
+                record_new_jobs(session, new_jobs, now.date())  # hiring momentum: new IT jobs per employer and day
+        except Exception:  # a count must never lose the save
+            log.warning("Counting new jobs for hiring momentum failed", exc_info=True)
     session.commit()  # per source, so the write lock is held only briefly
     return new_jobs
 
@@ -635,15 +886,14 @@ async def poll_once(lane: str | None = None) -> dict:
         if lane in (None, "fast"):  # one lane adds new companies, so two lanes starting together can't both insert them
             sync_companies(session, settings.companies_file)
         prefs = get_prefs(session)
-        if settings.activity_pacing:
-            refresh_activity()  # background, hourly: how recently each board posted (activity_factor)
+        by_activity = lane in settings.activity_order_lanes
+        if settings.activity_pacing or by_activity or any(a.paced_by_activity for a in ADAPTERS.values()):
+            refresh_activity()  # background, hourly: how recently each board posted (activity_class)
         companies = [
             c for c in session.scalars(select(Company).where(Company.enabled.is_(True)))
             if _due(c, now) and (lane is None or ADAPTERS[c.ats].lane == lane)
         ]
-        # Longest-waiting first: fetch slots are handed out in this order, and if the poll's deadline
-        # cuts it short, the sources left over are the ones checked most recently.
-        companies.sort(key=lambda c: c.last_polled_at or datetime.min.replace(tzinfo=timezone.utc))
+        companies = fetch_order(companies, now, by_activity=by_activity)
         known: dict[int, set[str]] = {}
         for company_id, ext_id in session.execute(
             select(Job.company_id, Job.external_id).where(Job.company_id.in_([c.id for c in companies]))
@@ -689,7 +939,7 @@ async def poll_once(lane: str | None = None) -> dict:
             # reached keep their last_polled_at, so they're first in line next time.
             deadline = settings.poll_deadline_minutes.get(lane) if lane else None  # --once polls everything
 
-            new_total, errors = 0, 0
+            new_total, errors, skipped_off = 0, 0, 0
             to_alert: list[Job] = []
             employers: list[str] = []
             links: list[tuple[str, str]] = []  # (employer, job URL) from aggregators, to find their boards
@@ -740,6 +990,14 @@ async def poll_once(lane: str | None = None) -> dict:
                         log.warning("%s (%s/%s) is gone: switched off, %d open jobs closed",
                                     company.name, company.ats, company.slug, closed)
                     log.warning("%s (%s/%s): %s", company.name, company.ats, company.slug, error)
+                    # Commit now (in the save thread, like a save): reading company.fail_streak can autoflush
+                    # earlier failed boards' status changes, which takes the write lock, and nothing committed it
+                    # until the next successful save. In the slow lane, with ~3,000 Workday boards refused, that
+                    # held the lock for many minutes and every other writer got "database is locked" (2026-11-19).
+                    try:
+                        await asyncio.to_thread(session.commit)
+                    except SQLAlchemyError:
+                        await asyncio.to_thread(session.rollback)  # still locked: the status waits for the next save
                     continue
                 # Read before saving: after a failed save, touching the board's attributes would flush it.
                 label = f"{company.name} ({company.ats}/{company.slug})"
@@ -751,6 +1009,8 @@ async def poll_once(lane: str | None = None) -> dict:
                         started_save = time.monotonic()
                         new_jobs = await asyncio.to_thread(_save, session, company, fetched, prefs, now, complete)
                         saving += time.monotonic() - started_save
+                        if new_jobs is None:  # switched off meanwhile: nothing saved, nothing to record
+                            skipped_off += 1
                         break
                     except SQLAlchemyError as e:
                         # One source failing (e.g. the database stayed locked) mustn't break the rest of the poll.
@@ -803,10 +1063,13 @@ async def poll_once(lane: str | None = None) -> dict:
         "lane": lane or "all",
         "sources": len(companies), "errors": errors, "new_jobs": new_total, "matches": len(to_alert),
         "emailed": emailed, "discovered": [c.name for c in discovered],
-        "harvested": len(harvested), "closed_by_check": verified_closed, "cut_short": cut_short, "offline": offline, "timings": timings,
+        "harvested": len(harvested), "closed_by_check": verified_closed, "cut_short": cut_short, "offline": offline, "switched_off_meanwhile": skipped_off, "timings": timings,
     }
     log.info("Poll finished: %s", summary)
     return summary
+
+
+ONCE_MARKER = "backfill:once-v1"  # probe_cache key: the one-time column fills below are done
 
 
 def backfill(batch: int = 500) -> int:
@@ -824,6 +1087,18 @@ def backfill(batch: int = 500) -> int:
                     apply_flags(session, job, prefs)
             session.commit()
             done += len(jobs)
+    # The passes below filled columns added in November for the rows of that time; every insert has set them
+    # since. They ran on every start anyway: `described IS NULL` is a scan of the whole jobs table (26 GB on the
+    # server) and the listed_at pass rewrote the same ~136k undated baseline jobs to NULL each time, so a warm
+    # restart took 9.5 minutes (2026-12-06). Now they run once per database, marked in probe_cache.
+    from app.models import ProbeCache
+
+    with SessionLocal() as session:
+        if session.get(ProbeCache, ONCE_MARKER) is not None:
+            if done:
+                log.info("Backfilled %d jobs", done)
+            return done
+    filled = 0
     with SessionLocal() as session:  # described (added later): one pass over the descriptions, once
         filled_described = session.execute(text(
             "UPDATE jobs SET described = (description IS NOT NULL AND description != '') WHERE described IS NULL")).rowcount
@@ -844,6 +1119,9 @@ def backfill(batch: int = 500) -> int:
             WHERE listed_at IS NULL""")).rowcount
         # Rows filled by an older rule that gave undated baseline jobs our first-scan time.
         session.execute(text("UPDATE jobs SET listed_at = NULL WHERE baseline AND posted_at IS NULL AND listed_at IS NOT NULL"))
+        session.commit()
+    with SessionLocal() as session:
+        session.merge(ProbeCache(company_key=ONCE_MARKER, probed_at=datetime.now(timezone.utc), found="done"))
         session.commit()
     done += filled or 0
     if done:

@@ -30,12 +30,18 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob
+from app.sources.base import Adapter, NormalizedJob, parse_deadline
 
 CLASSIC_PAGE = 25
 UNIFY_PAGE = 10
 MAX_PAGES = 400
 MAX_PARTIAL_PAGES = 4
+# Pages overlap (equal dates change order between requests), so a page with nothing new isn't the end: a full scan
+# reads on past up to STALE_PAGES of them, and counts as complete only when it saw COMPLETE_SHARE of the total the
+# site reports. Stopping at the first such page made Wipro's scans close ~2,500 open jobs and reopen them hours later
+# (2,663 reopens in a day, 2026-12-13).
+STALE_PAGES = 3
+COMPLETE_SHARE = 0.98
 DETAIL_CONCURRENCY = 4
 _ROW_LINK = re.compile(r'href="(/(?:[^"/]+/)?job/[^"]+?/(\d+)/)"[^>]*>(.*?)</a>', re.S)
 _ROW = re.compile(r'<tr class="data-row[^"]*">(.*?)</tr>', re.S)
@@ -43,6 +49,7 @@ _ROW_LOCATION = re.compile(r'<span class="jobLocation[^"]*">\s*(.*?)\s*</span>',
 _TOTAL = re.compile(r"Results\s*<b>[^<]*</b>\s*of\s*<b>([\d,]+)</b>")
 _MORE = re.compile(r"\s*\+\s*\d+\s+more\W*$")  # "New York, NY, US, 10001 +3 more…"
 _DATE_POSTED = re.compile(r'itemprop="datePosted"[^>]*content="([^"]+)"')
+_VALID_THROUGH = re.compile(r'itemprop="validThrough"[^>]*content="([^"]+)"')
 
 
 def parse_slug(slug: str) -> tuple[str, list[tuple[str, str]]]:
@@ -158,6 +165,10 @@ class SuccessFactorsAdapter(Adapter):
 
     def __init__(self) -> None:
         self._flavor: dict[str, str] = {}  # host -> "unify" | "classic"
+        self._complete: dict[str, bool] = {}
+
+    def last_fetch_complete(self, slug: str) -> bool:
+        return self._complete.get(slug, True)
 
     async def _unify_page(self, client, host, filters, page: int) -> tuple[list[dict], int] | None:
         facets: dict[str, list[str]] = {}
@@ -209,16 +220,22 @@ class SuccessFactorsAdapter(Adapter):
     ) -> list[NormalizedJob]:
         host, filters = parse_slug(slug)
         listed: dict[str, dict] = {}
+        total, stale = 0, 0
         for page in range(MAX_PAGES if full else MAX_PARTIAL_PAGES):
             jobs, total, size = await self._page(client, host, filters, page)
+            if not jobs:
+                break
             fresh = [j for j in jobs if j["id"] not in listed]
-            if not fresh:
+            stale = 0 if fresh else stale + 1
+            if stale >= (STALE_PAGES if full else 1):
                 break
             listed.update((j["id"], j) for j in fresh)
             if (page + 1) * size >= total:
                 break
             if not full and all(j["id"] in known_ids for j in fresh):
                 break
+        if full:
+            self._complete[slug] = len(listed) >= COMPLETE_SHARE * total
 
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
 
@@ -239,6 +256,8 @@ class SuccessFactorsAdapter(Adapter):
             job.description = page_description(resp.text)
             date = _DATE_POSTED.search(resp.text)
             job.posted_at = (parse_date(date.group(1)) if date else None) or job.posted_at
+            until = _VALID_THROUGH.search(resp.text)
+            job.valid_through = parse_deadline(until.group(1)) if until else None
             return job
 
         jobs = await asyncio.gather(*(build(j) for j in listed.values()))

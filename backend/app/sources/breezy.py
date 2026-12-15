@@ -37,6 +37,7 @@ def _place(loc: dict) -> str:
 
 class BreezyAdapter(Adapter):
     ats = "breezy"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     min_interval_minutes = 10
 
     async def fetch(

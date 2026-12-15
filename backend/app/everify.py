@@ -17,6 +17,7 @@ UI says "not found", never "not enrolled".
 import argparse
 import csv
 import logging
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -27,6 +28,17 @@ from app.h1b import name_tokens, names_match
 from app.models import EVerifyAccount, Job
 
 log = logging.getLogger(__name__)
+
+
+# Some exported names end with the account's number ("Stonewall Kitchen 2479766", "TKO Staffing LLC - 3105903":
+# 7,881 of 1.36M on 2026-12-03). Discovery named 160 ADP/Paylocity boards that way, so their jobs showed the
+# number, and a one-word name ("HunaTek 2272660") never matched its own account. Some write "- COID 123300".
+_ACCOUNT_NUMBER = re.compile(r"\s+(?:[-–—]\s*)?(?:COID\s*)?\d{6,8}\s*$", re.I)
+
+
+def clean_name(name: str) -> str:
+    """The employer's name without a trailing E-Verify account number."""
+    return _ACCOUNT_NUMBER.sub("", (name or "").strip()).strip() or (name or "").strip()
 
 
 def _date(value: str) -> date | None:
@@ -52,7 +64,7 @@ def read_exports(folder: Path) -> list[dict]:
                 enrolled = _date(row.get("Date Enrolled", ""))
                 terminated = _date(row.get("Date Terminated", ""))
                 is_open = status == "Open" and (terminated is None or terminated > today)
-                for name in {(row.get("Employer") or "").strip(), (row.get("Doing Business As") or "").strip()}:
+                for name in {clean_name(row.get("Employer") or ""), clean_name(row.get("Doing Business As") or "")}:
                     key = name_tokens(name)
                     if not key:
                         continue

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
-import { type AlertFrequency, type AlertSettings, api, type User } from '../api'
+import { type ReactNode, useEffect, useState } from 'react'
+import { type AlertFrequency, type AlertSettings, api, type PushStatus, showLoginScreen, type User } from '../api'
 import { Toggle } from './ui'
 
 const FREQUENCIES: { value: AlertFrequency; label: string; hint: string }[] = [
@@ -62,7 +62,7 @@ export function AlertsCard() {
 
   return (
     <Card icon="🔔" title="Job alerts" hint="New jobs for your roles, by email, the moment you want them. Off until you switch it on.">
-      <div className={`flex flex-wrap items-center gap-4 rounded-2xl p-4 ring-1 transition ${s.email_alerts ? 'bg-gradient-to-r from-emerald-50 to-teal-50 ring-emerald-200' : 'bg-slate-50 ring-slate-200'}`}>
+      <div className={`flex flex-col gap-3 rounded-2xl p-4 ring-1 sm:flex-row sm:items-center sm:gap-4 transition ${s.email_alerts ? 'bg-gradient-to-r from-emerald-50 to-teal-50 ring-emerald-200' : 'bg-slate-50 ring-slate-200'}`}>
         <div className="min-w-0 flex-1">
           <p className="font-display font-bold text-slate-900">{s.email_alerts ? 'Alerts are on' : 'Alerts are off'}</p>
           <p className="text-sm text-slate-600">
@@ -131,6 +131,20 @@ export function AlertsCard() {
             <p className="text-xs text-slate-500">Uses your resume in My profile. Leave at “Any” to get every new job for your roles.</p>
           </div>
           <label className="block">
+            <span className="mb-1 block text-sm font-semibold text-slate-700">Pay at least</span>
+            <select
+              value={s.alert_min_pay ?? 0}
+              onChange={(e) => set({ alert_min_pay: Number(e.target.value) || null })}
+              className="w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-brand-500"
+              aria-label="Minimum pay a year"
+            >
+              {[0, 60000, 80000, 100000, 120000, 150000, 180000, 200000].map((v) => (
+                <option key={v} value={v}>{v ? `$${v / 1000}K a year` : 'Any pay'}</option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">Leaves out jobs that state pay below this. Jobs that don't say are still sent.</span>
+          </label>
+          <label className="block">
             <span className="mb-1 block text-sm font-semibold text-slate-700">At most</span>
             <select
               value={s.alert_daily_cap}
@@ -175,6 +189,157 @@ export function AlertsCard() {
     </Card>
   )
 }
+
+function keyBytes(base64url: string): Uint8Array<ArrayBuffer> {
+  const pad = '='.repeat((4 - (base64url.length % 4)) % 4)
+  const raw = atob((base64url + pad).replace(/-/g, '+').replace(/_/g, '/'))
+  const out = new Uint8Array(new ArrayBuffer(raw.length))
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
+
+function deviceLabel(): string {
+  const ua = navigator.userAgent
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android phone' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows PC' : 'Computer'
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'browser'
+  return `${os} · ${browser}`
+}
+
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent)
+const isInstalled = () => window.matchMedia?.('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext
+
+/** Turn on phone (or desktop) notifications for new jobs: a web push subscription for this browser. */
+export function PhoneNotificationsCard() {
+  const queryClient = useQueryClient()
+  const status = useQuery({ queryKey: ['push-status'], queryFn: api.pushStatus })
+  const [endpoint, setEndpoint] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const setStatus = (data: PushStatus) => queryClient.setQueryData(['push-status'], data)
+
+  useEffect(() => {
+    if (!pushSupported()) return
+    navigator.serviceWorker.getRegistration().then((reg) => reg?.pushManager.getSubscription()).then((sub) => setEndpoint(sub?.endpoint ?? null)).catch(() => {})
+  }, [])
+
+  const s = status.data
+  const supported = pushSupported()
+  const needsInstall = isIos() && !isInstalled()
+
+  async function enable() {
+    setBusy(true); setError(''); setNote('')
+    try {
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in your browser or phone settings, then try again.')
+      const reg = (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.register('/sw.js'))
+      await navigator.serviceWorker.ready
+      const { public_key } = await api.pushKey()
+      let sub = await reg.pushManager.getSubscription()
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(public_key) })
+      setStatus(await api.pushSubscribe(sub.toJSON(), deviceLabel()))
+      setEndpoint(sub.endpoint)
+      setNote('✓ Notifications are on for this device.')
+    } catch (e) {
+      setError((e as Error).message || 'Could not switch notifications on.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function disableHere() {
+    setBusy(true); setError(''); setNote('')
+    try {
+      const reg = await navigator.serviceWorker.getRegistration()
+      const sub = await reg?.pushManager.getSubscription()
+      if (sub) {
+        setStatus(await api.pushUnsubscribe(sub.endpoint))
+        await sub.unsubscribe()
+      }
+      setEndpoint(null)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function test() {
+    setBusy(true); setError(''); setNote('')
+    try {
+      const r = await api.pushTest()
+      setNote(`✓ Sent to ${r.sent} device${r.sent === 1 ? '' : 's'}. It should pop up in a few seconds.`)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function save(patch: { push_alerts?: boolean; quiet_nights?: boolean }) {
+    setError('')
+    try { setStatus(await api.pushSettings(patch)) } catch (e) { setError((e as Error).message) }
+  }
+
+  if (!s) return <Card icon="📱" title="Phone notifications"><div className="skeleton h-20" /></Card>
+  const here = !!endpoint && s.devices.length > 0
+  const on = s.push_alerts && s.devices.length > 0
+
+  return (
+    <Card icon="📱" title="Phone notifications" hint="A ping on your phone the moment a new job for your roles shows up, so you can apply while you're out.">
+      {needsInstall ? (
+        <div className="rounded-2xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-200">
+          <p className="font-semibold">On iPhone, add FreshJobs to your Home Screen first</p>
+          <p className="mt-1">Tap the Share button <span aria-hidden>⬆️</span> in Safari, then <b>Add to Home Screen</b>. Open FreshJobs from the new icon and come back here to switch notifications on (Apple allows them only for Home Screen apps, iOS 16.4 or later).</p>
+        </div>
+      ) : !supported ? (
+        <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-600 ring-1 ring-slate-200">This browser can't show notifications. On Android use Chrome; on iPhone add FreshJobs to your Home Screen from Safari.</p>
+      ) : (
+        <div className={`flex flex-col gap-3 rounded-2xl p-4 ring-1 sm:flex-row sm:items-center sm:gap-4 ${here && on ? 'bg-gradient-to-r from-emerald-50 to-teal-50 ring-emerald-200' : 'bg-slate-50 ring-slate-200'}`}>
+          <div className="min-w-0 flex-1">
+            <p className="font-display font-bold text-slate-900">{here ? (on ? 'On for this device' : 'Paused') : 'Off on this device'}</p>
+            <p className="text-sm text-slate-600">{here ? 'New jobs for your roles, at most 30 a day.' : 'Switch on, then allow notifications when your browser asks.'}</p>
+          </div>
+          {here ? (
+            <div className="flex flex-wrap gap-2">
+              <button onClick={test} disabled={busy || !on} className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-50">Send a test</button>
+              <button onClick={disableHere} disabled={busy} className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-50">Turn off here</button>
+            </div>
+          ) : (
+            <button onClick={enable} disabled={busy} className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:brightness-110 disabled:opacity-50">
+              {busy ? 'Switching on…' : 'Turn on notifications'}
+            </button>
+          )}
+        </div>
+      )}
+      {note && <p className="mt-2 text-sm text-emerald-700">{note}</p>}
+      {error && <p className="mt-2 text-sm text-rose-700">{error}</p>}
+
+      {s.devices.length > 0 && (
+        <div className="mt-5 space-y-4">
+          <Toggle checked={s.push_alerts} onChange={(v) => save({ push_alerts: v })} label={<span><span className="block font-semibold text-slate-800">Send new-job notifications</span><span className="block text-xs text-slate-500">Pause them on every device without removing it.</span></span>} />
+          <Toggle checked={s.quiet_nights} onChange={(v) => save({ quiet_nights: v })} label={<span><span className="block font-semibold text-slate-800">Quiet at night</span><span className="block text-xs text-slate-500">Nothing between 11 PM and 7 AM Eastern; the morning brings one summary.</span></span>} />
+          <div>
+            <p className="mb-2 text-sm font-semibold text-slate-700">Devices</p>
+            <ul className="divide-y divide-slate-100 rounded-2xl ring-1 ring-slate-200">
+              {s.devices.map((d) => (
+                <li key={d.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium text-slate-900">{d.device}</span>
+                    <span className="block text-xs text-slate-500">Added {new Date(d.created_at).toLocaleDateString()}{d.last_ok_at ? ` · last ping ${new Date(d.last_ok_at).toLocaleString()}` : ''}</span>
+                  </span>
+                  <button onClick={async () => { try { setStatus(await api.pushForget(d.id)) } catch (e) { setError((e as Error).message) } }} className="text-xs font-semibold text-rose-600 hover:underline">Remove</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}
+
 
 /** Email status and changing the password. */
 export function AccountCard({ user }: { user: User }) {
@@ -237,10 +402,7 @@ function DeleteAccount() {
   const [password, setPassword] = useState('')
   const del = useMutation({
     mutationFn: () => api.deleteAccount(password),
-    onSuccess: () => {
-      queryClient.clear()
-      queryClient.setQueryData(['me'], null)
-    },
+    onSuccess: () => showLoginScreen(queryClient),
   })
   return (
     <div className="mt-6 rounded-2xl p-4 ring-1 ring-rose-200">

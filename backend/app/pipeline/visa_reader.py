@@ -392,24 +392,26 @@ def enabled() -> bool:
 
 
 def due_jobs(session: Session, limit: int) -> list:
-    """New, open US jobs in someone's For you feed, found in the last few days, not read yet, with something about
-    work authorization to read. Newest first."""
+    """New, open US jobs found in the last few days, not read yet, with something about work authorization to
+    read. Newest first: jobs in someone's For you feed, then (with the free budget left over; 2026-12-13, when the
+    reader used ~15-30% of Groq's daily tokens) every other clearly-IT job in the feed."""
     since = (datetime.now(timezone.utc) - timedelta(days=settings.visa_reader_days)).strftime("%Y-%m-%d %H:%M:%S")
-    rows = session.execute(text(
-        "SELECT j.id, j.title, j.company_name, j.description FROM jobs j INDEXED BY ix_jobs_by_found_v2 "
-        "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.first_seen_at >= :since AND j.us_eligible = 1 "
-        "AND j.role_match = 1 AND NOT EXISTS (SELECT 1 FROM visa_reads v WHERE v.job_id = j.id) "
-        # Only jobs the rules didn't settle: when they flag a job they are right 97-98% of the time (eval set).
-        "AND j.no_sponsor = 0 AND j.sponsors_text = 0 "
-        # Most postings have nothing about work authorization (no passage): look through plenty of candidates.
-        "ORDER BY j.first_seen_at DESC LIMIT :n"), {"since": since, "n": max(limit * 20, 1000)}).all()
-    out = []
-    for jid, title, company, description in rows:
-        p = passages(description or "")
-        if p:
-            out.append((jid, title or "", company or "", p))
-        if len(out) >= limit:
-            break
+    out: list = []
+    for which in ("j.role_match = 1", "j.role_match = 0 AND j.it_role IN ('tech', 'kept')"):
+        rows = session.execute(text(
+            "SELECT j.id, j.title, j.company_name, j.description FROM jobs j INDEXED BY ix_jobs_by_found_v2 "
+            "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.first_seen_at >= :since AND j.us_eligible = 1 "
+            f"AND {which} AND NOT EXISTS (SELECT 1 FROM visa_reads v WHERE v.job_id = j.id) "
+            # Only jobs the rules didn't settle: when they flag a job they are right 97-98% of the time (eval set).
+            "AND j.no_sponsor = 0 AND j.sponsors_text = 0 "
+            # Most postings have nothing about work authorization (no passage): look through plenty of candidates.
+            "ORDER BY j.first_seen_at DESC LIMIT :n"), {"since": since, "n": max(limit * 20, 1000)}).all()
+        for jid, title, company, description in rows:
+            p = passages(description or "")
+            if p:
+                out.append((jid, title or "", company or "", p))
+            if len(out) >= limit:
+                return out
     return out
 
 

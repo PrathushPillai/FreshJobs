@@ -7,7 +7,7 @@ import httpx
 
 from app.pipeline.normalize import html_to_text
 from app.sources import http_util
-from app.sources.base import Adapter, NormalizedJob, parse_iso
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 
 
 def _place(loc: dict) -> str:
@@ -16,6 +16,7 @@ def _place(loc: dict) -> str:
 
 class RecruiteeAdapter(Adapter):
     ats = "recruitee"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     # One shared backend behind every subdomain: 74 boards got 429 at 25 at a time (2026-11-14).
     max_concurrency = 6
 
@@ -41,6 +42,7 @@ class RecruiteeAdapter(Adapter):
                     description=description.strip(),
                     department=j.get("department") or "",
                     posted_at=parse_iso(published),
+                    valid_through=parse_deadline(j.get("close_at")),
                 )
             )
         return jobs

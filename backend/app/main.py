@@ -17,28 +17,38 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
 from app.pipeline.sponsorship import LIKELY_FILINGS, sponsor_likelihood
-from sqlalchemy import Integer, and_, case, column, exists, false, func, or_, select, text, true
+from sqlalchemy import Integer, and_, case, column, exists, false, func, literal_column, or_, select, text, true
+from sqlalchemy import insert as sa_insert
+from sqlalchemy import table as sa_table
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app.config import settings
-from app.db import SessionLocal, engine, get_session, init_db, is_sqlite
+from app.db import SessionLocal, engine, get_session, indexed_by, init_db, is_sqlite
 from app.everify import lookup as everify_lookup
 from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
+from app import employer_signals
 from app.h1b import role_history, sponsor_index
-from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, User, UserProfile
+from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, UnseenJob, User, UserProfile
 from app.notify.email import email_configured, email_mode, send_test
 from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
 from app import matching
 from app.pipeline import scoring
-from app.pipeline.alerts import deliver_alerts
+from app.pipeline.alerts import EASTERN, deliver_alerts
+from app.pipeline.reminders import ACTIVE_STATUSES, FOLLOW_UP_DAYS, deliver_reminders
 from app.pipeline.describe import fetch_description
+from app.pipeline.pay import per_year
 from app.pipeline.scoring import ensure_scores, get_profile, stored_scores
 from app.activity import record
 from app.admin import router as admin_router
 from app.support import router as support_router
+from app.resume_api import router as resume_router
+from app.ask import router as ask_router
+from app.push_api import router as push_router
+from app.outreach_api import router as outreach_router
+from app.apply_api import router as apply_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -79,14 +89,28 @@ def _lane_busy(lane: str) -> bool:
 def _after_poll(lane: str, summary: dict) -> None:
     """The API process's share of a finished poll (the worker does scoring and alerts)."""
     _last_poll[lane] = summary
-    _jobs_cache.clear()  # cached result pages would miss this poll's jobs
     if lane == "fast":
-        _place_counts(force=True)  # location picker counts include this poll's jobs
+        # Cached result pages would miss this poll's jobs. Only the fast lane's: pages live JOBS_CACHE_SECONDS (60)
+        # anyway, and with five lanes finishing every few minutes the cache rarely lived a minute (2026-12-13).
+        _jobs_cache.clear()
+        _refresh_place_counts_if_old()  # location picker counts catch up with new jobs, at most every 20 minutes
         threading.Thread(target=_warm_suggestions, daemon=True).start()
 
 
 # Counting stops here ("2,000+"): counting further meant reading up to 10,000 matching jobs (42 s cold).
 COUNT_CAP = 2_000
+MATCH_RECENT_DAYS = 30  # Best match lists jobs listed within this many days first
+
+
+def _unseen():
+    """An open IT job its board hasn't listed for 14+ days (table unseen_jobs, pipeline/unseen.py): Best match lists
+    these last, after older jobs we've seen recently (2026-12-15: 31% of open IT jobs, nearly all Workday's)."""
+    return exists().where(UnseenJob.job_id == Job.id)
+
+
+def _match_recent():
+    """A job listed (or, undated, found) within MATCH_RECENT_DAYS: Best match puts these first."""
+    return func.coalesce(Job.listed_at, Job.first_seen_at) >= datetime.now(timezone.utc) - timedelta(days=MATCH_RECENT_DAYS)
 
 
 def _checkpoint() -> None:
@@ -113,10 +137,14 @@ def run_poll(lane: str) -> dict:
         _checkpoint()
         _jobs_cache.clear()  # cached result pages would miss this poll's jobs
         if lane == "fast":
-            _place_counts(force=True)  # location picker counts include this poll's jobs
+            _refresh_place_counts_if_old()
             threading.Thread(target=_warm_suggestions, daemon=True).start()
             scoring.refresh_in_background()  # score this poll's new jobs against the resume
             deliver_alerts()  # each user's due alerts (opt-in, per their frequency and daily cap)
+            deliver_reminders()  # tracker follow-ups due today (once a morning)
+            from app.pipeline.push import deliver_push
+
+            deliver_push()  # phone notifications: new jobs within minutes
         return summary
     except Exception:
         log.exception("Poll of %s lane failed", lane)
@@ -184,6 +212,10 @@ async def lifespan(app: FastAPI):
     scheduler = BackgroundScheduler()
     workers = settings.scheduler_enabled and settings.poll_workers
     if settings.scheduler_enabled:
+        from app.db import keep_indexes_warm
+
+        threading.Thread(target=keep_indexes_warm, daemon=True).start()  # first searches fast, not cold disk reads
+        threading.Thread(target=employer_signals.keep_cap_exempt_keys_fresh, daemon=True).start()  # cap-exempt filter never waits
         threading.Thread(target=_place_counts, daemon=True).start()  # location picker counts, off the startup path
         with SessionLocal() as s:
             p = get_prefs(s)
@@ -224,6 +256,11 @@ app = FastAPI(title="Job Portal", lifespan=lifespan, dependencies=[Depends(requi
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(support_router)
+app.include_router(resume_router)
+app.include_router(ask_router)
+app.include_router(push_router)
+app.include_router(outreach_router)
+app.include_router(apply_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -310,6 +347,7 @@ class JobOut(BaseModel):
     first_seen_at: datetime
     listed_at: datetime | None
     listed_until: datetime | None
+    valid_through: datetime | None = None  # the posting's own apply-by date (Job.valid_through)
     checked_at: datetime | None
     closed_at: datetime | None
     is_repost: bool
@@ -328,7 +366,24 @@ class JobOut(BaseModel):
     baseline: bool
     h1b_filings: int | None
     employer_kind: str | None = None  # "consultancy", "staffing" or empty (h1b.job_employer_kind): a badge
-    listing_flag: str | None = None  # "scam" or "mlm" (pipeline/listing_quality): a red badge
+    listing_flag: str | None = None  # "scam" or "mlm" (pipeline/listing_quality): a red badge; "blast" (pipeline/blasting): amber
+    it_role: str | None = None  # "tech", "edge", "other" (hidden by default), "kept" (a person said it's IT)
+    # Employer signals (app/employer_signals.py, 2026-12-10): likely cap-exempt (no lottery), this week's new IT
+    # jobs against the usual week, whether this job looks stale from our history, and the usual H-1B wage level of
+    # the employer's filings for this occupation (the FY2027 lottery is weighted by it).
+    cap_exempt: bool = False
+    momentum: dict | None = None
+    stale: bool = False
+    wage_level: str | None = None
+    # Days since the job was last listed on its own board, when that is UNSEEN_DAYS or more (else None): the board
+    # has been failing (Workday's block) or no longer lists it in the scans we can do, so it may have closed. A badge.
+    unseen_days: int | None = None
+    # The pay the posting states (Job.pay_*): in pay_period units; pay_source "ats" (the ATS's own field) or "text"
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_period: str | None = None
+    pay_currency: str | None = None
+    pay_source: str | None = None
     application: TrackedOut | None
     # How likely the employer is to sponsor (pipeline/sponsorship.sponsor_likelihood): likely, possible,
     # unlikely or ruled_out. Derived from the fields above, so it never disagrees with them.
@@ -337,7 +392,22 @@ class JobOut(BaseModel):
     @model_validator(mode="after")
     def _sponsor_likely(self):
         self.sponsor_likely = sponsor_likelihood(self.no_sponsor, self.sponsors_text, self.h1b_filings, self.everify)
+        self.location = tidy_location(self.location)
         return self
+
+
+def tidy_location(location: str) -> str:
+    """A place part repeated right after itself, as some boards send it ("Austin, TX, TX, US"), shown once.
+    Only for display: the stored text feeds fingerprints and place parsing."""
+    parts = (location or "").split(",")
+    if len(parts) < 2:
+        return location
+    out = [parts[0]]
+    for p in parts[1:]:
+        if p.strip() and p.strip().lower() == out[-1].strip().lower():
+            continue
+        out.append(p)
+    return ",".join(out)
 
 
 class EventOut(BaseModel):
@@ -362,6 +432,13 @@ class OriginalOut(BaseModel):
     closed_at: datetime | None
 
 
+class WageLevelOut(BaseModel):
+    usual: str  # "I".."IV": the commonest prevailing-wage level of the employer's filings for this occupation
+    entries: int  # lottery entries a registration at that level gets (FY2027 weighted lottery: I=1 ... IV=4)
+    filings: int  # filings with a level
+    mix: dict[str, float]  # share of filings per level
+
+
 class H1BRoleOut(BaseModel):
     soc_code: str
     soc_title: str
@@ -371,6 +448,7 @@ class H1BRoleOut(BaseModel):
     high_wage: int | None
     top_titles: list[str]
     top_cities: list[str]
+    wage_level: WageLevelOut | None = None
 
 
 class H1BMatchOut(H1BRoleOut):
@@ -417,6 +495,7 @@ class JobDetailOut(JobOut):
     # The AI visa reader's verdict (pipeline/visa_reader.py): sponsorship, opt_cpt, us_persons_only,
     # clearance_required, evidence (the sentence it relied on) and model. None until the job has been read.
     visa_ai: dict | None = None
+    freshness: dict | None = None  # employer_signals.freshness: verdict, reasons, open days, usual time to close
 
 
 class JobPage(BaseModel):
@@ -466,9 +545,11 @@ class AlertSettingsIn(BaseModel):
     email_alerts: bool | None = None
     alert_frequency: Literal["instant", "hourly", "daily"] | None = None
     alert_min_score: int | None = Field(None, ge=0, le=100)
+    alert_min_pay: int | None = Field(None, ge=0, le=2_000_000)
     alert_daily_cap: int | None = Field(None, ge=1, le=50)
     hide_no_sponsor: bool | None = None
     exclude_senior: bool | None = None
+    tracker_reminders: bool | None = None
 
 
 class ApplicationOut(BaseModel):
@@ -485,6 +566,9 @@ class ApplicationOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     job_closed: bool | None
+    job_closed_at: datetime | None = None
+    follow_up_on: date | None = None
+    reached_out_on: date | None = None
 
 
 class ApplicationIn(BaseModel):
@@ -503,6 +587,7 @@ class ApplicationPatch(BaseModel):
     notes: str | None = None
     contact: str | None = None
     applied_at: datetime | None = None
+    follow_up_on: date | None = None
 
 
 REPEAT_KINDS = ("repost", "duplicate", "resurfaced")
@@ -527,7 +612,8 @@ def repeats_page(session: Session, parts: list, order: tuple, sort: str, limit: 
     if not ids:
         return []
     rows = {r.id: r for r in session.execute(
-        select(Job.id, Job.first_seen_at, Job.listed_at, Job.company_name, Job.h1b_filings).where(Job.id.in_(ids)))}
+        select(Job.id, Job.first_seen_at, Job.listed_at, Job.company_name, Job.h1b_filings, Job.pay_year)
+        .where(Job.id.in_(ids)))}
 
     def desc_nulls_last(col):
         return lambda i: (getattr(rows[i], col) is not None, getattr(rows[i], col) or 0)
@@ -538,6 +624,7 @@ def repeats_page(session: Session, parts: list, order: tuple, sort: str, limit: 
         "posted": [(lambda i: i, True), (desc_nulls_last("listed_at"), True)],
         "company": [(lambda i: rows[i].first_seen_at, True), (lambda i: rows[i].company_name or "", False)],
         "sponsor": [(lambda i: rows[i].first_seen_at, True), (desc_nulls_last("h1b_filings"), True)],
+        "pay": [(lambda i: rows[i].first_seen_at, True), (desc_nulls_last("pay_year"), True)],
     }.get(sort, [(lambda i: i, True), (lambda i: rows[i].first_seen_at, True)])
     for key, reverse in keys:
         ids.sort(key=key, reverse=reverse)
@@ -553,9 +640,24 @@ def _match_brief(m: JobMatch | None) -> dict | None:
             "skills_asked": d.get("skills_asked", 0), "notes": d.get("notes") or []}
 
 
+UNSEEN_DAYS = 14
+
+
+def unseen_days(job: Job, now: datetime | None = None) -> int | None:
+    """Whole days since an open job was last seen listed by its source, if UNSEEN_DAYS or more. last_seen_at is
+    rewritten at most daily (poller.LAST_SEEN_RESOLUTION). A liveness check isn't counted: it records unclear
+    answers (429s) too, and a page that answers 200 isn't proof the job is still listed."""
+    if job.closed_at is not None or job.last_seen_at is None:
+        return None
+    days = ((now or datetime.now(timezone.utc)) - job.last_seen_at).days
+    return days if days >= UNSEEN_DAYS else None
+
+
 def _job_out(job: Job, repeat_kind: str | None = None, application: Application | None = None) -> dict:
-    skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely")
+    skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely",
+            "cap_exempt", "momentum", "stale", "wage_level", "unseen_days")
     data = {k: getattr(job, k) for k in JobOut.model_fields if k not in skip}
+    data["unseen_days"] = unseen_days(job)
     if job.is_repost:  # jobs flagged before kinds were recorded: no original means resurfaced
         data["repost_kind"] = repeat_kind or ("repost" if job.repost_of_id else "resurfaced")
     else:
@@ -622,6 +724,33 @@ def _fts(name: str, match: str):
 
 
 FTS_FIRST_MAX = 20_000
+# A state or city with more jobs than this is walked in the sort index instead of looked up job by job: lookups read
+# each job's row past its description (it_role is stored after it), so California took 54 s (2026-11-19).
+PLACE_WALK_MIN = 3_000
+ID_FEED_SORTS = ("newest", "posted", "sponsor", "match")  # ix_jobs_id_feed has their columns (match: + scores)
+NARROW_SORTS = ("newest", "posted", "sponsor", "match", "company")  # sorts a narrowed search's page is taken in
+
+
+def split_repeats_wanted(show_reposts: bool, repeat_kinds: list[str]) -> bool:
+    """Whether "Show repeated jobs" has only some kinds ticked (the page then comes from two index walks)."""
+    shown = [k for k in repeat_kinds if k in REPEAT_KINDS]
+    return show_reposts and bool(shown) and len(set(shown)) < len(REPEAT_KINDS)
+
+
+def _narrow_matches(session: Session, match: str, countries: list[str], states: list[str], cities: list[str]) -> None:
+    """Fill the connection's temp table search_ids with the jobs a full-text match and a place have in common
+    (one read of each list). Temp tables belong to the connection, so concurrent requests never share one, and
+    writing one takes no lock on the database."""
+    session.execute(text("CREATE TEMP TABLE IF NOT EXISTS search_ids (id INTEGER PRIMARY KEY)"))
+    session.execute(text("DELETE FROM temp.search_ids"))
+    place = select(JobLocation.job_id).where(*[cond for cond in (
+        JobLocation.country.in_(countries) if countries else None,
+        JobLocation.state.in_(states) if states else None,
+        JobLocation.city.in_(cities) if cities else None) if cond is not None])
+    matched = (select(literal_column("rowid")).select_from(text("jobs_fts"))
+               .where(text("jobs_fts MATCH :m").bindparams(m=match)))
+    target = sa_table("search_ids", column("id"), schema="temp")
+    session.execute(sa_insert(target).from_select(["id"], matched.intersect(place)))
 
 
 def _title_search(q: str, related: list[str]):
@@ -639,6 +768,50 @@ def _title_search(q: str, related: list[str]):
     return _title_matches(q.strip().lower()), typed, or_(*(_title_matches(t) for t in related)) if related else None, None
 
 
+_level_cache: dict[tuple, tuple[float, str | None]] = {}
+
+
+def _usual_level(session: Session, job: Job) -> str | None:
+    """The usual H-1B wage level (I-IV) of the employer's filings for this job's occupation, cached an hour."""
+    if not job.h1b_filings:
+        return None
+    key = (job.company_key, job.title)
+    hit = _level_cache.get(key)
+    if hit and time.monotonic() - hit[0] < 3600:
+        return hit[1]
+    hist = role_history(session, job.company_name or job.company.name, job.title)
+    match = (hist or {}).get("match") or {}
+    level = (match.get("wage_level") or {}).get("usual")
+    if len(_level_cache) > 50_000:
+        _level_cache.clear()
+    _level_cache[key] = (time.monotonic(), level)
+    return level
+
+
+def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
+    """Card badges for a page of jobs: likely cap-exempt, hiring momentum, stale, usual wage level. Never fails
+    the page: a signal that errors is left out."""
+    out: dict[int, dict] = {j.id: {} for j in jobs}
+    try:
+        surge = employer_signals.momentum(session, [j.company_key for j in jobs])
+        for j in jobs:
+            m = surge.get(j.company_key or "")
+            out[j.id]["momentum"] = m if m and m["week"] else None
+            out[j.id]["cap_exempt"] = employer_signals.cap_exempt(session, j.company_key or "")
+    except Exception:
+        log.warning("Employer signals failed for a page", exc_info=True)
+    for j in jobs:
+        try:
+            out[j.id]["wage_level"] = _usual_level(session, j)
+            # Stale needs the employer's history; only jobs open a while are worth the two index-only lookups.
+            start = j.listed_at or j.first_seen_at
+            if start and (datetime.now(timezone.utc) - start).days >= 30:
+                out[j.id]["stale"] = employer_signals.freshness(session, j)["verdict"] == "stale"
+        except Exception:
+            log.warning("Job signals failed for job %s", j.id, exc_info=True)
+    return out
+
+
 # ---------- jobs ----------
 
 @app.get("/api/jobs", response_model=JobPage)
@@ -649,7 +822,7 @@ def list_jobs(
     related: bool = True,
     also: list[str] = Query([]),
     skip: list[str] = Query([]),
-    sort: Literal["newest", "posted", "company", "sponsor", "match"] = "newest",
+    sort: Literal["newest", "posted", "company", "sponsor", "match", "pay"] = "newest",
     status: Literal["open", "closed", "all"] = "open",
     countries: list[str] = Query([]),
     states: list[str] = Query([]),
@@ -662,12 +835,19 @@ def list_jobs(
     sponsor_likely: str | None = None,  # "likely": likely only; "possible": likely or possible (sponsor_likelihood)
     everify_only: bool = False,  # employers in USCIS's E-Verify list, or whose posting says they use it
     hide_consultancies: bool = False,  # opt-in: leave out consultancies and staffing firms (Job.employer_kind)
-    hide_flagged: bool = False,  # opt-in: leave out possible scams and MLM recruiting (Job.listing_flag)
+    cap_exempt_only: bool = False,  # opt-in: only likely cap-exempt employers (no lottery; employer_signals)
+    hide_flagged: bool = False,  # opt-in: leave out possible scams, MLM recruiting and mass-posted ads (Job.listing_flag)
+    it_only: bool = True,  # FreshJobs is an IT job feed: leave out clearly non-IT jobs (Job.it_role "other")
     hide_no_sponsor: bool = True,
     show_reposts: bool = False,
     repeat_kinds: list[str] = Query([]),  # with show_reposts: which repeats to show (empty = all of REPEAT_KINDS)
     alert_roles_only: bool = False,
     tracked: Literal["any", "tracked", "untracked"] = "any",
+    # The Feed sends true (2026-12-11, the user's request): a job you've applied to (tracker status past "saved")
+    # leaves the feed, as on other job sites; More → "Show jobs I've applied to" brings them back.
+    hide_applied: bool = False,
+    pay_stated: bool = False,  # only jobs whose posting states pay
+    min_pay: int | None = Query(None, ge=0, le=2_000_000),  # ... reaching at least this a year (top of the range)
     since_hours: float | None = None,
     posted_within_hours: float | None = None,
     company_id: int | None = None,
@@ -684,6 +864,7 @@ def list_jobs(
     tiers: list = []  # a search's ranking groups, best first (see the paging below)
     tier_matches: list = []  # each tier's FTS match string (SQLite), to size it
     fts_first = False
+    combined = None
     if q.strip():
         # related=true (the Feed's default) searches every related role except the ones the user
         # switched off (`skip`); related=false is "Exact title", plus any roles picked in `also`.
@@ -713,7 +894,31 @@ def list_jobs(
     if fresh_counts:
         posted_within_hours = 24  # the strip's widest window; the 1 h and 6 h counts are taken inside it
 
-    def build(fts_first: bool, with_search: bool = True, repeats_part: str = ""):
+    # A state or city with many jobs is walked in the sort index rather than looked up job by job (see in_place).
+    # Counted, capped, from the covering index of job_locations: cheap.
+    place_walk = False
+    if (states or cities) and not fts_first:
+        where = [JobLocation.country.in_(countries)] if countries else []
+        where += [JobLocation.state.in_(states)] if states else []
+        where += [JobLocation.city.in_(cities)] if cities else []
+        sized = select(JobLocation.job_id).where(*where).limit(PLACE_WALK_MIN + 1).subquery()
+        place_walk = session.scalar(select(func.count()).select_from(sized)) > PLACE_WALK_MIN
+
+    # A broad search in a state or city: read its full-text matches once, already narrowed to the place, into a
+    # temp table, and take the count and every tier's page from it. Otherwise the count and the related-roles tier
+    # each read the whole match list ("tableau developer": data analyst/analytics/BI, 475k jobs across all time,
+    # ~1 s each) and the place's job list: 4-6 s, against ~1.4 s from 59k CA matches (2026-12-15).
+    narrowed = (combined is not None and not fts_first and bool(states or cities) and sort in NARROW_SORTS
+                and not split_repeats_wanted(show_reposts, repeat_kinds) and session.bind.dialect.name == "sqlite")
+    if narrowed:
+        _narrow_matches(session, combined, countries, states, cities)
+        fts_first = True  # the plan now starts from those few matches (status filters as "+jobs.col")
+        if len(tiers) == 3:
+            # Every narrowed match is the typed search or a related role, so the related tier is the rest: no
+            # second read of its (broad) match list.
+            tiers[2] = and_(~tiers[0], ~tiers[1])
+
+    def build(fts_first: bool, with_search: bool = True, repeats_part: str = "", count: bool = False):
         """The filtered query. With fts_first, status filters are written so SQLite starts from the search's
         full-text matches instead of walking the open-jobs index (see FTS_FIRST_MAX)."""
 
@@ -730,14 +935,20 @@ def list_jobs(
         if repeats_part == "normal" or not show_reposts:
             stmt = stmt.where(flag("is_repost IS 0", Job.is_repost.is_(False)))
         elif repeats_part == "chosen":
-            stmt = stmt.where(Job.is_repost.is_(True), Job.id.in_(select(JobEvent.job_id).where(JobEvent.kind.in_(shown_kinds))))
+            # "+jobs.id": walk the sort index and check each job against the events, never look the event's jobs up
+            # by id (that reads each row past its description, where it_role is: 47 s for 170k reposts, 2026-11-19).
+            stmt = stmt.where(Job.is_repost.is_(True), literal_column("+jobs.id").in_(
+                select(JobEvent.job_id).where(JobEvent.kind.in_(shown_kinds))))
         elif split_repeats:
             stmt = stmt.where(or_(
                 Job.is_repost.is_(False),
-                Job.id.in_(select(JobEvent.job_id).where(JobEvent.kind.in_(shown_kinds))),
+                literal_column("+jobs.id").in_(select(JobEvent.job_id).where(JobEvent.kind.in_(shown_kinds))),
             ))
         if hide_no_sponsor:
             stmt = stmt.where(flag("no_sponsor IS 0", Job.no_sponsor.is_(False)))
+        if it_only:
+            # IS NOT, so jobs not labelled yet (NULL) are shown. it_role is in every sort index: index-only.
+            stmt = stmt.where(flag("it_role IS NOT 'other'", Job.it_role.is_distinct_from("other")))
         if alert_roles_only:
             stmt = stmt.where(Job.role_match.is_(True))  # someone's For you (all users' roles together)
             if mine is not None:
@@ -749,11 +960,27 @@ def list_jobs(
             stmt = stmt.where(or_(Job.employer_kind.is_(None), Job.employer_kind == ""))
         if hide_flagged:
             stmt = stmt.where(Job.listing_flag.is_(None))
+        if sort == "pay":
+            # Highest pay: only jobs that state pay, walked in ix_jobs_by_pay (partial: "pay_year IS NOT NULL"
+            # must be in the query for SQLite to use it), so a pay floor is a plain range of the same walk.
+            stmt = stmt.where(Job.pay_year >= min_pay if min_pay else Job.pay_year.is_not(None))
+        elif pay_stated or min_pay:
+            # "+jobs.id": walk the sort index and check each job against the ids a range read of the partial
+            # ix_jobs_pay_year gives (index-only); pay sits past the description, so reading it per row is slow.
+            paid = select(Job.id).where(Job.pay_year >= min_pay if min_pay else Job.pay_year.is_not(None))
+            stmt = stmt.where(literal_column("+jobs.id").in_(paid))
+        if cap_exempt_only:
+            # "+jobs.id": walk the sort index and check each job against the employers' ids (index-only on
+            # ix_jobs_company_key), never look those jobs up by id (it reads each row past its description).
+            keys = sorted(employer_signals.cap_exempt_keys(session))
+            stmt = stmt.where(literal_column("+jobs.id").in_(select(Job.id).where(Job.company_key.in_(keys or [""]))))
         if sponsors_only:
             # "+jobs.h1b_filings" except when sorting by filings: as a plain range SQLite started from
             # ix_jobs_by_sponsor, read every sponsored open job and sorted them all by date (5 s warm,
             # 32 s while polls loaded the disk, 2026-11-11) instead of walking the sort index for one page.
-            stmt = stmt.where(Job.h1b_filings > 0 if sort == "sponsor" else text("+jobs.h1b_filings > 0"))
+            # For the capped count the order doesn't matter, so the plain range serves it (0.41 s -> 0.002 s).
+            plain = sort == "sponsor" or (count and not fts_first)
+            stmt = stmt.where(Job.h1b_filings > 0 if plain else text("+jobs.h1b_filings > 0"))
         if sponsor_likely in ("likely", "possible"):  # the same rules as sponsor_likelihood(), in SQL
             signs = [Job.sponsors_text.is_(True), Job.h1b_filings >= LIKELY_FILINGS]
             if sponsor_likely == "possible":
@@ -769,10 +996,13 @@ def list_jobs(
         if company_id:
             stmt = stmt.where(Job.company_id == company_id)
 
-        if search_clause is not None and with_search:
+        if narrowed and with_search:
+            # The search and the place together, read once (see _narrow_matches).
+            stmt = stmt.where(Job.id.in_(text("SELECT id FROM temp.search_ids")))
+        elif search_clause is not None and with_search:
             stmt = stmt.where(search_clause)
 
-        if countries or states or cities:
+        if (countries or states or cities) and not (narrowed and with_search):
             place = []
             if countries:
                 place.append(JobLocation.country.in_(countries))
@@ -782,7 +1012,11 @@ def list_jobs(
                 place.append(JobLocation.city.in_(cities))
             # A state or city matches few jobs: look those up first (Boston: 15 s -> 0.5 s). A country matches
             # most, so check each job as the feed's index walks them, and stop after a page.
-            in_place = (Job.id.in_(select(JobLocation.job_id).where(*place)) if states or cities
+            # But a big state or city (California: ~150k jobs) is better walked: looking each job up by id reads
+            # its row, and it_role sits past the description, so every lookup read the whole description
+            # (state CA: 54 s, 2026-11-19). "+jobs.id" makes SQLite walk the sort index, index-only (0.2 s).
+            job_id = literal_column("+jobs.id") if place_walk and not count else Job.id
+            in_place = (job_id.in_(select(JobLocation.job_id).where(*place)) if states or cities
                         else exists().where(JobLocation.job_id == Job.id, *place))
             if include_unplaced_remote and not (states or cities):
                 # "Remote" with no stated country: keep it, the country may still fit.
@@ -796,6 +1030,11 @@ def list_jobs(
         if max_years is not None:
             stmt = stmt.where(or_(Job.min_years <= max_years, Job.min_years.is_(None)))
 
+        if hide_applied and user is not None:
+            # "+jobs.id": the sort-index walk checks each job against the user's few applied ids (index-only).
+            applied = select(Application.job_id).where(
+                Application.user_id == user.id, Application.job_id.is_not(None), Application.status != "saved")
+            stmt = stmt.where(literal_column("+jobs.id").not_in(applied))
         if tracked != "any":
             mine_tracked = select(Application.job_id).where(Application.user_id == user.id, Application.job_id.is_not(None))
             if tracked == "tracked":  # the tracker's few jobs: an IN, not an EXISTS on every open job (5.6 s)
@@ -840,7 +1079,17 @@ def list_jobs(
         return {"total": min(day, COUNT_CAP), "total_capped": day > COUNT_CAP, "related_terms": related_terms,
                 "items": [], "fresh": {"1": min(hour, COUNT_CAP), "6": min(six, COUNT_CAP), "24": min(day, COUNT_CAP)}}
     # Counting every match of a broad query (800k open jobs) takes seconds, so stop at COUNT_CAP ("2,000+").
-    total = session.scalar(select(func.count()).select_from(ids.limit(COUNT_CAP + 1).subquery()))
+    # The count has its own plan when no search is typed: order doesn't matter to it, so a state or city is
+    # counted from its job_locations ids checked in ix_jobs_id_feed (status filters as "+jobs.col"), and
+    # "sponsors only" as a plain range of ix_jobs_by_sponsor. Walking the sort index for them read most of the
+    # 2.4M open jobs' entries: Boston 0.39 -> 0.02 s, CA 0.33 -> 0.04 s, sponsors 0.41 -> 0.002 s (2026-12-13).
+    count_ids = ids
+    if not q and sort != "match" and (place_walk or sponsors_only):
+        count_ids = build(fts_first or place_walk, count=True).with_only_columns(Job.id)
+    if tier_matches:
+        # A search: count its full-text matches through ix_jobs_id_feed, never their rows (see db.indexed_by).
+        count_ids = indexed_by(count_ids, "ix_jobs_id_feed")
+    total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
     order = {
         "newest": (Job.first_seen_at.desc(), Job.id.desc()),
         # listed_at is set whenever the source gives a date; undated jobs (NULL) sort last in DESC order.
@@ -848,46 +1097,70 @@ def list_jobs(
         "company": (Job.company_name, Job.first_seen_at.desc()),
         # Plain DESC so ix_jobs_by_sponsor can serve it; SQLite sorts NULL (no filings) last in DESC order.
         "sponsor": (Job.h1b_filings.desc(), Job.first_seen_at.desc()),
-        "match": (JobMatch.score.desc().nulls_last(), Job.listed_at.desc(), Job.id.desc()),
+        "match": (case((_unseen(), 2), (_match_recent(), 0), else_=1), JobMatch.score.desc().nulls_last(),
+                  Job.listed_at.desc(), Job.id.desc()),
+        "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
+    def by_id(stmt, from_matches: bool):
+        """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
+        (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
+        rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan."""
+        return indexed_by(stmt, "ix_jobs_id_feed") if from_matches and sort in ID_FEED_SORTS else stmt
+
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping
-        # after a page. Sorting every matching job by a joined score took 12 s for "For you". Jobs not scored
-        # yet (only while the background scoring runs) follow, newest first.
+        # after a page. Sorting every matching job by a joined score took 12 s for "For you". Jobs listed in the
+        # last MATCH_RECENT_DAYS come first, then older ones, each by score (2026-12-15: 37 of the user's top 50
+        # were over 30 days old, 9 over a year; job sites rank recent postings first too). Jobs not scored yet
+        # (only while the background scoring runs) follow, newest first.
         scored = (stmt.with_only_columns(Job.id)
                   .join(JobMatch, and_(JobMatch.user_id == user.id, JobMatch.job_id == Job.id,
                                        JobMatch.profile_version == profile_version))
                   .order_by(JobMatch.score.desc(), JobMatch.job_id.desc()))
-        page_ids = list(session.scalars(scored.limit(limit).offset(offset)))
-        if len(page_ids) < limit:
-            n_scored = len(page_ids) + offset if page_ids else session.scalar(
-                select(func.count()).select_from(scored.order_by(None).limit(offset).subquery()))
-            unscored = ids.where(JobMatch.job_id.is_(None)).order_by(Job.listed_at.desc(), Job.id.desc())
-            page_ids += list(session.scalars(unscored.limit(limit - len(page_ids)).offset(max(0, offset - n_scored))))
+        recent, unseen = _match_recent(), _unseen()
+        parts = [scored.where(recent, ~unseen), scored.where(~recent, ~unseen), scored.where(unseen),
+                 ids.where(JobMatch.job_id.is_(None)).order_by(Job.listed_at.desc(), Job.id.desc())]
+        page_ids, skip = [], offset
+        for part in parts:
+            need = limit - len(page_ids)
+            if need <= 0:
+                break
+            got = list(session.scalars(part.limit(need).offset(skip)))
+            if got:
+                page_ids += got
+                skip = 0
+            elif skip:
+                # This part has at most `skip` jobs, all before the page: skip past them.
+                skip -= session.scalar(select(func.count()).select_from(part.order_by(None).limit(skip).subquery()))
     elif not tiers and split_repeats and not fts_first:
         page_ids = repeats_page(session, [build(False, repeats_part=p).with_only_columns(Job.id) for p in ("normal", "chosen")],
                                 order, sort, limit, offset)
     elif not tiers:
-        page_ids = list(session.scalars(ids.order_by(*order).limit(limit).offset(offset)))
+        page_ids = list(session.scalars(by_id(ids, fts_first).order_by(*order).limit(limit).offset(offset)))
     else:
         # Ranked search: exact phrase, then every word, then related roles, each in the chosen sort. Ranking
         # every match before taking a page sorted tens of thousands of rows ("software engineer" 7-14 s), so
         # the page is filled tier by tier instead, each tier walking the sort index and stopping when full.
         page_ids, to_skip, wanted = [], offset, limit
         for i, tier in enumerate(tiers):
-            tier_ids = ids.where(tier)
+            tier_ids, from_matches = ids.where(tier), fts_first
             if tier_matches and not fts_first and tier_matches[i]:
                 few = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m LIMIT :cap)"),
                                      {"m": tier_matches[i], "cap": FTS_FIRST_MAX + 1}) <= FTS_FIRST_MAX
                 if few:  # start this tier from its own matches, like a narrow search
                     # Without the whole search's (broad) match set, so SQLite starts from this tier's few.
                     tier_ids = with_match(build(True, with_search=False).with_only_columns(Job.id)).where(tier)
+                    from_matches = True
             if to_skip:
-                in_tier = session.scalar(select(func.count()).select_from(tier_ids.limit(to_skip).subquery()))
+                counted = indexed_by(tier_ids, "ix_jobs_id_feed") if tier_matches else tier_ids
+                in_tier = session.scalar(select(func.count()).select_from(counted.limit(to_skip).subquery()))
                 if in_tier < to_skip:
                     to_skip -= in_tier
                     continue
-            got = list(session.scalars(tier_ids.order_by(*order).limit(wanted).offset(to_skip)))
+            # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
+            # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
+            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities))
+                                       .order_by(*order).limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)
             to_skip = 0
@@ -906,7 +1179,9 @@ def list_jobs(
     # Saved scores only: jobs outside "For you" (searches, All jobs) may have none yet, and scoring them here meant
     # embedding up to 50 descriptions before the list could show (3-7 s). The Feed asks /api/matches for those.
     matches = stored_scores(session, [i for i in page_ids if i in loaded], user.id)
-    items = [{**_job_out(loaded[i], kinds.get(i), tracked_apps.get(i)), "match": _match_brief(matches.get(i))}
+    signals = _page_signals(session, list(loaded.values()))
+    items = [{**_job_out(loaded[i], kinds.get(i), tracked_apps.get(i)), "match": _match_brief(matches.get(i)),
+              **signals.get(i, {})}
              for i in page_ids if i in loaded]
     return {"total": min(total, COUNT_CAP), "total_capped": total > COUNT_CAP, "related_terms": related_terms, "items": items}
 
@@ -926,9 +1201,11 @@ def get_job(job_id: int, session: Session = Depends(get_session), user: User = D
     } if original else None
     data["sponsor"] = _sponsor_info(session, job.company_name or job.company.name)
     data["h1b_roles"] = role_history(session, job.company_name or job.company.name, job.title)
+    data.update(_page_signals(session, [job]).get(job.id, {}))
+    data["freshness"] = employer_signals.freshness(session, job)
     data["everify_info"] = everify_lookup(session, job.company_name or job.company.name)
     data["uscis"] = uscis_lookup(session, job.company_name or job.company.name)
-    data["hiring_posts_url"] = hiring_posts_url(job.company_name or job.company.name, job.title)
+    data["hiring_posts_url"] = hiring_posts_url(job.company_name or job.company.name, job.title, job.first_seen_at)
     from app.models import VisaRead
 
     read = session.get(VisaRead, job.id)
@@ -1003,14 +1280,18 @@ def _description_state(job_id: int) -> tuple[str, bool]:
         return job.url or "", len((job.description or "").strip()) >= MIN_DESCRIPTION_CHARS
 
 
-def _save_description(job_id: int, text: str) -> dict:
+def _save_description(job_id: int, text: str, pay: dict | None = None) -> dict:
     with SessionLocal() as session:
         job = _job_or_404(session, job_id)
+        if pay and pay.get("pay_min") is not None and job.pay_source != "ats":
+            job.pay_min, job.pay_max = pay["pay_min"], pay.get("pay_max")
+            job.pay_period, job.pay_currency, job.pay_source = pay.get("pay_period"), pay.get("pay_currency"), "ats"
+            job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period, job.pay_currency)
         if len(text.strip()) > len((job.description or "").strip()):
             job.description = text
             with session.no_autoflush:
-                apply_flags(session, job, get_prefs(session))  # sponsorship, OPT, E-Verify, experience
-            session.commit()
+                apply_flags(session, job, get_prefs(session))  # sponsorship, OPT, E-Verify, experience, pay
+        session.commit()
         return {"description": job.description, "fetched": True}
 
 
@@ -1022,10 +1303,26 @@ async def describe_job(job_id: int):
     if has_one:
         return {"description": None, "fetched": False}
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-        text = await fetch_description(client, url)
+        pay: dict = {}
+        text = await fetch_description(client, url, pay)
     if not text:
         return {"description": None, "fetched": False}
-    return await asyncio.to_thread(_save_description, job_id, text)
+    return await asyncio.to_thread(_save_description, job_id, text, pay)
+
+
+@app.post("/api/jobs/{job_id}/it-role")
+def mark_it_job(job_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    """'This is an IT job': a person says a job hidden as non-IT is IT. It's shown again, never relabelled
+    ("kept"), and logged (activity "it_role_flagged", with the title) so the rules in pipeline/tech_roles can learn
+    from it."""
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "No such job")
+    before = job.it_role
+    job.it_role = "kept"
+    session.commit()
+    record("it_role_flagged", user.id, f"job {job_id} ({before}): {job.title[:150]} | {(job.company_name or '')[:60]}")
+    return {"id": job_id, "it_role": "kept"}
 
 
 HUNTER_LOOKUPS_PER_DAY = 10  # per user (the admin: no limit); each spends the admin's Hunter.io credits
@@ -1061,20 +1358,33 @@ async def job_recruiters(job_id: int, lookup: bool = False, refresh: bool = Fals
     }
 
 
-FACETS_MAX_AGE = timedelta(minutes=10)
+FACETS_MAX_AGE = timedelta(minutes=30)
+PLACE_COUNTS_EVERY = timedelta(minutes=20)
 _facets: dict = {"at": None, "rows": []}
 _facets_lock = threading.Lock()
+
+
+def _refresh_place_counts_if_old() -> None:
+    """After a fast poll: recount places in the background if the snapshot is PLACE_COUNTS_EVERY old. Recounting
+    after every fast poll (every ~5 minutes) cost 5.4 s of the API process each time (2026-12-13), for counts a
+    picker shows rounded to the job."""
+    at = _facets["at"]
+    if at is None or datetime.now(timezone.utc) - at >= PLACE_COUNTS_EVERY:
+        threading.Thread(target=_place_counts, kwargs={"force": True}, daemon=True).start()
 
 
 def _place_counts(force: bool = False) -> list[tuple]:
     """(country, state, city, open jobs) for every place, from a snapshot at most FACETS_MAX_AGE old.
 
     One grouped pass over the covering indexes (~3.5 s for 800k jobs) instead of a COUNT(DISTINCT) per
-    request, which took 65 s and left the State and City pickers empty. Refreshed at startup and after
-    each fast poll, so requests normally don't wait; while a refresh runs they get the previous snapshot.
+    request, which took 65 s and left the State and City pickers empty. Refreshed at startup and, in the
+    background, after fast polls at most every PLACE_COUNTS_EVERY; a request finding it stale starts a background
+    refresh and gets the previous snapshot at once. Only the very first request waits.
     """
     at = _facets["at"]
-    if at and not force and datetime.now(timezone.utc) - at < FACETS_MAX_AGE:
+    if at and not force:
+        if datetime.now(timezone.utc) - at >= FACETS_MAX_AGE and not _facets_lock.locked():
+            threading.Thread(target=_place_counts, kwargs={"force": True}, daemon=True).start()
         return _facets["rows"]
     if not _facets_lock.acquire(blocking=at is None):  # only wait when there's nothing to serve yet
         return _facets["rows"]
@@ -1084,7 +1394,8 @@ def _place_counts(force: bool = False) -> list[tuple]:
                 _facets["rows"] = session.execute(
                     select(JobLocation.country, JobLocation.state, JobLocation.city, func.count())
                     .join(Job, Job.id == JobLocation.job_id)
-                    .where(Job.closed_at.is_(None), Job.is_repost.is_(False))
+                    # IT only, as the feed shows (2026-12-11): non-IT jobs made the counts look bigger
+                    .where(Job.closed_at.is_(None), Job.is_repost.is_(False), Job.it_role.is_distinct_from("other"))
                     .group_by(JobLocation.country, JobLocation.state, JobLocation.city)
                 ).all()
             _facets["at"] = datetime.now(timezone.utc)
@@ -1127,9 +1438,18 @@ def location_facets(country: str | None = None, state: str | None = None):
 # ---------- application tracker ----------
 
 def _application_out(a: Application) -> dict:
-    data = {k: getattr(a, k) for k in ApplicationOut.model_fields if k != "job_closed"}
+    data = {k: getattr(a, k) for k in ApplicationOut.model_fields if k not in ("job_closed", "job_closed_at")}
     data["job_closed"] = (a.job.closed_at is not None) if a.job else None
+    data["job_closed_at"] = a.job.closed_at if a.job else None
     return data
+
+
+def follow_up_after(status: str | None, current: date | None, now: datetime) -> date | None:
+    """The follow-up date after a status change: a week out when an application becomes active (if none is set
+    yet), none once it has ended (offer, rejected, withdrawn, ghosted) or is only saved."""
+    if status in ACTIVE_STATUSES:
+        return current or (now.astimezone(EASTERN).date() + timedelta(days=FOLLOW_UP_DAYS))
+    return None
 
 
 def _check_status(status: str | None) -> None:
@@ -1165,6 +1485,7 @@ def create_application(body: ApplicationIn, session: Session = Depends(get_sessi
     app_.user_id = user.id
     app_.status, app_.notes, app_.contact = body.status, body.notes, body.contact
     app_.applied_at = now if body.status != "saved" else None
+    app_.follow_up_on = follow_up_after(body.status, None, now)
     session.add(app_)
     session.commit()
     return _application_out(app_)
@@ -1180,6 +1501,10 @@ def update_application(app_id: int, body: ApplicationPatch, session: Session = D
     changes = body.model_dump(exclude_unset=True)
     if changes.get("status") not in (None, "saved") and app_.applied_at is None and "applied_at" not in changes:
         changes["applied_at"] = datetime.now(timezone.utc)
+    if "status" in changes and "follow_up_on" not in changes:
+        changes["follow_up_on"] = follow_up_after(changes["status"], app_.follow_up_on, datetime.now(timezone.utc))
+        if changes["status"] == "saved" and app_.reached_out_on:
+            changes["follow_up_on"] = app_.follow_up_on  # still waiting on the person they messaged
     for k, v in changes.items():
         setattr(app_, k, v)
     session.commit()
@@ -1245,6 +1570,14 @@ def list_companies(q: str = "", limit: int = Query(200, ge=1, le=50_000), sessio
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Company.name.ilike(like), Company.slug.ilike(like), Company.ats == q.strip().lower()))
+    else:
+        # Load only the sources that can make the page: every source with at least the limit-th biggest count
+        # (ties included, so the name order among them stays right). Loading all ~50k sources to show 50 took
+        # 1.7-2.8 s (2026-12-10). With fewer busy sources than the limit, everything is loaded as before.
+        ranked = sorted(counts.values(), reverse=True)
+        if len(ranked) >= limit and ranked[limit - 1] > 0:
+            floor = ranked[limit - 1]
+            stmt = stmt.where(Company.id.in_([cid for cid, n in counts.items() if n >= floor]))
     rows = sorted(session.scalars(stmt), key=lambda c: (-counts.get(c.id, 0), c.name.lower()))
     return [_company_out(c, counts.get(c.id, 0)) for c in rows[:limit]]
 
@@ -1398,7 +1731,8 @@ def _compute_suggestions(session: Session, picked: set[str]) -> list[dict]:
             continue
         # Starts from the term's full-text matches (ix_jobs_id_feed) and stops at SUGGESTION_CAP ("2k+"):
         # 40 exact counts over the open-jobs index took 25 s.
-        ids = (select(Job.id).where(text("+jobs.closed_at IS NULL"), text("+jobs.is_repost IS 0"), _fts("fts_s", match),
+        ids = (select(Job.id).where(text("+jobs.closed_at IS NULL"), text("+jobs.is_repost IS 0"),
+                                    text("+jobs.it_role IS NOT 'other'"), _fts("fts_s", match),
                                     exists().where(JobLocation.job_id == Job.id, JobLocation.country == "United States"))
                .limit(SUGGESTION_CAP + 1))
         n = session.scalar(select(func.count()).select_from(ids.subquery())) or 0
@@ -1425,11 +1759,22 @@ class ProfileIn(BaseModel):
     locations: list[str] | None = None
 
 
+_SITUATION = ("needs_sponsorship", "visa_status", "opt_end", "locations")  # profile fields that need no resume
+
+
+def _my_scoring(user: User) -> dict:
+    """The scoring process's progress, only while it works on this user (it went to every account: an account with
+    no resume saw another user's "scored 9088 of 29188"; walkthrough 2026-12-13)."""
+    st = scoring.status() or {}
+    return st if st.get("user_id") in (None, user.id) else {"running": False}
+
+
 def _profile_out(session: Session, profile: UserProfile | None, user: User) -> dict:
     prefs = get_prefs(session, user.id)
     if not profile or not profile.resume_text:
-        return {"has_resume": False, "scoring": scoring.status(), "your_roles": prefs.include_keywords,
-                "vocabulary": list(matching.SKILLS)}
+        situation = {k: getattr(profile, k, None) for k in _SITUATION} if profile else {}
+        return {"has_resume": False, "scoring": _my_scoring(user), "your_roles": prefs.include_keywords,
+                "vocabulary": list(matching.SKILLS), **situation}
     roles = {r.lower() for r in prefs.include_keywords}
     return {
         "has_resume": True, "filename": profile.filename, "uploaded_at": profile.uploaded_at,
@@ -1438,7 +1783,7 @@ def _profile_out(session: Session, profile: UserProfile | None, user: User) -> d
         "visa_status": profile.visa_status, "opt_end": profile.opt_end, "locations": profile.locations,
         "suggested_roles": [r for r in profile.target_roles if r.lower() not in roles],
         "your_roles": prefs.include_keywords, "resume_preview": profile.resume_text[:1500],
-        "scoring": scoring.status(), "version": profile.version, "vocabulary": list(matching.SKILLS),
+        "scoring": _my_scoring(user), "version": profile.version, "vocabulary": list(matching.SKILLS),
         "text_warning": matching.spacing_warning(profile.resume_text),  # words run together in the file
         "scored": session.scalar(select(func.count()).select_from(JobMatch).where(
             JobMatch.user_id == user.id, JobMatch.profile_version == profile.version)),
@@ -1493,9 +1838,16 @@ def upload_resume(body: ResumeIn, session: Session = Depends(get_session), user:
 def update_profile(body: ProfileIn, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Correct what was read from the resume, or set visa status and places; the feed is rescored."""
     profile = get_profile(session, user.id)
+    changes = body.model_dump(exclude_unset=True)
     if not profile or not profile.resume_text:
-        raise HTTPException(400, "Upload a resume first.")
-    for field, value in body.model_dump(exclude_unset=True).items():
+        # Visa status, sponsorship need, OPT end and places don't need a resume (a student may have none yet);
+        # what's read from a resume does.
+        if set(changes) - set(_SITUATION):
+            raise HTTPException(400, "Upload a resume first.")
+        if not profile:
+            profile = UserProfile(user_id=user.id, version=0)
+            session.add(profile)
+    for field, value in changes.items():
         setattr(profile, field, value)
     profile.version += 1
     session.commit()
@@ -1510,8 +1862,13 @@ def delete_resume(session: Session = Depends(get_session), user: User = Depends(
     if profile:
         profile.resume_text, profile.filename, profile.vector, profile.resume_file = "", "", None, None
         profile.skills, profile.target_roles, profile.years, profile.degree = [], [], None, ""
+        profile.resume_structured, profile.structured_hash = None, ""
         profile.version += 1
         session.execute(text("DELETE FROM user_job_matches WHERE user_id = :u"), {"u": user.id})
+        session.execute(text("DELETE FROM resume_tailorings WHERE user_id = :u"), {"u": user.id})
+        session.execute(text("DELETE FROM outreach_drafts WHERE user_id = :u"), {"u": user.id})
+        # Prepared cover letters and answers came from the resume; the queue itself stays
+        session.execute(text("UPDATE apply_picks SET prepared = NULL, status = 'new' WHERE user_id = :u AND status IN ('ready', 'failed')"), {"u": user.id})
         session.commit()
         record("resume_deleted", user.id)
     return _profile_out(session, profile, user)
@@ -1523,8 +1880,10 @@ def _alert_settings_out(user: User, prefs) -> dict:
     return {
         "email": user.email, "email_verified": user.email_verified_at is not None, "email_mode": email_mode(),
         "email_alerts": prefs.email_alerts, "alert_frequency": prefs.alert_frequency or "instant",
-        "alert_min_score": prefs.alert_min_score, "alert_daily_cap": prefs.alert_daily_cap or 10,
+        "alert_min_score": prefs.alert_min_score, "alert_min_pay": prefs.alert_min_pay,
+        "alert_daily_cap": prefs.alert_daily_cap or 10,
         "hide_no_sponsor": prefs.hide_no_sponsor, "exclude_senior": prefs.exclude_senior,
+        "tracker_reminders": prefs.tracker_reminders is not False,
         "roles": prefs.include_keywords, "last_alert_at": prefs.last_alert_at,
     }
 
@@ -1545,10 +1904,11 @@ def write_alert_settings(body: AlertSettingsIn, session: Session = Depends(get_s
     switching_on = changes.get("email_alerts") is True and not prefs.email_alerts
     if switching_on and user.email_verified_at is None:
         raise HTTPException(400, "Confirm your email address first: we sent you a link when you signed up.")
-    if "alert_min_score" in changes and changes["alert_min_score"] == 0:
-        changes["alert_min_score"] = None
+    for k in ("alert_min_score", "alert_min_pay"):
+        if k in changes and changes[k] == 0:
+            changes[k] = None
     for k, v in changes.items():
-        if v is not None or k == "alert_min_score":
+        if v is not None or k in ("alert_min_score", "alert_min_pay"):
             setattr(prefs, k, v)
     if switching_on:
         prefs.alert_watermark = datetime.now(timezone.utc)

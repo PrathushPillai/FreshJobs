@@ -37,6 +37,7 @@ _RETRY = (406, 429, 503)
 from app.sources.base import Adapter, NormalizedJob, parse_iso
 
 DETAIL_CONCURRENCY = 3
+DETAILS_PER_FETCH = 300  # job pages read per fetch; the rest are read by the next polls
 # When a portal's locale sitemap comes back empty (Deloitte's since 2026-11-10, 1,400 open jobs), its
 # SearchJobs pages are read instead: 10 jobs a page whatever jobRecordsPerPage asks, one page at a time.
 SEARCH_PAGE_SIZE = 10
@@ -45,7 +46,7 @@ SEARCH_MAX_PAGES = 300
 # servers are shared, and after one live read of Deloitte's 150 pages 24 other Avature boards got 406 (2026-11-11).
 # Decided here, not through full_scan_every, which would make sitemap boards close jobs only on full scans.
 SEARCH_FULL_EVERY_SECONDS = 6 * 3600
-SEARCH_PAGE_DELAY = 1.5  # seconds between pages: back to back, Deloitte answered 406 (slow down) in a live poll
+SEARCH_PAGE_DELAY = 3.0  # seconds between pages: back to back, Deloitte answered 406 (slow down) in a live poll, and after 150 pages at 1.5 s it refused us for weeks (2026-11-11)
 MIN_DESCRIPTION_BLOCK = 150  # unlabeled blocks shorter than this are titles, buttons or notes
 
 _LOCALE = re.compile(r"^[a-z]{2}_[A-Z]{2}$")
@@ -53,7 +54,9 @@ _SITEMAP_LOC = re.compile(r"<sitemap>\s*<loc>\s*([^<\s]+)\s*</loc>", re.I)
 _JOB = re.compile(
     r"<loc>\s*(https?://[^<\s]+?/JobDetail/(?:([^<\s]*)/)?(\d+))\s*</loc>(?:\s*<lastmod>\s*([^<\s]+)\s*</lastmod>)?",
     re.I)
-_SEARCH_JOB = re.compile(r'href="(https?://[^"]+?/JobDetail/(?:([^"/]*)/)?(\d+))"', re.I)
+# A job link may carry a query after its id (Synopsys: ".../19126?businessTitle=Workplace+Resources%2C+Sr"), and
+# some portals call the job page Job-Description (Maximus: ".../careers/Job-Description/PIP-Nurse-UK-Sheffield/45386").
+_SEARCH_JOB = re.compile(r'href="(https?://[^"]+?/(?:JobDetail|Job-Description)/(?:([^"/?]*)/)?(\d+))(?:\?[^"]*)?"', re.I)
 _DETECT = re.compile(
     r"^https?://([^/?#]+)/(?:([a-z]{2}_[A-Z]{2})/)?([A-Za-z0-9_-]+)/(?:JobDetail|SearchJobs|Login|Register|"
     r"ApplicationMethods|sitemap)\b", re.I)
@@ -62,6 +65,23 @@ _AVATURE_LINK = re.compile(
 _FIELD = re.compile(r'<div\s+class="article__content__view__field(?:\s[^"]*)?"', re.I)
 _LABEL = re.compile(r'<div\s+class="article__content__view__field__label[^"]*"[^>]*>(.*?)</div>', re.S | re.I)
 _DIV = re.compile(r"<(/?)div\b[^>]*>", re.I)
+# Two more templates (2026-12-14): every place and description of their jobs was being lost, so ~4,000 open jobs
+# (TotalEnergies, Tesco, NVA, Mettler Toledo, EA, MetLife, AmeriLife...) had no location and never reached the US
+# feed. TotalEnergies' fields are <dl class="article__content__view__field"><dt>label</dt><dd>value</dd></dl>;
+# NVA's are <span data-map="item-title"> / <span data-map="item-value"> pairs, with the description in an
+# itemprop="description" block.
+_DL_FIELD = re.compile(
+    r'<dl\s+class="article__content__view__field(?:\s[^"]*)?"[^>]*>\s*(?:<dt[^>]*>(.*?)</dt>)?\s*<dd[^>]*>(.*?)</dd>',
+    re.S | re.I)
+# University of Phoenix: <p class="fieldSetLabel">Location:</p> <div class="fieldSetValue">US-AZ - Phoenix</div>.
+_FIELDSET = re.compile(r'<p\s+class="fieldSetLabel"[^>]*>(.*?)</p>\s*<div\s+class="fieldSetValue"[^>]*>(.*?)</div>',
+                       re.S | re.I)
+# Frequentis: the header's first <span> under "moreDetail" is the place, state first ("Maryland, Columbia").
+_MORE_DETAIL_PLACE = re.compile(r'<div\s+class="[^"]*\bmoreDetail\b[^"]*"[^>]*>\s*<span>(.*?)</span>', re.S | re.I)
+_ITEM_PAIR = re.compile(r'<span\s+data-map="item-title"[^>]*>(.*?)</span>\s*<span\s+data-map="item-value"[^>]*>(.*?)</span>',
+                        re.S | re.I)
+_RICH_DESCRIPTION = re.compile(r'<div\s+class="article__content[^"]*"[^>]*itemprop="description"[^>]*>(.*?)</div>\s*</article>',
+                               re.S | re.I)
 # Deloitte's template: og:title is "Check out this job at Deloitte, {title}", places are paragraphs in the
 # header, and the description is only in the page's JSON-LD (all 1,421 Deloitte jobs were saved without one).
 _SHARE_PREFIX = re.compile(r"^Check out this job at [^,]{1,60},\s*", re.I)
@@ -69,6 +89,9 @@ _HEADER_PLACES = re.compile(r'<div class="article__header--locations[^"]*"[^>]*>
 _PARAGRAPH = re.compile(r'<p class="paragraph">(.*?)</p>', re.S | re.I)
 _OG_TITLE = re.compile(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', re.I)
 _TITLE_TAG = re.compile(r"<title>(.*?)</title>", re.S | re.I)
+# Pages a portal's home links that are never its job search.
+_NOT_SEARCH = {"JobDetail", "Job-Description", "Home", "Login", "Register", "Logout", "ApplicationMethods", "sitemap.xml", "Profile",
+               "SavedJobs", "TalentCommunity", "Privacy", "Cookies", "FAQ", "Accessibility"}
 _NOT_PORTAL = {"portal", "_cms", "favicon.ico", "sitemap.xml", "robots.txt", "image", "images"}
 
 # Avature's portal assets and field markup.
@@ -160,7 +183,8 @@ def _block(html: str, start: int) -> str:
 
 
 def page_fields(html: str) -> list[tuple[str, str]]:
-    """[(label or "", value text)] for every article__content__view__field block on a job page."""
+    """[(label or "", value text)] for every field on a job page: article__content__view__field blocks (div or
+    dl/dt/dd), data-map item-title/item-value pairs, and an itemprop="description" block (unlabeled)."""
     out = []
     for m in _FIELD.finditer(html):
         block = _block(html, m.start())
@@ -170,7 +194,66 @@ def page_fields(html: str) -> list[tuple[str, str]]:
         value = html_to_text(value_html).strip()
         if value:
             out.append((label, value))
+    for label_html, value_html in _DL_FIELD.findall(html):
+        value = html_to_text(value_html).strip()
+        if value:
+            out.append((html_to_text(label_html or "").strip(), value))
+    for label_html, value_html in _FIELDSET.findall(html):
+        value = html_to_text(value_html).strip()
+        if value:
+            out.append((html_to_text(label_html).strip(), value))
+    for label_html, value_html in _ITEM_PAIR.findall(html):
+        value = html_to_text(value_html).strip()
+        if value:
+            out.append((html_to_text(label_html).strip(), value))
+    for description_html in _RICH_DESCRIPTION.findall(html):
+        value = html_to_text(description_html).strip()
+        if value:
+            out.append(("", value))
     return out
+
+
+_INLINE_KEY = re.compile(r"(locations?(?:\(s\))?|state|province|country)\s*(?::\s*(.*))?$", re.I)  # "Label: value" or "Label"
+
+
+def state_first(place: str) -> str:
+    """"Maryland, Columbia" -> "Columbia, Maryland": a US state written before its city (Frequentis), which the
+    place parser would otherwise read as a state and a country-like word."""
+    from app.pipeline.filters import US_STATES
+
+    parts = [p.strip() for p in place.split(",")]
+    names = {n.lower() for n in US_STATES.values()} if isinstance(US_STATES, dict) else set()
+    if len(parts) == 2 and parts[0].lower() in names and parts[1].lower() not in names:
+        return f"{parts[1]}, {parts[0]}"
+    return place
+
+
+def inline_places(value: str) -> list[str]:
+    """Places from an unlabeled field that starts with its own "Location" label (2026-12-14). EA writes
+    "Locations: Los Angeles - Chatsworth, California, United States of America / Location: Vancouver - Great
+    Northern Way / State: British Columbia / Country: Canada" (State/Country lines belong to the place above);
+    MetLife writes "Location" on one line and "Tokyo, Japan" on the next. ~900 described EA, MetLife, Mettler Toledo
+    and Tesco jobs had no place and never reached the US feed."""
+    lines = [line.strip() for line in value.splitlines() if line.strip()]
+    first = _INLINE_KEY.match(lines[0]) if lines and len(value) <= 600 else None
+    if not first or not first.group(1).lower().startswith("location"):
+        return []
+    places: list[list[str]] = []
+    for line in lines:
+        if len(line) > 150:
+            break
+        m = _INLINE_KEY.match(line)
+        rest = (m.group(2) or "").strip() if m else ""
+        if m and m.group(1).lower().startswith("location"):
+            places.append([rest] if rest else [])
+        elif m and places:
+            if rest:
+                places[-1].append(rest)
+        elif places and not places[-1]:
+            places[-1].append(line)
+        else:
+            break
+    return [", ".join(p) for p in places if p]
 
 
 def _title_from_slug(slug_text: str, job_id: str) -> str:
@@ -204,7 +287,8 @@ def parse_job_page(html: str, job_id: str) -> dict:
     title = re.sub(rf"\s*-\s*{job_id}\s*$", "", title)
     title = _SHARE_PREFIX.sub("", title)
 
-    location = first(r"locations?(\(s\))?", r"job locations?", r"work locations?", r"primary location")
+    location = first(r"locations?(\(s\))?", r"job locations?", r"work locations?", r"primary location",
+                     r"preferred location", r"states?/provinces?/cities")
     if location:
         locations = [p.strip() for p in re.split(r"\s*\|\s*|\n+", location) if p.strip()]
     else:
@@ -215,6 +299,21 @@ def parse_job_page(html: str, job_id: str) -> dict:
         header = _HEADER_PLACES.search(html)
         if header:
             locations = [t for t in (html_to_text(p).strip() for p in _PARAGRAPH.findall(header.group(1))) if t]
+    if not locations:  # the label inside an unlabeled block (EA, MetLife), or a few lines into it (Koch, Wilson HCG)
+        for label, value in fields:
+            if label:
+                continue
+            lines = value.splitlines()
+            for k, line in enumerate(lines[:10]):
+                if (k == 0 or re.match(r"\s*locations?\s*:", line, re.I)) and (
+                        locations := inline_places("\n".join(lines[k:k + 6]))):
+                    break
+            if locations:
+                break
+    if not locations and (more := _MORE_DETAIL_PLACE.search(html)):
+        locations = [state_first(t) for t in [html_to_text(more.group(1)).strip()] if t and len(t) <= 80]
+    if not locations:  # the page's JSON-LD (University of Phoenix, Frequentis, Maximus, Mettler Toledo, Slalom)
+        locations = [p for p in http_util.ld_locations(http_util.json_ld_job(html)) if p]
 
     description_parts = [
         value for label, value in fields
@@ -235,7 +334,9 @@ def parse_job_page(html: str, job_id: str) -> dict:
         "posted_at": posted_at,
         "remote": remote_value.lower().startswith(("yes", "remote", "fully remote"))
         or any("remote" in loc.lower() for loc in locations),
-        "company": first(r"company", r"business", r"legal entity"),
+        # Not "Business" (2026-12-06): Two Sigma's pages say "Business: Investment Management", a division, and
+        # all 61 of its jobs showed that as the employer. Koch's "Company: Molex" names a real company.
+        "company": first(r"company", r"company name", r"hiring company", r"legal entity"),
     }
 
 
@@ -262,11 +363,14 @@ class AvatureAdapter(Adapter):
     # One sitemap request per poll (up to ~4 MB with its hreflang alternates), plus one page per new job.
     min_interval_minutes = 60
     lane = "slow"
-    max_concurrency = 3
+    # One portal at a time: Avature's servers are shared, and with search pages read on 30 portals at once (2026-12-05)
+    # 14 of them answered 406 (slow down).
+    max_concurrency = 1
 
     def __init__(self) -> None:
         self._incomplete: set[str] = set()
         self._full_search_at: dict[str, float] = {}  # slug -> time.monotonic() of its last full search
+        self._search_urls: dict[str, str] = {}  # portal base URL -> its job search page
 
     def last_fetch_complete(self, slug: str) -> bool:
         return slug not in self._incomplete
@@ -280,9 +384,17 @@ class AvatureAdapter(Adapter):
         """
         jobs: dict[str, dict] = {}
         for page in range(SEARCH_MAX_PAGES):
-            resp = await http_util.get(
-                client, search_url, params={"jobRecordsPerPage": SEARCH_PAGE_SIZE, "jobOffset": page * SEARCH_PAGE_SIZE},
-                follow_redirects=True, retry_statuses=_RETRY)
+            try:
+                resp = await http_util.get(
+                    client, search_url, params={"jobRecordsPerPage": SEARCH_PAGE_SIZE, "jobOffset": page * SEARCH_PAGE_SIZE},
+                    follow_redirects=True, retry_statuses=_RETRY)
+            except (httpx.HTTPStatusError, *http_util.TRANSIENT_ERRORS):
+                # A refusal or error deep into the list (NVA answered 500 and Koch 406 near offset 2,000 on
+                # 2026-12-13, after ~200 good pages) keeps the pages read; the scan is incomplete, so it closes
+                # nothing. An error on the first page still fails the fetch.
+                if not jobs:
+                    raise
+                return list(jobs.values()), False
             fresh = 0
             for url, slug_text, job_id in _SEARCH_JOB.findall(resp.text):
                 if job_id not in jobs:
@@ -294,6 +406,37 @@ class AvatureAdapter(Adapter):
                 return list(jobs.values()), False
             await asyncio.sleep(SEARCH_PAGE_DELAY)
         return list(jobs.values()), False
+
+    @staticmethod
+    async def _lists_jobs(client: httpx.AsyncClient, url: str, at_least: int) -> bool:
+        try:
+            resp = await http_util.get(client, url, params={"jobRecordsPerPage": SEARCH_PAGE_SIZE, "jobOffset": 0},
+                                       follow_redirects=True, retry_statuses=_RETRY)
+        except httpx.HTTPStatusError:
+            return False
+        return len(set(_SEARCH_JOB.findall(resp.text))) >= at_least
+
+    async def _search_url(self, client: httpx.AsyncClient, base: str) -> str:
+        """The portal's job search page (`base` is "https://{host}/[locale/]{portal}/"). Most portals call it SearchJobs;
+        some name it themselves (Two Sigma: OpenRoles), so then the portal's home page is read and the page it links
+        most that lists jobs is used. Remembered per portal for the life of the worker."""
+        if base in self._search_urls:
+            return self._search_urls[base]
+        url = base + "SearchJobs/"
+        if not await self._lists_jobs(client, url, 1):
+            home = await http_util.get(client, base.rstrip("/"), follow_redirects=True, retry_statuses=_RETRY)
+            root = str(home.url).rstrip("/") + "/"
+            counts: dict[str, int] = {}
+            for path in re.findall(r'href="' + re.escape(root) + r'([A-Za-z][A-Za-z0-9_-]*)/?["?]', home.text):
+                if path not in _NOT_SEARCH:
+                    counts[path] = counts.get(path, 0) + 1
+            for path in sorted(counts, key=lambda p: -counts[p])[:4]:
+                await asyncio.sleep(SEARCH_PAGE_DELAY)
+                if await self._lists_jobs(client, root + path + "/", 2):
+                    url = root + path + "/"
+                    break
+        self._search_urls[base] = url
+        return url
 
     async def _sitemap(self, client: httpx.AsyncClient, host: str, locale: str, portal: str) -> tuple[str | None, str]:
         """(the locale sitemap, its URL); the text is None when the sitemap is empty."""
@@ -315,6 +458,11 @@ class AvatureAdapter(Adapter):
         if "<urlset" not in text[:2000]:
             # An error or challenge page: a failed fetch, not "no jobs" (which would close every job).
             raise ValueError(f"no Avature job sitemap for {host}/{portal}")
+        if not _JOB.search(text):
+            # A sitemap of the portal's own pages only (RelatedJobs, SearchJobsData...): by 2026-12-05 32 of 46
+            # tracked portals (Koch, Siemens, Synopsys, EA, Two Sigma, MetLife...) listed no JobDetail URL any
+            # more and were saved as "ok (0 open)". Their SearchJobs pages still list every job.
+            return None, url
         return text, url
 
     async def fetch(
@@ -326,9 +474,13 @@ class AvatureAdapter(Adapter):
         if text is None:
             last_full = self._full_search_at.get(slug)
             read_all = first_scan or last_full is None or time.monotonic() - last_full >= SEARCH_FULL_EVERY_SECONDS
+            base = (sitemap_url[: -len("sitemap.xml")] if sitemap_url.endswith("/sitemap.xml")
+                    else f"https://{host}/{locale + '/' if locale else ''}{portal}/")
             listed, complete = await self._search(
-                client, sitemap_url[: -len("sitemap.xml")] + "SearchJobs/", None if read_all else known_ids)
-            if read_all and complete:
+                client, await self._search_url(client, base), None if read_all else known_ids)
+            # A full read cut short by an error deep in the list (NVA, Koch) still counts, so the next polls in the
+            # next 6 h read only the newest pages instead of ~200 pages each (code review 2026-12-13).
+            if read_all and listed:
                 self._full_search_at[slug] = time.monotonic()
             if not listed:  # an empty sitemap and no search results: not trusted as "no jobs"
                 raise ValueError(f"no Avature job sitemap or search results for {host}/{portal}")
@@ -337,6 +489,10 @@ class AvatureAdapter(Adapter):
             listed = parse_sitemap(text)
             self._incomplete.discard(slug)
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
+        # New jobs past the budget are left for the next polls (they stay new), so a portal's first scan doesn't
+        # send thousands of job-page requests to Avature's shared servers at once (Koch: 2,689 jobs).
+        new_ids = [j["id"] for j in listed if j["id"] not in known_ids]
+        allowed = set(new_ids[:DETAILS_PER_FETCH])
 
         async def build(j: dict) -> NormalizedJob | None:
             job = NormalizedJob(
@@ -347,6 +503,8 @@ class AvatureAdapter(Adapter):
             )
             if j["id"] in known_ids:
                 return job
+            if j["id"] not in allowed:
+                return None
             async with sem:
                 try:
                     page = await http_util.get(client, j["url"], follow_redirects=True, retry_statuses=_RETRY)

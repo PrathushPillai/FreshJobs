@@ -18,6 +18,7 @@ from html import escape
 
 from app.config import settings
 from app.models import Job
+from app.pipeline.pay import pay_label
 
 log = logging.getLogger(__name__)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
@@ -177,6 +178,8 @@ def send_alerts_on(user, prefs) -> bool:
     extras = []
     if prefs.alert_min_score:
         extras.append(f"only jobs matching your resume {prefs.alert_min_score}% or better")
+    if getattr(prefs, "alert_min_pay", None):
+        extras.append(f"leaving out jobs that state pay below ${prefs.alert_min_pay // 1000}K a year")
     if prefs.hide_no_sponsor:
         extras.append("leaving out jobs that rule out sponsorship")
     body = (f"<p style='margin:0 0 14px;'>You'll get new jobs for <b>{escape(roles)}</b>, "
@@ -259,6 +262,9 @@ def _job_card(group: list[Job], match: dict | None, now: datetime) -> tuple[str,
     chips = []
     if match:
         chips.append(_match_chip(match["score"]))
+    pay = pay_label(j.pay_min, j.pay_max, j.pay_period)
+    if pay:
+        chips.append(_chip(pay, "#065f46", "#d1fae5"))
     if j.sponsors_text:
         chips.append(_chip("Says it sponsors", "#065f46", "#d1fae5"))
     if j.student_visa == "welcome":
@@ -281,7 +287,7 @@ def _job_card(group: list[Job], match: dict | None, now: datetime) -> tuple[str,
   <div style="margin-top:6px;"><a href="{escape(j.url)}" style="display:inline-block;background:{BRAND};color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:8px 16px;border-radius:999px;">Apply ↗</a></div>
 </td></tr></table></td></tr></table>"""
     text = f"{j.title} | {company} | {_places(group)}" + (f" | posted {posted}" if posted else "") + \
-        (f" | {match['score']}% match" if match else "") + f"\n  {j.url}"
+        (f" | {match['score']}% match" if match else "") + (f" | {pay}" if pay else "") + f"\n  {j.url}"
     return html, text
 
 
@@ -314,4 +320,55 @@ def send_job_alert(user, jobs: list[Job], matches: dict[int, dict]) -> bool:
     sent, _ = send_email(user.email, subject, text, html, _unsubscribe_headers(user), user_id=user.id)
     if sent:
         log.info("Sent an alert with %d jobs to user %d", len(jobs), user.id)
+    return sent
+
+
+# ------------------------------------------------------------------------------------------------ tracker reminders
+
+def build_follow_up_reminder(user, apps, total: int, today) -> tuple[str, str, str]:
+    """(subject, text, html) of the morning email listing tracked applications due a follow-up."""
+    from urllib.parse import quote
+
+    tracker = _url("/?tab=tracker")
+    stop = _url(f"/api/alerts/unsubscribe?token={quote(user.unsubscribe_token or '', safe='')}&what=reminders")
+    rows, lines = [], []
+    for a in apps:
+        days = (today - a.applied_at.date()).days if a.applied_at else None
+        since = f"applied {days} day{'s' if days != 1 else ''} ago" if days is not None else a.status
+        closed = a.job is not None and a.job.closed_at is not None
+        note = " · the posting has closed since" if closed else ""
+        title = (f"<a href='{escape(a.url)}' style='color:{INK};font-weight:700;text-decoration:none;'>{escape(a.title)}</a>"
+                 if a.url else f"<b>{escape(a.title)}</b>")
+        rows.append(f"<tr><td style='padding:10px 0;border-bottom:1px solid #ede9fe;'>{title}<br>"
+                    f"<span style='color:{MUTED};font-size:13px;'>{escape(a.company)} · {escape(since)} · "
+                    f"{escape(a.status)}{escape(note)}</span>"
+                    + (f"<br><span style='font-size:13px;'>Contact: {escape(a.contact)}</span>" if a.contact else "")
+                    + "</td></tr>")
+        lines.append(f"- {a.title} at {a.company} ({since}, {a.status}{note})" + (f" | contact: {a.contact}" if a.contact else ""))
+    more = (f"<p style='margin:8px 0 0;color:{MUTED};font-size:13px;'>…and {total - len(apps)} more in your tracker.</p>"
+            if total > len(apps) else "")
+    body = (f"<p style='margin:0 0 14px;'>It's been about a week since you applied to these. A short, friendly note to "
+            "the recruiter or hiring manager (or a referral) often gets an application read.</p>"
+            f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0'>{''.join(rows)}</table>{more}"
+            f"<p style='margin:20px 0 8px;'>{_button(tracker, 'Open my tracker')}</p>"
+            f"<p style='margin:0;font-size:13px;color:{MUTED};'>In the tracker you can snooze a reminder for a week, "
+            "or mark the application ghosted, rejected or moving forward.</p>")
+    footer = (f"You get these because you track applications on FreshJobs. "
+              f"<a href='{escape(stop)}' style='color:{BRAND};'>Stop follow-up reminders</a>")
+    n = total
+    subject = f"Time to follow up: {n} application{'s' if n != 1 else ''}"
+    text = ("These applications are due a follow-up:\n" + "\n".join(lines)
+            + f"\n\nYour tracker: {tracker}\nStop these reminders: {stop}")
+    html = _layout(f"{apps[0].title} at {apps[0].company} and more are due a follow-up.", subject, body, footer)
+    return subject, text, html
+
+
+def send_follow_up_reminder(user, apps, total: int, today) -> bool:
+    from urllib.parse import quote
+
+    subject, text, html = build_follow_up_reminder(user, apps, total, today)
+    stop = _url(f"/api/alerts/unsubscribe?token={quote(user.unsubscribe_token or '', safe='')}&what=reminders")
+    sent, _ = send_email(user.email, subject, text, html,
+                         {"List-Unsubscribe": f"<{stop}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"},
+                         user_id=user.id)
     return sent

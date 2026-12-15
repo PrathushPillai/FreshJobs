@@ -133,6 +133,7 @@ class JobviteAdapter(Adapter):
                 job.locations = http_util.ld_locations(posting) or job.locations
                 job.posted_at = parse_iso(posting.get("datePosted"))
                 job.remote = job.remote or posting.get("jobLocationType") == "TELECOMMUTE"
+                http_util.set_ld_pay(job, posting)
             else:  # some sites carry no JSON-LD: read the description block (dates aren't shown)
                 m = _DESCRIPTION.search(resp.text)
                 job.description = html_to_text(re.sub(r"<!--.*?-->", " ", m.group(1), flags=re.S)) if m else ""

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { APP_STATUSES, type AppStatus, type Job, type MatchBrief, matchTone, REPEAT_LABELS, STATUS_STYLES, api } from '../api'
 
 /** A checkbox row drawn as a small switch. */
@@ -117,16 +117,81 @@ export function EmployerKindBadge({ kind }: { kind: Job['employer_kind'] }) {
   return null
 }
 
-/** A listing big job sites would refuse: a possible scam (pay to start, deposit our check, interview on Telegram)
- * or commission-only sales recruiting (MLM). Shown with a warning, never hidden unasked; More can hide them. */
-export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | null }) {
+/** A listing big job sites would refuse: a possible scam (pay to start, deposit our check, interview on Telegram),
+ * commission-only sales recruiting (MLM), or one of many word-for-word copies of a posting across cities (location
+ * blasting, backend pipeline/blasting). Shown with a warning, never hidden unasked; More can hide them. */
+export function ListingFlagBadge({ flag }: { flag?: 'scam' | 'mlm' | 'blast' | null }) {
   if (flag === 'scam') {
     return <Badge tone="red" dot title="This posting has a common scam sign: paying to start, depositing a check and sending money on, reshipping packages, or an interview over Telegram or WhatsApp. Honest employers never ask you for money. More → Hide possible scams leaves these out.">Possible scam</Badge>
   }
   if (flag === 'mlm') {
     return <Badge tone="red" dot title="This reads like commission-only sales recruiting (network marketing, 'be your own boss', unlimited income) rather than a salaried job. More → Hide possible scams leaves these out.">Sales recruiting (MLM)</Badge>
   }
+  if (flag === 'blast') {
+    return <Badge tone="amber" dot title="This employer lists this same posting, word for word, in 10 or more places (or a remote job under many towns). Usually that is one opening, or a pool of candidates, behind many listings; Indeed bans it as location blasting. More → Hide possible scams, MLM & mass-posted ads leaves these out.">Same ad in many cities</Badge>
+  }
   return null
+}
+
+/** A university, college or nonprofit research institute: it can file an H-1B any time of year, with no
+ * lottery. "Likely": the law looks at nonprofit status and university ties, which no public file records. */
+export function CapExemptBadge({ on }: { on?: boolean }) {
+  if (!on) return null
+  return <Badge tone="green" dot title="Likely cap-exempt: universities, colleges and nonprofit research institutes can file H-1Bs all year, outside the lottery. Decided from the employer's name and its US Department of Labor industry code; confirm with the employer.">No lottery (likely)</Badge>
+}
+
+/** The employer found clearly more IT jobs this week than in its usual week: it's hiring now. */
+export function MomentumBadge({ m }: { m?: Job['momentum'] }) {
+  if (!m?.surge) return null
+  return <Badge tone="blue" title={`${m.week} new IT jobs found at this employer in the last 7 days; usually about ${m.usual} a week.`}>↑ Hiring: {m.week} new IT jobs this week</Badge>
+}
+
+/** Our history says this job may no longer be filled: open far longer than the employer's jobs usually stay, or the
+ * same title listed again and again. Shown, never hidden. */
+export function StaleBadge({ on }: { on?: boolean }) {
+  if (!on) return null
+  return <Badge tone="amber" dot title="Possibly stale: this job has been open much longer than this employer's jobs usually stay open, or the same title keeps being re-listed. Open it to see why.">Possibly stale</Badge>
+}
+
+/** Posted 180+ days ago and still listed: often an evergreen ad that collects resumes, a role that is hard
+ * to fill, or one that is effectively filled. Best match lists it after recent jobs; shown, never hidden. */
+const OPEN_LONG_DAYS = 180
+export function OpenLongBadge({ job, stale }: { job: Pick<Job, 'listed_at' | 'first_seen_at'>; stale?: boolean }) {
+  const since = job.listed_at ?? job.first_seen_at
+  if (stale || !since) return null
+  const at = new Date(since)
+  if ((Date.now() - at.getTime()) / 86_400_000 < OPEN_LONG_DAYS) return null
+  const month = at.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+  return <Badge tone="amber" dot title="This posting has been up for months. Long-open postings are often evergreen ads that collect resumes, hard-to-fill roles, or jobs that are effectively filled: worth a quick check (or a message to the team) before spending time on it.">Open since {month}</Badge>
+}
+
+/** Its board hasn't listed this job for 14+ days: the board refuses our checks (Workday) or no longer lists it in the
+ * scans we can do, so it may have closed. Shown, never hidden. */
+export function UnseenBadge({ days }: { days?: number | null }) {
+  if (!days) return null
+  return <Badge tone="amber" dot title={`We haven't seen this job on the employer's own job board for ${days} days: the board isn't answering our checks, or doesn't list it any more. It may have closed; the Apply link will tell you.`}>May be closed · unseen {days} days</Badge>
+}
+
+/** The posting's own apply-by date. Within a week it's amber; once passed, the job is still listed by its board
+ * (jobs whose date passed close unless a working board still lists them), so it says so instead of hiding it. */
+export function ApplyByBadge({ date, closed = false }: { date?: string | null; closed?: boolean }) {
+  if (!date) return null
+  const at = new Date(date)
+  const day = at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(at.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })
+  const left = (at.getTime() - Date.now()) / 86_400_000
+  if (left < -1) {
+    if (closed) return <Badge tone="slate" title="The posting's own apply-by date.">Apply by {day}</Badge>
+    return <Badge tone="amber" dot title={`The posting says to apply by ${day}, but its board still lists it, so it may still take applications. It leaves the feed when the board takes it down.`}>Apply-by date passed ({day})</Badge>
+  }
+  return <Badge tone={left < 7 ? 'amber' : 'slate'} title="The posting's own apply-by date: it leaves the feed after that day.">Apply by {day}</Badge>
+}
+
+/** The usual H-1B wage level of the employer's filings for this kind of role. The FY2027 lottery gives a
+ * registration 1 entry at level I up to 4 at level IV. */
+export function WageLevelBadge({ level }: { level?: Job['wage_level'] }) {
+  if (!level) return null
+  const entries = { I: 1, II: 2, III: 3, IV: 4 }[level]
+  return <Badge tone="violet" title={`This employer usually files this kind of role at wage level ${level}: ${entries} lottery ${entries === 1 ? 'entry' : 'entries'} (of 4) in the wage-weighted H-1B lottery. From its past filings (US Department of Labor); your own offer's level decides your entries.`}>Level {level} · {entries}× lottery</Badge>
 }
 
 export function SponsorBadge({ filings }: { filings: number | null }) {
@@ -136,6 +201,20 @@ export function SponsorBadge({ filings }: { filings: number | null }) {
     <Badge tone="violet" dot title={`${filings.toLocaleString()} certified H-1B filings (US Department of Labor data)`}>
       H-1B · {label}
     </Badge>
+  )
+}
+
+/** Puts a job in today's "Apply today" queue, where it gets a tailored resume, cover letter and answers. */
+function AddToApplyToday({ jobId, className }: { jobId: number; className: string }) {
+  const queryClient = useQueryClient()
+  const add = useMutation({
+    mutationFn: () => api.applyAdd(jobId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['apply-today'] }),
+  })
+  return (
+    <button onClick={() => add.mutate()} disabled={add.isPending || add.isSuccess} className={className} title="Prepare a tailored application in the Apply today tab">
+      {add.isSuccess ? '✓ In Apply today' : '🎯 Add to Apply today'}
+    </button>
   )
 }
 
@@ -182,6 +261,7 @@ export function TrackControl({ job, compact = false }: { job: Pick<Job, 'id' | '
           ☆ Save for later
         </button>
       )}
+      {!compact && <AddToApplyToday jobId={job.id} className={secondary} />}
     </div>
   )
 }
@@ -207,14 +287,32 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
     if (!next) onCancelRef.current?.()  // closed without Apply: drop what was staged
     setOpenState(next)
   }
-  // Pills on the right half open their panel leftwards, so it never runs off the screen.
-  const [alignRight, setAlignRight] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  const toggle = () => {
-    const box = ref.current?.getBoundingClientRect()
-    if (box) setAlignRight(box.left > window.innerWidth / 2)
-    setOpen(!open)
-  }
+  const panelRef = useRef<HTMLDivElement>(null)
+  const toggle = () => setOpen(!open)
+  // Keep the panel inside the screen: it opens under the pill and is moved left (or right) by what would
+  // otherwise run off an edge. Choosing a side by the pill's half of the screen still ran off on a phone.
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (!open || !panel) return
+    const place = () => {
+      panel.style.left = '0px'
+      const box = panel.getBoundingClientRect()
+      // clientWidth, not innerWidth: on a phone a panel sticking out widens innerWidth (the page zooms out).
+      const width = document.documentElement.clientWidth
+      const margin = 8
+      let dx = 0
+      if (box.right > width - margin) dx = width - margin - box.right
+      if (box.left + dx < margin) dx = margin - box.left
+      panel.style.left = `${dx}px`
+      // And inside its height: the choices scroll, the Apply row stays in view (a phone's Visa panel ran to
+      // y=1188 of 812; walkthrough 2026-12-13).
+      panel.style.maxHeight = `${Math.max(240, window.innerHeight - box.top - margin)}px`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [open])
   useEffect(() => {
     if (!open) return
     const shut = () => {
@@ -266,11 +364,10 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
       </div>
       {open && (
         <div
-          className={`absolute z-30 mt-2 w-max min-w-60 max-w-[min(24rem,calc(100vw-2rem))] animate-rise rounded-2xl bg-white p-3 shadow-2xl shadow-slate-900/15 ring-1 ring-slate-200 ${
-            alignRight ? 'right-0' : 'left-0'
-          }`}
+          ref={panelRef}
+          className="absolute left-0 z-30 mt-2 flex w-max min-w-[min(15rem,calc(100vw-1rem))] max-w-[min(24rem,calc(100vw-1rem))] animate-rise flex-col rounded-2xl bg-white p-3 shadow-2xl shadow-slate-900/15 ring-1 ring-slate-200"
         >
-          {children}
+          <div className="min-h-0 overflow-y-auto">{children}</div>
           {(onClear || onApply) && (
             <div className="mt-2 flex items-center gap-2 border-t border-slate-100 pt-2">
               {onClear && (
@@ -278,6 +375,7 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
                 <button
                   disabled={!active}
                   onClick={() => {
+                    onCancelRef.current?.()  // drop the staged draft too, or a later Apply elsewhere re-applies it
                     onClear()
                     setOpenState(false)
                   }}

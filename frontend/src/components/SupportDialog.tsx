@@ -42,10 +42,20 @@ export function SupportDialog({ loggedIn, page, onClose }: { loggedIn: boolean; 
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const send = useMutation({ mutationFn: () => api.sendSupport({ topic, message, page, ...(loggedIn ? {} : { email, name }) }) })
+  // Esc, a click outside or ✕ with a message typed: ask first (in the dialog, not a browser pop-up).
+  const [askDiscard, setAskDiscard] = useState(false)
+  const requestClose = () => (message.trim() && !send.isSuccess ? setAskDiscard(true) : onClose())
   const input = 'w-full rounded-xl border-0 bg-slate-50 px-3.5 py-2.5 text-sm ring-1 ring-slate-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500'
 
   return (
-    <Modal title="Contact & support" onClose={onClose}>
+    <Modal title="Contact & support" onClose={requestClose}>
+      {askDiscard && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-200">
+          <span className="flex-1">Discard the message you typed?</span>
+          <button type="button" onClick={onClose} className="rounded-full bg-amber-700 px-3 py-1 font-semibold text-white hover:bg-amber-800">Discard</button>
+          <button type="button" onClick={() => setAskDiscard(false)} className="rounded-full px-3 py-1 font-semibold text-amber-800 hover:bg-amber-100">Keep writing</button>
+        </div>
+      )}
       {send.isSuccess ? (
         <div className="rounded-2xl bg-emerald-50 p-5 text-emerald-900 ring-1 ring-emerald-200">
           <p className="font-display text-lg font-bold">Thanks, we got it ✓</p>
@@ -113,6 +123,7 @@ export function PrivacyDialog({ onClose }: { onClose: () => void }) {
     <Modal title="Privacy" onClose={onClose}>
       <div className="space-y-3 text-sm leading-relaxed text-slate-600">
         <p><b className="text-slate-900">What we keep:</b> your name, email and a hashed password (never the password itself); your roles and settings; your tracker; and, if you upload one, your resume and what we read from it (skills, years, degree), used only to score jobs for you.</p>
+        <p><b className="text-slate-900">AI:</b> match scores are worked out on this server. When you use the ATS check, “Tailor my resume” or “Fix it for me”, your resume text (and, for tailoring, the job posting) is sent to Groq, the AI service that reads and rewords it. Its answers are checked by our code and shown to you before anything is saved; nothing is sent to employers.</p>
         <p><b className="text-slate-900">Who sees it:</b> only you. The portal’s admin sees account activity (sign-ups, logins, alerts sent) to keep the portal running. If they need to look at your account to fix a problem, that look is recorded. Your resume text is never shown to the admin.</p>
         <p><b className="text-slate-900">What we never do:</b> sell or share your data, or email you unless you switch alerts on. Every alert has a one-click unsubscribe.</p>
         <p><b className="text-slate-900">Your control:</b> remove your resume any time in My profile, or delete your whole account under My profile → Account.</p>

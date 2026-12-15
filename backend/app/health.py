@@ -45,7 +45,7 @@ PORTAL_CHECK_HOURS = 24  # how often check_portal.py runs (it signs in and sends
 # A worker writes a heartbeat every 30 s even mid-poll; minutes without one means it died or hangs.
 HEARTBEAT_FAIL_MINUTES = 5
 # How long since a lane's last finished poll is too long (minutes): fast polls every 5, slow and bulk take longer.
-POLL_AGE = {"fast": (25, 60), "slow": (120, 360), "bulk": (180, 480)}  # (warn, fail)
+POLL_AGE = {"fast": (25, 60), "hr": (25, 60), "slow": (120, 360), "workday": (120, 360), "bulk": (180, 480)}  # (warn, fail)
 NEW_JOBS_HOURS = 3  # no new job found in this long means the pollers find nothing
 PLATFORM_MIN_BOARDS = 20  # a platform with at least this many boards...
 PLATFORM_FAILING_SHARE = 0.4  # ...failing this share at once is a platform-wide problem (outage, block, API change)
@@ -186,6 +186,21 @@ def check_lanes(now: datetime) -> list[Check]:
             level, detail = "warn", detail + " (many boards failing)"
         out.append(Check(f"{lane} polls", level, detail, {k: last.get(k) for k in
                                                           ("sources", "errors", "new_jobs", "cut_short")}))
+    # The backend restarts a stuck worker by itself (lanes._supervise). Once is repaired; again within 12 hours
+    # means the same thing keeps getting stuck, which needs a person.
+    from app.lanes import recent_restarts
+
+    restarts = recent_restarts(now)
+    if restarts:
+        per_lane: dict[str, int] = {}
+        for e in restarts:
+            per_lane[e["lane"]] = per_lane.get(e["lane"], 0) + 1
+        repeat = {lane: k for lane, k in per_lane.items() if k >= 2}
+        last = restarts[-1]
+        detail = (f"stuck workers restarted in 12 h: " + ", ".join(f"{lane} {k}x" for lane, k in per_lane.items())
+                  + f" (last: {last['lane']}, {last['why']})")
+        out.append(Check("self-repair", "warn" if repeat else "ok",
+                         detail + (" - the same lane keeps getting stuck" if repeat else ""), {"restarts": restarts}))
     return out
 
 
@@ -244,7 +259,8 @@ def check_platform_freshness(session, now: datetime) -> Check:
         if len(values) >= 5 and median > limit:
             stale.append(f"{ats} ({median:.0f} h)")
     if stale:
-        return Check("platform freshness", "warn", "boards not checked for hours on: " + ", ".join(stale))
+        return Check("platform freshness", "warn", "boards not checked for hours on: " + ", ".join(stale),
+                     {"platforms": [x.split(" (")[0] for x in stale]})
     return Check("platform freshness", "ok", f"every platform's boards checked within {FRESHNESS_WARN_HOURS} h")
 
 
@@ -340,18 +356,27 @@ _JUNK_TITLE = re.compile(r"&[a-z]{2,8};|&#\d+;|<[a-z/][^>]*>|\{\{|\bundefined\b|
 
 
 FEED_SAMPLE = 2000  # the newest visible jobs the content checks read
-FLOOD_SHARE = 0.08  # one source with more than this share of the newest jobs is flooding the feed
+FLOOD_SHARE = 0.08  # one employer with more than this share of the newest jobs, mostly copies, is flooding the feed
+FLOOD_DISTINCT_TITLES = 0.5  # "mostly copies": fewer different titles than half its jobs
+FLOOD_MAX_SHARE = 0.3  # past this share it's a flood even with all different titles
 FOREIGN_ALLOWED = 3  # jobs abroad in the US feed (the location rules missed a format)
 DUPLICATES_ALLOWED = 5  # one posting shown twice (from two sources)
 SLUG_NAME_SHARE = 0.15  # employers shown by a board's code name ("Tjx", "Acadiahealthcare")
+BLAST_SAMPLE_COPIES = 5  # an employer with this many same-title jobs among the newest is checked for blasting
+BLAST_FEED_MIN = 20  # copies of one employer's blasted postings among the newest US jobs that warn
+CODE_NAME_MIN = 14  # a one-word board name this long that is just its slug ("Sanmaremployeeopenings") is a code name
+COPY_BOARD_PAIRS = 3  # two boards under different employers sharing this many (title, place) among the newest jobs
+REOPEN_HOURS = 24
+REOPEN_TOTAL_WARN = 3000  # jobs reopened in REOPEN_HOURS (closed by a scan, then listed again): scans missing jobs
+REOPEN_BOARD_WARN = 300  # ...or this many on one board
 
 
 def _feed_sample(session) -> list:
     """The newest jobs the US feed shows, as people see them."""
     return session.execute(text(
         "SELECT j.id, j.title, j.url, j.location, j.remote, j.company_key, j.company_name, j.company_id, "
-        "c.name, c.slug, c.ats FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
-        "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.us_eligible = 1 "
+        "c.name, c.slug, c.ats, j.baseline, j.listing_flag FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
+        "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.us_eligible = 1 AND j.it_role IS NOT 'other' "
         "ORDER BY j.first_seen_at DESC LIMIT :n"), {"n": FEED_SAMPLE}).all()
 
 
@@ -359,8 +384,8 @@ def check_feed_content(session) -> list[Check]:
     """What people actually see, read the way a person would: the newest jobs in the US feed.
 
     Code tests use made-up jobs and the portal check only proves the pages answer; these catch bad data:
-    junk titles, places abroad in the US feed, one posting shown twice, one source flooding the feed, and
-    employers shown by a board's code name.
+    junk titles, places abroad in the US feed, one posting shown twice, one source flooding the feed, one
+    employer's posting copied across many places (location blasting), and employers shown by a board's code name.
     """
     from app.pipeline.dedupe import same_posting
     from app.pipeline.filters import is_us_location
@@ -399,26 +424,344 @@ def check_feed_content(session) -> list[Check]:
                      + (f", e.g. {dups[0][1]!r} at {dups[0][2]} (job {dups[0][0]})" if dups else ""),
                      {"examples": dups[:10]}))
 
-    per_source: dict[int, int] = {}
-    for r in rows:
-        per_source[r.company_id] = per_source.get(r.company_id, 0) + 1
-    top_id, top = max(per_source.items(), key=lambda kv: kv[1])
-    top_name = next(r.company_name or r.name for r in rows if r.company_id == top_id)
-    multi = next(r.ats for r in rows if r.company_id == top_id) in _MULTI_EMPLOYER
-    flood = n >= 200 and top / n > FLOOD_SHARE and not multi  # shares mean little in a small feed
-    out.append(Check("one source flooding", "warn" if flood else "ok",
-                     f"the busiest source, {top_name}, has {top} of the newest {n} jobs ({top / n:.0%})", {"source": top_id}))
+    out.append(_copy_boards(rows, normalize_title))
+
+    # Per employer: a single-employer board counts as itself, and a multi-employer source (JazzHR, Workable,
+    # SimplifyJobs...) counts per employer it lists. Counting per source exempted those sources entirely and named
+    # the flood after whichever employer came first: on 2026-11-17 JazzHR's daily batch (1,331 of the newest 2,000
+    # jobs, thousands of employers) showed as "Mobomo, LLC has 67%", marked ok, while Mobomo had 2 jobs.
+    # Only jobs found as new: a board's first scan lists everything it already had (Join Parachute, a plasma-center
+    # chain added 2026-11-19: 492 jobs in 77 towns at once, all baseline), which isn't the employer flooding the feed.
+    per_employer: dict[tuple, list] = {}
+    for r in (r for r in rows if not getattr(r, "baseline", False)):
+        key = (("employer", r.company_key or (r.company_name or "").lower()) if r.ats in _MULTI_EMPLOYER
+               else ("board", r.company_id))
+        per_employer.setdefault(key, []).append(r)
+    if not per_employer:
+        out.append(Check("one source flooding", "ok", f"none of the newest {n} jobs is new (first scans only)"))
+    else:
+        top_key, top_rows = max(per_employer.items(), key=lambda kv: len(kv[1]))
+        top, first = len(top_rows), top_rows[0]
+        top_name = first.company_name or first.name
+        via = f" (via {first.name})" if top_key[0] == "employer" else ""
+        # A flood is one employer's copies: AO Garcia Agency's 3,156 jobs were 156 roles blasted across towns
+        # (2026-11-15). A big employer posting many different jobs isn't: Allied Universal's 303 new jobs in one
+        # check had 290 titles (2026-11-18). Past FLOOD_MAX_SHARE it warns whatever the titles.
+        titles = len({normalize_title(r.title or "") for r in top_rows})
+        copies = titles / top < FLOOD_DISTINCT_TITLES
+        flood = n >= 200 and (top / n > FLOOD_MAX_SHARE or (top / n > FLOOD_SHARE and copies))
+        out.append(Check("one source flooding", "warn" if flood else "ok",
+                         f"the busiest employer, {top_name}{via}, has {top} of the newest {n} jobs ({top / n:.0%}, "
+                         f"{titles} different titles)",
+                         {"source": first.company_id, "employer": top_name}))
+
+    out.append(check_blasting(session, rows))
+    out.append(check_salaries(session, rows))
 
     # Boards still named after their slug that source_names hasn't asked for a real name yet ("Viatris" may be the
     # real name: once asked, a board counts as named either way).
+    # A long one-word name that is just the slug is a code name even after asking ("Sanmaremployeeopenings",
+    # "Corporatecareers Aus" is two words and stays with the asked rule): the audit of 2026-12-13 found 33 such boards.
     asked = {k for (k,) in session.execute(text("SELECT company_key FROM probe_cache WHERE company_key LIKE 'name:%'"))}
     slug_named = [r for r in rows if r.ats not in _MULTI_EMPLOYER and r.company_name == r.name == name_from_slug(r.slug)
-                  and f"name:{r.company_id}" not in asked]
+                  and (f"name:{r.company_id}" not in asked or _code_name(r.name))]
     share = len(slug_named) / n
     out.append(Check("employer names", "warn" if n >= 200 and share > SLUG_NAME_SHARE else "ok",
                      f"{len(slug_named)} of the newest {n} jobs show the employer by a board's code name ({share:.0%})"
                      + (f", e.g. {slug_named[0].name!r}" if slug_named else "")))
     return out
+
+
+def _code_name(name: str) -> bool:
+    return bool(name) and " " not in name.strip() and len(name) >= CODE_NAME_MIN and name[1:].islower()
+
+
+def _copy_boards(rows, normalize_title) -> Check:
+    """One employer's jobs tracked twice under different names (dedupe matches by employer name, so neither copy is
+    hidden): two single-employer boards whose newest jobs share the same title in the same place again and again.
+    The audit of 2026-12-13 found Goldman Sachs, Urban Outfitters, Extreme Networks and Allied Universal this way;
+    the duplicates check (same employer only) couldn't see them."""
+    multi = _multi_employer()
+    by_posting: dict[tuple, set] = {}
+    names: dict[int, str] = {}
+    for r in rows:
+        if r.ats in multi or not r.location:
+            continue
+        names[r.company_id] = r.company_name or r.name
+        by_posting.setdefault((normalize_title(r.title or ""), r.location.strip().lower()), set()).add(
+            (r.company_id, r.company_key))
+    pairs: dict[tuple, int] = {}
+    for boards in by_posting.values():
+        boards = sorted(boards)
+        for i, (a, ka) in enumerate(boards):
+            for b, kb in boards[i + 1:]:
+                if ka != kb:
+                    pairs[(a, b)] = pairs.get((a, b), 0) + 1
+    copies = sorted(((n, a, b) for (a, b), n in pairs.items() if n >= COPY_BOARD_PAIRS), reverse=True)
+    if not copies:
+        return Check("copy boards", "ok", f"no two employers share {COPY_BOARD_PAIRS}+ of the same postings among "
+                                          f"the newest {len(rows)} jobs")
+    shown = [f"{names[a]} (board {a}) and {names[b]} (board {b}): {n}" for n, a, b in copies[:3]]
+    return Check("copy boards", "warn", "boards that look like one employer under two names, same title and place: "
+                 + "; ".join(shown), {"pairs": [[a, b, n] for n, a, b in copies[:10]]})
+
+
+def _event_id_at(session, when: datetime) -> int:
+    """The first job_events id at or after `when` (ids grow with time): a binary search by id, ~20 lookups."""
+    lo = 1
+    hi = session.execute(text("SELECT coalesce(max(id), 0) + 1 FROM job_events")).scalar()
+    target = when.replace(tzinfo=None).isoformat(sep=" ")
+    while lo < hi:
+        mid = (lo + hi) // 2
+        at = session.execute(text("SELECT at FROM job_events WHERE id >= :i ORDER BY id LIMIT 1"), {"i": mid}).scalar()
+        if at is None or str(at) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def check_reopens(session, now: datetime) -> Check:
+    """Jobs a scan closed and a later scan listed again. A few are normal (a job re-posted); thousands mean scans
+    that miss jobs: a listing cap read in no fixed order (Allied Universal's iCIMS portal, 5,424 in a day) or
+    full scans that stop early (Wipro's SuccessFactors site, 2,663), found by hand on 2026-12-13 (136,750 reopens
+    in 11 days). The reopens are counted index-only (ix_job_events_kind_job); only they are joined to boards."""
+    start = _event_id_at(session, now - timedelta(hours=REOPEN_HOURS))
+    rows = session.execute(text(
+        "SELECT c.id, c.name, c.ats, count(*) FROM job_events e INDEXED BY ix_job_events_kind_job "
+        "JOIN jobs j ON j.id = e.job_id JOIN companies c ON c.id = j.company_id "
+        "WHERE e.kind = 'reopened' AND e.id >= :start GROUP BY c.id ORDER BY 4 DESC"), {"start": start}).all()
+    total = sum(r[3] for r in rows)
+    top = [f"{r[1]} ({r[2]}, board {r[0]}): {r[3]:,}" for r in rows[:3]]
+    bad = total >= REOPEN_TOTAL_WARN or (rows and rows[0][3] >= REOPEN_BOARD_WARN)
+    return Check("reopened jobs", "warn" if bad else "ok",
+                 f"{total:,} jobs reopened in {REOPEN_HOURS} h" + (", most on " + "; ".join(top) if top else "")
+                 + (" (scans missing jobs: closed, then listed again)" if bad else ""),
+                 {"total": total, "boards": [[r[0], r[1], r[3]] for r in rows[:10]]})
+
+
+COPY_STEP_MAX_HOURS = 48
+
+
+def check_copy_board_step(session, now: datetime) -> Check:
+    """The nightly search for boards tracked twice (pipeline/copy_boards): its last summary, and a warning when it
+    hasn't run for two nights (the hourly upkeep stopped, or the step keeps failing)."""
+    from app.models import ProbeCache
+    from app.pipeline.copy_boards import LAST
+
+    row = session.get(ProbeCache, LAST)
+    if row is None:
+        return Check("same-board copies", "skip", "the nightly search hasn't run yet")
+    hours = (now - row.probed_at).total_seconds() / 3600
+    late = hours > COPY_STEP_MAX_HOURS
+    return Check("same-board copies", "warn" if late else "ok",
+                 (f"the nightly search last ran {hours:.0f} h ago: " if late else "last night: ") + (row.found or ""),
+                 {"hours": round(hours, 1)})
+
+
+def check_nightly_ai_boards(session, now: datetime) -> Check:
+    """The nightly store-board and AI staffing reviews (pipeline/store_boards, staffing_review): last summaries."""
+    from app.models import ProbeCache
+    from app.pipeline.staffing_review import LAST
+
+    parts = []
+    staffing = session.get(ProbeCache, LAST)
+    if staffing is not None:
+        parts.append(f"staffing review {(now - staffing.probed_at).total_seconds() / 3600:.0f} h ago: {staffing.found}")
+    stores = session.execute(text("SELECT found FROM probe_cache WHERE company_key >= 'stores-run:' "
+                                  "AND company_key < 'stores-run;' ORDER BY company_key DESC LIMIT 1")).scalar()
+    if stores:
+        parts.append(f"store boards: {stores}")
+    if not parts:
+        return Check("board AI reviews", "skip", "not run yet")
+    return Check("board AI reviews", "ok", "; ".join(parts))
+
+
+def check_board_review(session, now: datetime) -> Check:
+    """New boards checked by rule after their first scan (pipeline/board_review): what it last switched off."""
+    from app.models import ProbeCache
+    from app.pipeline.board_review import LAST
+
+    row = session.get(ProbeCache, LAST)
+    if row is None:
+        return Check("new-board review", "skip", "no new board reviewed yet")
+    hours = (now - row.probed_at).total_seconds() / 3600
+    return Check("new-board review", "ok", f"{hours:.0f} h ago: {row.found or ''}", {"hours": round(hours, 1)})
+
+
+def check_blasting(session, rows) -> Check:
+    """Location blasting among the newest US jobs: one employer's posting copied word for word across many places
+    (pipeline/blasting, by description hash; the flooding check above goes by titles and share). AO Garcia Agency
+    (2026-11-15) and Syms Strategic Group (2026-12-03) were found by hand. Employers with BLAST_SAMPLE_COPIES
+    same-title jobs in the sample are checked over all their open jobs (index-only, then those copies' descriptions);
+    one with BLAST_FEED_MIN copies in the sample warns. The upkeep flags the copies ("Same ad in many cities");
+    poller.BLOCKED_EMPLOYERS blocks an employer for good."""
+    from collections import Counter, defaultdict
+
+    from app.pipeline import blasting
+
+    n = len(rows)
+    titles: dict[str, Counter] = defaultdict(Counter)
+    for r in rows:
+        if r.company_key:
+            titles[r.company_key][blasting.title_key(r.title or "")] += 1
+    keys = sorted(k for k, c in titles.items() if max(c.values()) >= BLAST_SAMPLE_COPIES)
+    blasts = blasting.find_blasts(session, keys) if keys else []
+    copies = {j: b for b in blasts for j in b.job_ids}
+    # Copies already flagged "blast" carry the amber "Same ad in many cities" badge and More can hide them: the
+    # rule did its job, so they don't warn every 12 hours (Geeks On Site, 2026-12-14). Only unflagged copies do.
+    badged = Counter(r.company_key for r in rows if r.id in copies and r.listing_flag == "blast")
+    in_feed = Counter(r.company_key for r in rows if r.id in copies and r.listing_flag != "blast")
+    if not in_feed:
+        note = (f"; {sum(badged.values())} badged copies of {len(badged)} employer(s) (\"Same ad in many cities\")"
+                if badged else "")
+        return Check("location blasting", "ok", f"no employer lists one posting in many places among the newest {n} jobs{note}")
+    key, k = in_feed.most_common(1)[0]
+    mine = [b for b in blasts if b.company_key == key]
+    big = max(mine, key=lambda b: len(b.job_ids))
+    name = big.company_name or key
+    return Check("location blasting", "warn" if k >= BLAST_FEED_MIN else "ok",
+                 f"{name} lists the same posting in many places: {k} of the newest {n} US jobs are copies "
+                 f"({len(mine)} postings, e.g. {big.title!r} {len(big.job_ids)} times in {big.places} places; "
+                 f"{big.reason})", {"employer": name, "company_key": key, "copies_in_feed": k,
+                                     "postings": len(mine), "copies": sum(len(b.job_ids) for b in mine)})
+
+
+SALARY_MIN_WITH_PAY = 100  # jobs with pay text in the sample before the overall share means anything
+SALARY_BAD_SHARE = 0.05  # of the jobs with pay text, this share implausible warns
+SALARY_PLATFORM_MIN = 20  # a platform with this many jobs with pay text in the sample...
+SALARY_PLATFORM_BAD_SHARE = 0.5  # ...and this share of them implausible: that platform's text is read wrong
+
+
+def check_salaries(session, rows) -> Check:
+    """Salary sanity over the newest US jobs. Jobs carry no structured salary (no adapter saves one), so this reads
+    the pay written in their descriptions (pipeline/pay: "$120,000 - $150,000 per year", "$45/hr"), normalized to a
+    year, and counts what can't be right: low above high, an hourly figure the size of a salary or the reverse, a
+    year's pay under $10k or over $2M. Employers' own typos ("$141,000-$208,00") are a steady ~0.5%; a platform whose
+    pay is mostly implausible means its descriptions are converted wrong (numbers merged or cut when HTML is turned
+    into text), which garbles what people read."""
+    from app.pipeline.pay import pay_problem
+
+    ids = [r.id for r in rows]
+    ats = {r.id: r.ats for r in rows}
+    descriptions: dict[int, str] = {}
+    for i in range(0, len(ids), 500):  # by id, in batches: only the sample's own rows
+        batch = ids[i:i + 500]
+        marks = ",".join(f":i{k}" for k in range(len(batch)))
+        descriptions.update(session.execute(text(f"SELECT id, description FROM jobs WHERE id IN ({marks})"),
+                                            {f"i{k}": v for k, v in enumerate(batch)}).all())
+    with_pay: dict[str, int] = {}
+    bad: dict[str, list] = {}
+    for jid in ids:
+        found, problem = pay_problem(descriptions.get(jid))
+        if not found:
+            continue
+        with_pay[ats[jid]] = with_pay.get(ats[jid], 0) + 1
+        if problem:
+            bad.setdefault(ats[jid], []).append((jid, found[0].text.strip(), problem))
+    n_pay, n_bad = sum(with_pay.values()), sum(len(v) for v in bad.values())
+    examples = [e for v in bad.values() for e in v][:10]
+    platforms = sorted(((p, len(v), with_pay[p]) for p, v in bad.items()
+                        if with_pay[p] >= SALARY_PLATFORM_MIN and len(v) / with_pay[p] >= SALARY_PLATFORM_BAD_SHARE),
+                       key=lambda t: -t[1])
+    detail = (f"{n_pay} of the newest {len(rows)} US jobs state pay in the description (no structured salary is "
+              f"saved); {n_bad} of them implausible")
+    if examples:
+        detail += f", e.g. {examples[0][1]!r} ({examples[0][2]}, job {examples[0][0]})"
+    level = "ok"
+    if platforms:
+        level = "warn"
+        detail += "; mostly implausible on: " + ", ".join(f"{p} ({b} of {w})" for p, b, w in platforms)
+    elif n_pay >= SALARY_MIN_WITH_PAY and n_bad / n_pay > SALARY_BAD_SHARE:
+        level = "warn"
+        detail += f" ({n_bad / n_pay:.0%}; worst: " + ", ".join(
+            f"{p} {len(v)}" for p, v in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:3]) + ")"
+    return Check("salary sanity", level, detail, {"with_pay": n_pay, "implausible": n_bad, "examples": examples,
+                                                  "platforms": [list(p) for p in platforms]})
+
+
+DRIFT_RECENT_HOURS = 24  # new jobs found in this long...
+DRIFT_BASELINE_DAYS = 7  # ...against the same platform's new jobs in the days before
+DRIFT_SAMPLE = 6000  # at most this many jobs read per window (evenly spread over its ids)
+DRIFT_MIN_JOBS = 40  # a platform needs this many new jobs in both windows
+DRIFT_MIN_BASELINE = 0.6  # a field this platform usually fills on this share of its new jobs...
+DRIFT_DROP = 0.5  # ...now filled on under this fraction of that share: its adapter stopped reading it
+# What each derived field means for a job. A non-IT job's description is dropped on purpose once read
+# (poller.drop_description_if_not_it: described 1 -> NULL), so a job came with one unless described is 0.
+DRIFT_FIELDS = {"described": "a description", "place": "a parsed place", "posted": "the source's posting date",
+                "it_role": "an IT-role label", "pay": "stated pay"}  # pay: Ashby/Greenhouse/Lever fields, or text
+
+
+CATCH_UP_DAYS = 1
+
+
+def _drift_window(session, start: datetime, end: datetime) -> dict[str, dict[str, int]]:
+    """Per platform: how many jobs, and how many of them have each of DRIFT_FIELDS, over open new jobs (not a board's first
+    scan, not labelled non-IT) found between start and end. Ids come index-only from ix_jobs_by_found_v2; then at most DRIFT_SAMPLE rows,
+    evenly spread, are read by id in batches, and their places index-only from ix_job_locations_job_place."""
+    ids = [i for (i,) in session.execute(text(
+        "SELECT id FROM jobs INDEXED BY ix_jobs_by_found_v2 WHERE closed_at IS NULL AND is_repost = 0 "
+        "AND first_seen_at >= :a AND first_seen_at < :b AND it_role IS NOT 'other'"),  # it_role is in the index
+        {"a": start.strftime("%Y-%m-%d %H:%M:%S"), "b": end.strftime("%Y-%m-%d %H:%M:%S")})]
+    if len(ids) > DRIFT_SAMPLE:
+        step = len(ids) / DRIFT_SAMPLE
+        ids = [ids[int(k * step)] for k in range(DRIFT_SAMPLE)]
+    out: dict[str, dict[str, list[int]]] = {}
+    for i in range(0, len(ids), 500):
+        batch = ids[i:i + 500]
+        marks = ",".join(f":i{k}" for k in range(len(batch)))
+        params = {f"i{k}": v for k, v in enumerate(batch)}
+        rows = session.execute(text(
+            "SELECT j.id, c.ats, j.described, j.posted_at, j.it_role, j.baseline, j.pay_year, "
+            "julianday(j.first_seen_at) - julianday(j.listed_earliest) FROM jobs j "
+            f"JOIN companies c ON c.id = j.company_id WHERE j.id IN ({marks})"), params).all()
+        placed = {i for (i,) in session.execute(text(
+            f"SELECT DISTINCT job_id FROM job_locations INDEXED BY ix_job_locations_job_place WHERE job_id IN ({marks})"),
+            params)}
+        for jid, ats, described, posted, role, baseline, pay, gap_days in rows:
+            # Non-IT jobs are hidden from the feed and keep no description on purpose; one employer's burst of
+            # them (Starbucks' 1,119 store jobs at once, read 300 descriptions a fetch) is not an adapter breaking.
+            # Nor is a board catching up after days without a good check (Koch's and NVA's Avature search pages,
+            # fixed 2026-12-13, saved 1,113 undated jobs the next day): found after a gap of over a day.
+            if baseline or role == "other" or (gap_days is not None and gap_days > CATCH_UP_DAYS):
+                continue
+            f = out.setdefault(ats, {k: 0 for k in ("jobs", *DRIFT_FIELDS)})
+            f["jobs"] += 1
+            f["described"] += described is None or bool(described)
+            f["place"] += jid in placed
+            f["posted"] += posted is not None
+            f["it_role"] += role is not None
+            f["pay"] += pay is not None
+    return out
+
+
+def check_derived_drift(session, now: datetime) -> Check:
+    """Per-platform drift of derived fields: for each platform, the share of its new jobs in the last
+    DRIFT_RECENT_HOURS that have a description, a parsed place, the source's posting date and an IT-role label,
+    against its own share in the DRIFT_BASELINE_DAYS before. A sharp drop on one platform means its adapter quietly
+    stopped reading a field (the ATS changed its JSON): jobs still arrive, so the volume and failure checks stay
+    green, but they show with no text, no place or no date."""
+    recent = _drift_window(session, now - timedelta(hours=DRIFT_RECENT_HOURS), now)
+    start = now - timedelta(hours=DRIFT_RECENT_HOURS)
+    before = _drift_window(session, start - timedelta(days=DRIFT_BASELINE_DAYS), start)
+    drops, compared = [], 0
+    for ats, now_f in sorted(recent.items()):
+        was_f = before.get(ats)
+        if not was_f or now_f["jobs"] < DRIFT_MIN_JOBS or was_f["jobs"] < DRIFT_MIN_JOBS:
+            continue
+        compared += 1
+        of = now_f["jobs"]
+        for name in DRIFT_FIELDS:
+            share, usual = now_f[name] / of, was_f[name] / was_f["jobs"]
+            if usual >= DRIFT_MIN_BASELINE and share < usual * DRIFT_DROP:
+                drops.append({"platform": ats, "field": name, "now": round(share, 3), "usual": round(usual, 3),
+                              "jobs": of})
+    if drops:
+        return Check("derived fields", "warn", "new jobs suddenly missing a field: " + "; ".join(
+            f"{d['platform']} {DRIFT_FIELDS[d['field']]} on {d['now']:.0%} of {d['jobs']} (usually {d['usual']:.0%})"
+            for d in drops), {"drops": drops, "platforms": sorted({d["platform"] for d in drops})})
+    return Check("derived fields", "ok", f"{compared} platforms with enough new jobs fill description, place, posting "
+                 f"date and IT label as in the last {DRIFT_BASELINE_DAYS} days", {"compared": compared})
 
 
 def _multi_employer() -> set[str]:
@@ -492,6 +835,11 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks.append(check_volume(session, now))
             checks.append(check_email(session, now))
             checks += check_feed_content(session)
+            checks.append(check_derived_drift(session, now))
+            checks.append(check_reopens(session, now))
+            checks.append(check_copy_board_step(session, now))
+            checks.append(check_board_review(session, now))
+            checks.append(check_nightly_ai_boards(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)
@@ -500,7 +848,37 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
     portal = check_portal(previous, now, force_portal)
     if portal:
         checks.append(portal)
-    return [c for c in checks if c.level != "skip"]
+    return _one_alert_per_incident([c for c in checks if c.level != "skip"])
+
+
+def _one_alert_per_incident(checks: list[Check]) -> list[Check]:
+    """An employer flooding the feed with copies of a posting warns once, as "location blasting". A platform-wide
+    outage (Workday's block, 2026-11-16 on) also shows as stale boards on that platform and as a
+    slow lane that can't keep up. Those follow from the "job platforms" warning, which stays the one alert: before,
+    all three emailed every 12 hours for the same outage. Another platform going stale, or a lane falling behind
+    with no platform-wide outage in its lane, still warns."""
+    from app.sources import ADAPTERS
+
+    # An employer blasting one posting across towns is usually also the busiest employer: one warning, not two.
+    blast = next((c for c in checks if c.name == "location blasting" and c.level == "warn"), None)
+    for c in checks:
+        if blast and c.name == "one source flooding" and c.level == "warn" and \
+                c.data.get("employer") == blast.data.get("employer"):
+            c.level, c.detail = "ok", c.detail + " (part of the location blasting warning)"
+    outage = next((c for c in checks if c.name == "job platforms" and c.level == "warn"), None)
+    if outage is None:
+        return checks
+    failing = {p[0] for p in outage.data.get("platforms", [])}
+    lanes_hit = {getattr(ADAPTERS.get(ats), "lane", "fast") for ats in failing}
+    for c in checks:
+        if c.level != "warn":
+            continue
+        # A platform refusing most requests also saves new jobs without details (Workday's 429s on detail pages).
+        if c.name in ("platform freshness", "derived fields") and set(c.data.get("platforms", [])) <= failing:
+            c.level, c.detail = "ok", c.detail + " (part of the job platforms outage)"
+        elif c.name.endswith(" polls") and c.name.split()[0] in lanes_hit and c.detail.endswith("(the lane can't keep up)"):
+            c.level, c.detail = "ok", c.detail + " (part of the job platforms outage)"
+    return checks
 
 
 def _problems(checks: list[Check], since: dict, now: datetime) -> list[Check]:

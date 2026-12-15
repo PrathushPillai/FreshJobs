@@ -206,6 +206,63 @@ def pcsx_pages(positions: list[dict]):
     return handler
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_partial_scan_reads_newest_first():
+    positions = [ms_position(i) for i in range(30)]
+    search = respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(200, json=MS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        await ADAPTERS["microsoft"].fetch(client, "United States", full=False,
+                                          known_ids={str(p["id"]) for p in positions})
+    assert search.call_count == 2  # stops after MIN_PARTIAL_PAGES of known jobs
+    assert all(c.request.url.params["sort_by"] == "timestamp" for c in search.calls)
+
+
+@pytest.fixture(autouse=True)
+def no_eightfold_spacing(monkeypatch):
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "REQUEST_SPACING", 0.0)
+    monkeypatch.setattr(eightfold, "_spacers", {})
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_refused_details_keep_the_job_and_pause_the_host(no_eightfold_spacing, monkeypatch):
+    """2026-12-02: Northrop Grumman refused details after ~300 quick requests, and each refused job was dropped
+    (64 of 3,611 kept). Now the job is saved without a description, and the refusal pauses the host."""
+    import time
+
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "DETAILS_PER_FETCH", 3)
+    positions = [ms_position(i) for i in range(10)]
+    respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    detail = respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(405))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=set())
+    assert len(jobs) == 10 and all(j.description == "" for j in jobs)
+    assert detail.call_count <= 3  # stops asking once refused (and never more than DETAILS_PER_FETCH)
+    sp = next(iter(eightfold._spacers.values()))
+    assert sp._paused_until > time.monotonic() + 60
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_eightfold_reads_at_most_details_per_fetch(no_eightfold_spacing, monkeypatch):
+    from app.sources import eightfold
+
+    monkeypatch.setattr(eightfold, "DETAILS_PER_FETCH", 4)
+    positions = [ms_position(i) for i in range(10)]
+    respx.get(f"{MS}/search").mock(side_effect=pcsx_pages(positions))
+    detail = respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(200, json=MS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=set())
+    assert len(jobs) == 10 and detail.call_count == 4
+    assert sum(1 for j in jobs if j.description) == 4
+
+
 def test_eightfold_helpers():
     assert eightfold_slug("paypal|paypal.com") == ("paypal.eightfold.ai", "paypal.com", "")
     assert eightfold_slug("qualcomm|qualcomm.com|United States") == ("qualcomm.eightfold.ai", "qualcomm.com", "United States")
@@ -226,7 +283,8 @@ async def test_microsoft_lists_newest_and_fetches_new_details():
         jobs = await ADAPTERS["microsoft"].fetch(client, "United States", full=True, known_ids=known)
     assert search.call_count == 2 and detail.call_count == 1
     params = search.calls[0].request.url.params
-    assert params["domain"] == "microsoft.com" and params["location"] == "United States" and params["sort_by"] == "timestamp"
+    # a full scan reads every page unsorted (sorted deep pages got 405 and overlapped at Northrop Grumman)
+    assert params["domain"] == "microsoft.com" and params["location"] == "United States" and "sort_by" not in params
     assert detail.calls[0].request.url.params["position_id"] == "1970393557050135"
     assert len(jobs) == 15
     job = next(j for j in jobs if j.external_id == "1970393557050135")
@@ -281,11 +339,13 @@ async def test_eightfold_falls_back_to_v2_api():
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_eightfold_skips_new_job_whose_detail_fails():
+async def test_eightfold_keeps_new_job_whose_detail_fails():
+    # saved without a description (enrichment asks for it later); before 2026-12-02 the job was dropped
     respx.get(f"{MS}/search").mock(side_effect=pcsx_pages([MS_POSITION]))
     respx.get(f"{MS}/position_details").mock(return_value=httpx.Response(500))
     async with httpx.AsyncClient() as client:
-        assert await ADAPTERS["microsoft"].fetch(client, "United States") == []
+        jobs = await ADAPTERS["microsoft"].fetch(client, "United States")
+    assert [j.external_id for j in jobs] == ["1970393557050135"] and jobs[0].description == ""
 
 
 # --- Google ------------------------------------------------------------------------------------
@@ -489,6 +549,24 @@ async def test_oracle_hcm_partial_reads_first_page_and_skips_withdrawn_jobs():
     assert len(jobs) == 399  # the unknown one had no detail (withdrawn): skipped
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_oracle_hcm_first_scan_describes_only_the_newest_jobs(monkeypatch):
+    """Marriott's ~10,000-job first scan never fit in a slow pass (2026-12-06): the newest DETAILS_PER_FETCH new
+    jobs get a description, the rest are saved without one for enrichment."""
+    from app.sources import oracle_hcm
+
+    monkeypatch.setattr(oracle_hcm, "DETAILS_PER_FETCH", 50)
+    reqs = [ora_req(i) for i in range(300)]
+    respx.get(f"{ORA_HOST}/recruitingCEJobRequisitions").mock(side_effect=ora_list(reqs, 300))
+    detail = respx.get(f"{ORA_HOST}/recruitingCEJobRequisitionDetails").mock(return_value=httpx.Response(200, json=ORA_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["oracle_hcm"].fetch(client, "jpmc.fa.oraclecloud.com|CX_1001", full=True, known_ids=set())
+    assert detail.call_count == 50 and len(jobs) == 300
+    asked = {c.request.url.params["finder"].split('"')[1] for c in detail.calls}
+    assert asked == {str(1000 + i) for i in range(50)}  # the first (newest) 50 in the list
+
+
 # --- iCIMS -------------------------------------------------------------------------------------
 
 ICIMS_LIST = """
@@ -559,6 +637,42 @@ async def test_icims_pages_and_reads_json_ld():
     assert job.url == "https://careers-peraton.icims.com/jobs/173168/senior-manager%2c-contracts-administration/job"
     other = next(j for j in jobs if j.external_id == "173139")
     assert other.locations == ["US-MD-Greenbelt"] and other.url == "https://careers-peraton.icims.com/jobs/173139/job"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_icims_portal_redirecting_away_reads_its_sitemap():
+    """Atlassian's portal: the search page is only a JS redirect to atlassian.com, the sitemap lists the jobs,
+    and a remote job's JSON-LD address says UNAVAILABLE everywhere (the <title> names the place)."""
+    redirect = "<script>window.top.location.href = 'https:\\/\\/www.atlassian.com\\/company\\/careers\\/all-jobs';</script>"
+    respx.get("https://careers-americas.icims.com/jobs/search").mock(return_value=httpx.Response(200, text=redirect))
+    sitemap = ("<urlset><url><loc>https://careers-americas.icims.com/jobs/intro</loc></url>"
+               "<url><loc>https://careers-americas.icims.com/jobs/27730/senior-backend-software-engineer%2c-dx/job</loc></url>"
+               "<url><loc>https://careers-americas.icims.com/jobs/28403/group-product-manager/job</loc></url></urlset>")
+    respx.get("https://careers-americas.icims.com/sitemap.xml").mock(return_value=httpx.Response(200, text=sitemap))
+    detail = ("<title>Senior Backend Software Engineer, DX in  | Careers at Remote - Americas</title>"
+              '<script type="application/ld+json">{"@type":"JobPosting","title":"Senior Backend Software Engineer, DX",'
+              '"description":"Build developer experience tooling.","datePosted":"2026-12-10T00:00:00Z",'
+              '"jobLocationType":"TELECOMMUTE","jobLocation":[{"@type":"Place","address":{"addressLocality":"UNAVAILABLE",'
+              '"addressRegion":"UNAVAILABLE","addressCountry":"UNAVAILABLE"}}]}</script>')
+    respx.get("https://careers-americas.icims.com/jobs/27730/job").mock(return_value=httpx.Response(200, text=detail))
+    adapter = ADAPTERS["icims"]
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "americas", known_ids={"28403"})
+    assert sorted(j.external_id for j in jobs) == ["27730", "28403"]
+    new = next(j for j in jobs if j.external_id == "27730")
+    assert new.title == "Senior Backend Software Engineer, DX" and new.locations == ["Remote - Americas"] and new.remote
+    assert adapter.last_fetch_complete("americas")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_icims_portal_redirecting_away_with_no_sitemap_jobs_lists_nothing():
+    redirect = "<script>window.top.location.href = 'https:\\/\\/jobs.example.com';</script>"
+    respx.get("https://careers-gone.icims.com/jobs/search").mock(return_value=httpx.Response(200, text=redirect))
+    respx.get("https://careers-gone.icims.com/sitemap.xml").mock(return_value=httpx.Response(404))
+    async with httpx.AsyncClient() as client:
+        assert await ADAPTERS["icims"].fetch(client, "gone") == []
 
 
 # --- SuccessFactors ----------------------------------------------------------------------------
@@ -662,3 +776,75 @@ async def test_successfactors_unify_site():
     assert job.description.startswith("At Wipro")
     other = next(j for j in jobs if j.external_id == "167546")
     assert other.locations == ["Dallas, United States"] and other.posted_at == datetime(2026, 11, 2, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_icims_capped_portal_closes_nothing_and_ages_jobs_out(monkeypatch, session):
+    """A portal with more pages than MAX_PAGES lists its jobs in no fixed order, so each capped scan saw a different
+    set and the rest closed and reopened every hour (Allied Universal, 2026-12-13). A capped scan is incomplete and
+    its unseen jobs close only after stale_days."""
+    from datetime import timedelta
+
+    from app.config import settings
+    from app.models import Company, Job
+    from app.pipeline.poller import process_company
+    from app.prefs import get_prefs
+    from app.sources import icims
+
+    monkeypatch.setattr(icims, "MAX_PAGES", 1)
+    adapter = ADAPTERS["icims"]
+    respx.get("https://careers-peraton.icims.com/jobs/search").mock(
+        return_value=httpx.Response(200, text=ICIMS_LIST))  # "Page 1 of 2": one page read of two
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "peraton", known_ids={"173139", "173168"})
+    assert len(jobs) == 2
+    assert not adapter.last_fetch_complete("peraton") and adapter.ages_out("peraton")
+
+    portal = Company(name="Peraton", ats="icims", slug="peraton")
+    session.add(portal)
+    session.flush()
+    prefs, now = get_prefs(session), datetime.now(timezone.utc)
+    from app.sources import NormalizedJob
+    process_company(session, portal, [NormalizedJob(external_id=i, title=f"Analyst {i}", url=f"https://x/{i}")
+                                      for i in ("1", "2")], prefs, now - timedelta(days=30))  # first scan
+    for job in session.query(Job).filter(Job.company_id == portal.id):  # two jobs the capped scan won't list
+        job.last_seen_at = now - timedelta(days=3 if job.external_id == "1" else settings.stale_days + 1)
+    session.flush()
+    process_company(session, portal, jobs, prefs, now, complete=adapter.last_fetch_complete("peraton"))
+    state = {j.external_id: j.closed_at is not None for j in session.query(Job).filter(Job.company_id == portal.id)}
+    assert state == {"1": False, "2": True, "173139": False, "173168": False}
+
+    respx.get("https://careers-peraton.icims.com/jobs/search").mock(
+        return_value=httpx.Response(200, text=ICIMS_LIST.replace("Page 1 of 2", "Page 1 of 1")))
+    async with httpx.AsyncClient() as client:
+        await adapter.fetch(client, "peraton", known_ids={"173139", "173168"})
+    assert adapter.last_fetch_complete("peraton") and not adapter.ages_out("peraton")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_successfactors_full_scan_reads_past_a_repeated_page_and_knows_when_it_saw_too_few(monkeypatch):
+    """Pages overlap, so a page with nothing new isn't the end of a full scan; a scan that saw too few of the
+    reported total is incomplete, so it closes nothing (Wipro closed and reopened ~2,500 jobs that way)."""
+    from app.sources import successfactors
+
+    monkeypatch.setattr(successfactors, "UNIFY_PAGE", 2)
+
+    def page(*ids):
+        return {"totalJobs": 8, "jobSearchResult": [
+            {"response": {"id": i, "urlTitle": "x", "unifiedStandardTitle": f"Job {i}"}} for i in ids]}
+
+    # page 1 repeats page 0 (the old scan stopped there); the last page carries the jobs the repeat pushed down
+    pages = {0: page(1, 2), 1: page(1, 2), 2: page(3, 4), 3: page(5, 6, 7, 8)}
+    respx.post("https://careers.wipro.com/services/recruiting/v1/jobs").mock(side_effect=lambda req: httpx.Response(
+        200, json=pages.get(json.loads(req.content)["pageNumber"], page())))
+    adapter = SuccessFactorsAdapter()
+    known = {str(i) for i in range(1, 9)}
+    async with httpx.AsyncClient() as client:
+        jobs = await adapter.fetch(client, "careers.wipro.com", full=True, known_ids=known)
+        assert sorted(j.external_id for j in jobs) == [str(i) for i in range(1, 9)]
+        assert adapter.last_fetch_complete("careers.wipro.com")
+        pages[2] = pages[3] = page(1, 2)  # the site keeps answering the first page: too few of 8
+        jobs = await adapter.fetch(client, "careers.wipro.com", full=True, known_ids=known)
+        assert len(jobs) == 2 and not adapter.last_fetch_complete("careers.wipro.com")

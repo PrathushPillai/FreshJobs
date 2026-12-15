@@ -60,6 +60,28 @@ def _description(listing: dict, job: dict) -> str:
     return f"{head}\n\n{job.get('description') or ''}".strip()
 
 
+def founders(company: dict) -> list[dict]:
+    """The founders YC shows on a company's page: name, role (from "Founder, CEO @ Vapi"), LinkedIn and X links.
+    Only active founders with a name; links only on linkedin.com / twitter.com / x.com."""
+    out = []
+    for f in (company or {}).get("founders") or []:
+        if not isinstance(f, dict) or not f.get("full_name") or f.get("is_active") is False:
+            continue
+        bio = (f.get("founder_bio") or f.get("title") or "").strip()
+        role = bio.split("@")[0].strip(" ,") if "@" in bio else bio
+        if len(role) > 40:  # a bio sentence ("Co-founder of X. Built first house at 16..."), not a role
+            role = "Co-founder" if re.search(r"co-?founder", role, re.I) else "Founder"
+        li = f.get("linkedin_url") or ""
+        tw = f.get("twitter_url") or ""
+        out.append({
+            "name": f["full_name"].strip()[:100],
+            "role": role[:100] or "Founder",
+            "linkedin": li if re.match(r"https?://(www\.)?linkedin\.com/", li) else None,
+            "twitter": tw if re.match(r"https?://(www\.)?(twitter|x)\.com/", tw) else None,
+        })
+    return out[:6]
+
+
 class YCAdapter(Adapter):
     ats = "yc"
     min_interval_minutes = 120
@@ -93,7 +115,9 @@ class YCAdapter(Adapter):
     ) -> list[NormalizedJob]:
         resp = await self._get(client, f"{BASE}/companies/{slug}/jobs")
         resp.raise_for_status()
-        listed = [j for j in page_props(resp.text).get("jobPostings") or [] if isinstance(j, dict) and j.get("id")]
+        props = page_props(resp.text)
+        listed = [j for j in props.get("jobPostings") or [] if isinstance(j, dict) and j.get("id")]
+        team = founders(props.get("company") or {}) or None
 
         async def detail(j: dict) -> tuple[dict, str | None]:
             if str(j["id"]) in known_ids or not j.get("url"):
@@ -120,6 +144,7 @@ class YCAdapter(Adapter):
                     description=_description(j, job) if job else visa_line(j.get("visa")),
                     department=j.get("prettyRole") or "",
                     posted_at=parse_iso(date_posted),
+                    people=team,
                 )
             )
         return jobs

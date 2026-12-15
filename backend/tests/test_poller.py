@@ -27,6 +27,21 @@ def test_first_poll_is_baseline_and_not_alerted(session, now):
     assert not is_alert_worthy(job, prefs)
 
 
+def test_first_scan_jobs_never_top_newest_found(session, now):
+    """A first scan's jobs were open before we looked: dated by their posting date, an undated one a week back,
+    and one "posted" in the future (a start or closing date, Stony Brook's Taleo board) like an undated one."""
+    from app.pipeline.poller import UNDATED_BASELINE_AGE
+
+    company, prefs = make_company(session), get_prefs(session)
+    dated, undated, future = nj("1"), nj("2"), nj("3")
+    dated.posted_at = now - timedelta(days=3)
+    future.posted_at = now + timedelta(days=10)
+    jobs = {j.external_id: j for j in process_company(session, company, [dated, undated, future], prefs, now)}
+    assert jobs["1"].first_seen_at == now - timedelta(days=3)
+    assert jobs["2"].first_seen_at == now - UNDATED_BASELINE_AGE
+    assert jobs["3"].first_seen_at == now - UNDATED_BASELINE_AGE
+
+
 def test_new_job_after_baseline_is_fresh_match(session, now):
     company, prefs = make_company(session), get_prefs(session)
     process_company(session, company, [nj("1", title="Data Analyst")], prefs, now)
@@ -131,7 +146,8 @@ def test_empty_and_failing_boards_are_polled_less_often(now):
     broken = Company(name="Broken", ats="greenhouse", slug="broken", last_polled_at=now - timedelta(hours=1), last_status="error: HTTP 404")
     assert _due(busy, now) and not _due(broken, now)
     assert _due(empty, now)  # an empty board's first new job matters: normal pace (fast and slow lanes)
-    assert not _due(empty_bulk, now) and _due(empty_bulk, now + timedelta(hours=1))  # rate-limited bulk lane
+    # rate-limited bulk lane: an empty Workable board every 3 days (Workable's job search finds its new jobs meanwhile)
+    assert not _due(empty_bulk, now + timedelta(hours=24)) and _due(empty_bulk, now + timedelta(hours=70))
     assert _due(broken, now + timedelta(hours=3))
 
 
@@ -567,9 +583,63 @@ def test_pacing_is_off_by_default_so_every_board_keeps_its_pace(now, monkeypatch
     assert poller.settings.activity_pacing is False
     monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
     monkeypatch.setitem(poller._activity, "max_id", {3: 100})  # posted long ago
-    board = Company(id=3, name="B3", ats="greenhouse", slug="b3", last_status="ok (5 open)")
+    board = Company(id=3, name="B3", ats="lever", slug="b3", last_status="ok (5 open)")
     board.last_polled_at = now - timedelta(minutes=6)
     assert poller.activity_factor(board) == 1 and poller._due(board, now)
+
+
+def test_paylocity_is_paced_by_activity_even_with_pacing_off(now, monkeypatch):
+    """~2,550 Paylocity boards don't fit in Paylocity's pace at 15 minutes each (2026-12-09): boards that posted
+    today stay at 15 minutes, this week 30, quiet ones 60, while other platforms keep their pace."""
+    from app.pipeline import poller
+
+    assert poller.settings.activity_pacing is False
+    monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
+    monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100, 4: 100})
+    boards = [Company(id=i, name=f"P{i}", ats="paylocity", slug=f"p{i}", last_status="ok (5 open)") for i in (1, 2, 3)]
+    other = Company(id=4, name="A", ats="ashby", slug="a", last_status="ok (5 open)")
+    for b in boards + [other]:
+        b.last_polled_at = now - timedelta(minutes=20)
+    assert [poller.activity_factor(b) for b in boards + [other]] == [1, 2, 4, 1]
+    assert [poller._due(b, now) for b in boards] == [True, False, False]  # 15, 30, 60 minutes
+    assert poller._due(other, now)
+
+
+def test_greenhouse_is_paced_by_activity(now, monkeypatch):
+    """Greenhouse's accepted rate can't cover ~6,200 boards every 5 minutes (2026-12-11): a board that posted today
+    is due every poll, this week every 10 minutes, a quiet one every 20."""
+    from app.pipeline import poller
+
+    monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
+    monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100})
+    boards = [Company(id=i, name=f"G{i}", ats="greenhouse", slug=f"g{i}", last_status="ok (5 open)") for i in (1, 2, 3)]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=6)
+    assert [poller._due(b, now) for b in boards] == [True, False, False]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=12)
+    assert [poller._due(b, now) for b in boards] == [True, True, False]
+
+
+def test_boards_that_posted_lately_get_fetch_slots_first(now, monkeypatch):
+    """Fast polls can't reach every Greenhouse board (2026-12-06): boards that posted lately go first, by wait
+    divided by activity class, quiet boards take what is left, and never-polled boards go first of all. Without
+    by_activity (or before the activity load) it is plain longest-waiting first."""
+    from app.pipeline import poller
+
+    monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
+    monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100})  # today / this week / long ago
+    waited = {1: 6, 2: 8, 3: 20, 4: 30}  # minutes; board 4 has no jobs at all
+    boards = [Company(id=i, name=f"B{i}", ats="greenhouse", slug=f"b{i}") for i in (1, 2, 3, 4)]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=waited[b.id])
+    new = Company(id=5, name="B5", ats="greenhouse", slug="b5")  # never polled
+    ids = lambda cs: [c.id for c in cs]  # noqa: E731
+    assert ids(poller.fetch_order(boards + [new], now, by_activity=True)) == [5, 4, 1, 3, 2]  # 30/4 > 6/1 > 20/4 > 8/2
+    assert ids(poller.fetch_order(boards + [new], now, by_activity=False)) == [5, 4, 3, 2, 1]
+    monkeypatch.setitem(poller._activity, "cuts", {})  # not loaded yet
+    assert ids(poller.fetch_order(boards, now, by_activity=True)) == [4, 3, 2, 1]
+    assert poller.settings.activity_order_lanes == ("fast", "hr") and poller.settings.activity_pacing is False
 
 
 def test_a_young_database_keeps_every_board_at_full_pace(monkeypatch):
@@ -697,10 +767,132 @@ def test_a_rate_limited_board_retries_within_half_an_hour(session):
     from app.pipeline import poller
 
     now = datetime.now(timezone.utc)
-    c = Company(name="Acme", ats="greenhouse", slug="acme", last_status="error: HTTP 429", fail_streak=5,
+    c = Company(name="Acme", ats="greenhouse", slug="acme", last_status="error: HTTP 429", fail_streak=3,
                 last_ok_at=now - timedelta(hours=1), last_polled_at=now - timedelta(minutes=31), poll_count=3)
     assert poller._due(c, now)
     c.last_polled_at = now - timedelta(minutes=10)
     assert not poller._due(c, now)
     c.last_status, c.last_polled_at = "error: HTTP 502", now - timedelta(minutes=31)
     assert not poller._due(c, now)  # other errors still wait idle_poll_minutes
+
+
+def test_a_board_refused_again_and_again_backs_off(session):
+    """30, 60, 120 ... doubling up to once a day while a board keeps answering 429 (Workday's block)."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import Company
+    from app.pipeline import poller
+
+    now = datetime.now(timezone.utc)
+    c = Company(name="Acme", ats="greenhouse", slug="acme", last_status="error: HTTP 429",
+                last_ok_at=now - timedelta(days=1), poll_count=3)
+    for streak, wait in ((3, 30), (4, 60), (5, 120), (6, 240), (8, 960), (9, 1440), (40, 1440)):
+        c.fail_streak = streak
+        c.last_polled_at = now - timedelta(minutes=wait - 5)
+        assert not poller._due(c, now), streak
+        c.last_polled_at = now - timedelta(minutes=wait + 1)
+        assert poller._due(c, now), streak
+
+
+def test_copies_without_descriptions_are_matched_from_one_read_per_title(session, now):
+    """A second source listing an employer's many same-title jobs with no description (Dollar Tree's Phenom
+    site against its Workday board, 2026-11-17) matches each by city from one light read, not by loading every
+    candidate for every new job."""
+    from sqlalchemy import event
+
+    prefs = get_prefs(session)
+    board = make_company(session)
+    process_company(session, board, [nj(str(i), title="Store Associate", location=f"Town{i}, TX")
+                                     for i in range(30)], prefs, now)
+    other = Company(name="Acme", ats="phenom", slug="careers.acme.com/us/en")
+    session.add(other)
+    session.flush()
+    reads = []
+
+    def count(conn, cursor, statement, *args):
+        if statement.lstrip().startswith("SELECT jobs.id, jobs.url, jobs.location"):
+            reads.append(statement)
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        copies = process_company(session, other, [nj(f"p{i}", title="Store Associate", location=f"Town{i}, TX",
+                                                     description="") for i in range(30)]
+                                 + [nj("p99", title="Store Associate", location="Elsewhere, TX", description="")],
+                                 prefs, now + timedelta(hours=1))
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert len(reads) == 1
+    by_id = {j.external_id: j for j in copies}
+    assert all(by_id[f"p{i}"].is_repost for i in range(30))
+    from app.models import Job
+    assert session.get(Job, by_id["p7"].repost_of_id).location == "Town7, TX"
+    assert not by_id["p99"].is_repost  # a town the other board doesn't list is its own opening
+
+
+def test_blocked_employer_is_left_out_of_a_multi_employer_source(session, now):
+    """Syms Strategic Group copied 5 IT titles across many cities on JazzHR (2026-12-03): left out."""
+    from app.pipeline.poller import is_blocked_employer
+
+    c = Company(name="JazzHR (all employers)", ats="jazzhr", slug="all", poll_count=1)
+    session.add(c)
+    session.commit()
+    syms = nj("s1", "Senior Oracle Engineer")
+    syms.company_name = "Syms Strategic Group, LLC (SSG)"
+    other = nj("o1", "Data Engineer")
+    other.company_name = "Acme Robotics"
+    new = process_company(session, c, [syms, other], get_prefs(session), now, complete=False)
+    assert [j.external_id for j in new] == ["o1"]
+    assert is_blocked_employer("Syms Strategic Group") and not is_blocked_employer("Symspace Inc")
+
+
+def test_one_time_backfill_passes_run_once_per_database(session, now):
+    """The listed_at / described fills are for rows from before those columns: on the server they scanned the
+    whole jobs table and rewrote ~136k rows on every start (2026-12-06). After one run they're skipped."""
+    from sqlalchemy import text as sql
+
+    from app.models import Company, Job, ProbeCache
+    from app.pipeline.poller import ONCE_MARKER, backfill
+
+    company = Company(name="Acme", ats="greenhouse", slug="acme-once")
+    session.add(company)
+    session.flush()
+    session.add(Job(company_id=company.id, external_id="1", title="Data Engineer", url="https://x/1", fingerprint="f",
+                    first_seen_at=now, last_seen_at=now, exp_level="entry"))
+    session.commit()
+    session.execute(sql("UPDATE jobs SET listed_at = NULL"))
+    session.commit()
+    backfill()
+    session.expire_all()
+    assert session.get(ProbeCache, ONCE_MARKER) is not None
+    assert session.scalar(sql("SELECT listed_at FROM jobs")) is not None  # filled the first time
+    session.execute(sql("UPDATE jobs SET listed_at = NULL"))
+    session.commit()
+    backfill()
+    assert session.scalar(sql("SELECT listed_at FROM jobs")) is None  # skipped: the marker says it's done
+
+
+def test_a_full_scan_missing_many_open_jobs_closes_nothing_until_it_repeats(session, now):
+    """A scan cut short (a refused page) used to close half a board and the next good scan reopened it: 136,750
+    reopens in 11 days (2026-12-13 audit). Now such a scan closes nothing until SHRINK_CONFIRM of them in a row."""
+    from app.models import Job
+    from app.pipeline import poller
+
+    poller._shrinks.clear()
+    company, prefs = make_company(session), get_prefs(session)
+    full = [nj(str(i), title=f"Engineer {i}") for i in range(40)]
+    process_company(session, company, full, prefs, now)
+    half = full[:20]
+    t = now
+    for _ in range(2):  # two short scans: before, enough to close the missing 20
+        t += timedelta(minutes=5)
+        process_company(session, company, half, prefs, t)
+    assert session.query(Job).filter(Job.closed_at.is_not(None)).count() == 0
+    t += timedelta(minutes=5)
+    process_company(session, company, full, prefs, t)  # the good scan: nothing to reopen
+    assert session.query(JobEvent).filter_by(kind="reopened").count() == 0
+    for _ in range(poller.SHRINK_CONFIRM + 1):  # the board really shrank: believed, then closed after two misses
+        t += timedelta(minutes=5)
+        process_company(session, company, half, prefs, t)
+    assert session.query(Job).filter(Job.closed_at.is_not(None)).count() == 20
+    poller._shrinks.clear()

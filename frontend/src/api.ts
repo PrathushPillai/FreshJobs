@@ -1,3 +1,5 @@
+import type { QueryClient } from '@tanstack/react-query'
+
 export type ExpLevel = 'entry' | 'mid' | 'senior' | 'unknown'
 
 export interface Place {
@@ -23,6 +25,8 @@ export interface Job {
   first_seen_at: string
   listed_at: string | null
   listed_until: string | null
+  /** The posting's own apply-by date (validThrough or the ATS's close date); a calendar day is noon UTC. */
+  valid_through?: string | null
   checked_at: string | null
   closed_at: string | null
   is_repost: boolean
@@ -49,10 +53,55 @@ export interface Job {
   /** A consultancy or staffing firm (backend h1b.job_employer_kind): a badge, and the opt-in hide filter. */
   employer_kind: 'consultancy' | 'staffing' | '' | null
   /** "scam" or "mlm" (backend pipeline/listing_quality): a red badge, and the opt-in hide filter. */
-  listing_flag?: 'scam' | 'mlm' | null
+  listing_flag?: 'scam' | 'mlm' | 'blast' | null
+  /** Is it an IT job (backend pipeline/tech_roles): 'other' is hidden by default; 'kept' = a person said it's IT. */
+  it_role?: 'tech' | 'edge' | 'other' | 'kept' | null
   /** How likely the employer is to sponsor (backend sponsorship.sponsor_likelihood). */
   sponsor_likely: SponsorLikely
+  /** Employer signals (backend app/employer_signals.py): a university or nonprofit research body that can file
+   * H-1Bs outside the lottery; this week's new IT jobs against the usual week; the job looks stale from our history;
+   * the usual H-1B wage level (I-IV) of the employer's filings for this kind of role. */
+  cap_exempt?: boolean
+  momentum?: Momentum | null
+  stale?: boolean
+  wage_level?: WageLevelName | null
+  /** Days since its own board last listed it, when 14 or more (backend main.unseen_days): it may have closed. */
+  unseen_days?: number | null
+  /** Pay the posting states (backend: the ATS's own pay field, else a figure read from the description). */
+  pay_min?: number | null
+  pay_max?: number | null
+  pay_period?: 'year' | 'month' | 'week' | 'day' | 'hour' | null
+  pay_currency?: string | null
+  pay_source?: 'ats' | 'text' | null
   application: { id: number; status: AppStatus } | null
+}
+
+export type WageLevelName = 'I' | 'II' | 'III' | 'IV'
+
+/** New IT jobs found at the employer in the last 7 days, and its usual week (the 4 weeks before). */
+export interface Momentum {
+  week: number
+  usual: number
+  surge: boolean
+}
+
+/** The usual prevailing-wage level of an employer's H-1B filings for an occupation: the FY2027 lottery gives a
+ * registration 1 entry at level I up to 4 at level IV. */
+export interface WageLevel {
+  usual: WageLevelName
+  entries: number
+  filings: number
+  mix: Record<WageLevelName, number>
+}
+
+/** Does the job still look real (backend employer_signals.freshness)? From our own history of the employer. */
+export interface Freshness {
+  verdict: 'active' | 'stale' | 'unknown' | 'closed'
+  reasons: string[]
+  open_days: number | null
+  usual_close_days: number | null
+  closed_sample: number
+  times_listed: number
 }
 
 /** One occupation (SOC code) an employer filed H-1B LCAs for, with the offered yearly wages. */
@@ -65,6 +114,7 @@ export interface H1BRole {
   high_wage: number | null
   top_titles: string[]
   top_cities: string[]
+  wage_level?: WageLevel | null
 }
 
 export interface H1BHistory {
@@ -78,6 +128,36 @@ export interface H1BHistory {
 export function money(n: number | null): string {
   if (n === null) return '-'
   return n >= 1_000_000 ? `$${(n / 1_000_000).toFixed(1)}M` : `$${Math.round(n / 1000)}k`
+}
+
+/** The posting's stated pay: "$266K–$385K / yr", "$45–$60 / hr"; null when it states none. */
+export function statedPay(j: { pay_min?: number | null; pay_max?: number | null; pay_period?: string | null; pay_currency?: string | null }): string | null {
+  if (j.pay_min == null) return null
+  const sym = !j.pay_currency || j.pay_currency === 'USD' ? '$' : `${j.pay_currency} `
+  const one = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 10_000 ? `${Math.round(n / 1000)}K`
+    : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${Math.round(n * 100) / 100}`
+  const unit = { year: 'yr', month: 'mo', week: 'wk', day: 'day', hour: 'hr' }[j.pay_period ?? 'year'] ?? 'yr'
+  const range = j.pay_max != null && j.pay_max > j.pay_min ? `${sym}${one(j.pay_min)}–${sym}${one(j.pay_max)}` : `${sym}${one(j.pay_min)}`
+  return `${range} / ${unit}`
+}
+
+const PER_YEAR: Record<string, number> = { hour: 2080, day: 260, week: 52, month: 12, year: 1 }
+
+/** The posting's pay against this employer's own H-1B offers for the role (the DOL wages it filed): an offer well
+ * under what it usually files at is worth asking about, since an H-1B must pay at least the filed wage. */
+export function payVsH1b(
+  j: { pay_min?: number | null; pay_max?: number | null; pay_period?: string | null },
+  role: { median_wage: number | null; low_wage: number | null; high_wage: number | null } | null | undefined,
+): { text: string; tone: 'low' | 'high' | 'even' } | null {
+  if (j.pay_min == null || !role?.median_wage) return null
+  const f = PER_YEAR[j.pay_period ?? 'year'] ?? 1
+  const lo = j.pay_min * f
+  const hi = (j.pay_max ?? j.pay_min) * f
+  const floor = role.low_wage ?? role.median_wage * 0.85
+  const ceiling = role.high_wage ?? role.median_wage * 1.15
+  if (hi < floor) return { text: `below its usual H-1B offers (most from ${money(floor)})`, tone: 'low' }
+  if (lo > ceiling) return { text: `above its usual H-1B offers (median ${money(role.median_wage)})`, tone: 'high' }
+  return { text: `in line with its H-1B median ${money(role.median_wage)}`, tone: 'even' }
 }
 
 /** Why a job is hidden as a repeat: same job re-posted, the same job on another site, or an old job re-listed. */
@@ -111,6 +191,7 @@ export interface JobDetail extends Job {
   } | null
   everify_info: { status: 'yes' | 'ended'; since: string | null; ended: string | null; name: string; workforce: string; accounts: number } | null
   events: { kind: string; at: string; detail: string }[]
+  freshness?: Freshness | null
   sponsor: { filings: number; employers: string[]; top_titles: string[]; source: string } | null
 }
 
@@ -189,9 +270,11 @@ export interface AlertSettings {
   email_alerts: boolean
   alert_frequency: AlertFrequency
   alert_min_score: number | null
+  alert_min_pay: number | null
   alert_daily_cap: number
   hide_no_sponsor: boolean
   exclude_senior: boolean
+  tracker_reminders: boolean
   roles: string[]
   last_alert_at: string | null
   confirmation_sent?: boolean
@@ -337,6 +420,8 @@ export interface Application {
   created_at: string
   updated_at: string
   job_closed: boolean | null
+  job_closed_at: string | null
+  follow_up_on: string | null
 }
 
 export interface Facet {
@@ -358,12 +443,20 @@ export interface RecruiterInfo {
   } | null
 }
 
+/** Ask FreshJobs: a sentence turned into the Feed's filters (POST /api/ask). */
+export interface AskResult {
+  q: string
+  filters: Partial<JobQuery> & { countries: string[] }
+  summary: string
+  asks_left: number | null
+}
+
 export interface JobQuery {
   q?: string
   related?: boolean
   also?: string[]
   skip?: string[]
-  sort?: 'newest' | 'posted' | 'company' | 'sponsor' | 'match'
+  sort?: 'newest' | 'posted' | 'company' | 'sponsor' | 'match' | 'pay'
   countries?: string[]
   states?: string[]
   cities?: string[]
@@ -377,6 +470,15 @@ export interface JobQuery {
   /** Leave out consultancies and staffing firms (off by default: they get a badge instead). */
   hide_consultancies?: boolean
   hide_flagged?: boolean
+  /** Leave out jobs I've applied to (tracker status past "saved"); the Feed sends true by default. */
+  hide_applied?: boolean
+  /** Only jobs whose posting states pay; and a minimum the top of that range reaches, a year (0 = any). */
+  pay_stated?: boolean
+  min_pay?: number
+  /** Only likely cap-exempt employers (universities, nonprofit research): H-1B all year, no lottery. */
+  cap_exempt_only?: boolean
+  /** FreshJobs is an IT job feed: leave out clearly non-IT jobs (on by default; More can show them). */
+  it_only?: boolean
   /** Instead of a page: how many matches were posted in the last 1, 6 and 24 hours (JobPage.fresh). */
   fresh_counts?: boolean
   hide_no_sponsor?: boolean
@@ -393,10 +495,116 @@ export interface JobQuery {
 
 /** The backend isn't answering yet (still starting, or stopped): the dev server's proxy replies 500 with
  * an empty body, or the request fails outright. The page shows "starting up" and retries. */
+/** A note the server leaves while it's down on purpose: /maintenance.json, a static file the proxy serves even
+ * with the backend stopped (written and removed by maintenance scripts). */
+export interface Maintenance {
+  message: string
+  until?: string // ISO time it should be back
+}
+
+export async function maintenanceNote(): Promise<Maintenance | null> {
+  try {
+    const res = await fetch(`/maintenance.json?t=${Date.now()}`, { cache: 'no-store' })
+    if (!res.ok) return null
+    const body = await res.json()
+    return typeof body?.message === 'string' ? body : null
+  } catch {
+    return null
+  }
+}
+
 export class BackendDown extends Error {
   constructor() {
     super('FreshJobs is starting up. This can take a few minutes after a restart; the page loads by itself.')
   }
+}
+
+
+/** A resume in sections (backend app/resume_ats.py RESUME_SCHEMA). */
+export interface ResumeSections {
+  contact: { name: string; email: string; phone: string; location: string; links: string[] }
+  summary: string
+  experience: { title: string; company: string; location: string; start: string; end: string; bullets: string[] }[]
+  projects: { name: string; detail: string; bullets: string[] }[]
+  education: { degree: string; school: string; location: string; start: string; end: string; detail: string }[]
+  skills: { group: string; items: string[] }[]
+  certifications: string[]
+}
+
+export interface AtsCheckItem {
+  id: string
+  level: 'fail' | 'warn' | 'info'
+  text: string
+}
+
+export interface AtsCheck {
+  readiness: { score: number; checks: AtsCheckItem[] }
+  structured: ResumeSections | null
+  reader_problems: string[]
+  filename: string
+  has_file: boolean
+  our_file_lost: string[]
+  /** The check of our own .docx of these sections, read back like a parser reads it. */
+  version: VersionCheck | null
+}
+
+export interface ResumeFix {
+  edits: { key: string; label: string; before: string; after: string }[]
+  rejected: { where: string; text: string; why: string[] }[]
+  before: Record<string, number>
+  after: Record<string, number>
+}
+
+export interface VersionCheck {
+  score: number
+  checks: AtsCheckItem[]
+  lost: string[]
+}
+
+export interface JobFit {
+  present: string[]
+  respell: { skill: string; posting: string; resume: string }[]
+  missing: string[]
+  core_total: number
+  core_covered: number
+  title_on_resume: boolean
+}
+
+export interface Tailoring {
+  original: ResumeSections
+  tailored: ResumeSections
+  report: { rejected: { where: string; text: string; why: string[] }[]; suggestions: string[]; changed: number; origin: Record<string, number[]>; steering_lines?: number }
+  fit_before: JobFit
+  fit_after: JobFit
+  our_file_lost: string[]
+  job: { id: number; title: string; company: string }
+  at: string
+  tailorings_left?: number | null
+}
+
+export interface ResumeFit {
+  fit: JobFit
+  knockouts: { level: 'fail' | 'warn'; text: string }[]
+  described: boolean
+  tailored: Tailoring | null
+  tailorings_left: number | null
+}
+
+/** Download an ATS-friendly .docx of the given sections; returns how many facts a parser would lose (0 = none). */
+export async function downloadResumeDocx(resume: ResumeSections, filename = ''): Promise<number> {
+  const res = await fetch('/api/resume/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resume, filename }) })
+  if (!res.ok) throw new Error('The file could not be made. Try again.')
+  const blob = await res.blob()
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'Resume.docx'
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return Number(res.headers.get('x-roundtrip-lost') ?? '0')
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -412,13 +620,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    if (res.status >= 500 && !text.trim()) throw new BackendDown()
     let body: { detail?: unknown } = {}
     try {
       body = JSON.parse(text)
     } catch {
       /* not JSON */
     }
+    // The proxy answers 502/503/504 while the backend is stopped (maintenance) or starting: never "logged out".
+    // The backend's own 502/503 ("the free AI service is busy") carries a message: show that instead.
+    const ownMessage = typeof body.detail === 'string'
+    if ((res.status >= 500 && !text.trim()) || ([502, 503, 504].includes(res.status) && !ownMessage)) throw new BackendDown()
     throw new Error(typeof body.detail === 'string' ? body.detail : `${res.status} ${res.statusText}`)
   }
   return res.status === 204 ? (undefined as T) : res.json()
@@ -443,6 +654,8 @@ export const api = {
     request<{ open: boolean | null; detail: string; checked_at: string; closed_at: string | null }>(`/api/jobs/${id}/verify`, { method: 'POST' }),
   /** Fetch a job's description from its source when it was saved without one. */
   describe: (id: number) => request<{ description: string | null; fetched: boolean }>(`/api/jobs/${id}/describe`, { method: 'POST' }),
+  /** "This is an IT job": show a job hidden as non-IT again, and tell the rules they were wrong. */
+  markIt: (id: number) => request<{ id: number; it_role: string }>(`/api/jobs/${id}/it-role`, { method: 'POST' }),
   recruiters: (id: number, lookup = false, refresh = false) =>
     request<RecruiterInfo>(`/api/jobs/${id}/recruiters?${toParams({ lookup, refresh })}`),
   locationFacets: (country?: string, state?: string) =>
@@ -450,7 +663,7 @@ export const api = {
   applications: () => request<Application[]>('/api/applications'),
   track: (body: Partial<Application> & { job_id?: number }) =>
     request<Application>('/api/applications', { method: 'POST', body: JSON.stringify(body) }),
-  updateApplication: (id: number, body: Partial<Pick<Application, 'status' | 'notes' | 'contact' | 'applied_at'>>) =>
+  updateApplication: (id: number, body: Partial<Pick<Application, 'status' | 'notes' | 'contact' | 'applied_at' | 'follow_up_on'>>) =>
     request<Application>(`/api/applications/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteApplication: (id: number) => request<void>(`/api/applications/${id}`, { method: 'DELETE' }),
   companies: (q = '', limit = 200) => request<Company[]>(`/api/companies?${toParams({ q, limit })}`),
@@ -467,6 +680,12 @@ export const api = {
     request<Profile>('/api/profile/resume', { method: 'POST', body: JSON.stringify({ filename, data_base64 }) }),
   updateProfile: (edit: ProfileEdit) => request<Profile>('/api/profile', { method: 'PUT', body: JSON.stringify(edit) }),
   deleteResume: () => request<Profile>('/api/profile/resume', { method: 'DELETE' }),
+  resumeAts: () => request<AtsCheck>('/api/resume/ats'),
+  saveSections: (resume: ResumeSections) => request<{ structured: ResumeSections; version: VersionCheck | null }>('/api/resume/structured', { method: 'PUT', body: JSON.stringify({ resume }) }),
+  resetSections: () => request<{ ok: boolean }>('/api/resume/structured', { method: 'DELETE' }),
+  fixResume: () => request<ResumeFix>('/api/resume/fix', { method: 'POST' }),
+  resumeFit: (jobId: number) => request<ResumeFit>(`/api/jobs/${jobId}/resume-fit`),
+  tailor: (jobId: number) => request<Tailoring>(`/api/jobs/${jobId}/tailor`, { method: 'POST' }),
   savePrefs: (prefs: Prefs) => request<Prefs>('/api/prefs', { method: 'PUT', body: JSON.stringify(prefs) }),
   status: () => request<Status>('/api/status'),
   poll: () => request<{ started: boolean }>('/api/poll', { method: 'POST' }),
@@ -503,9 +722,214 @@ export const api = {
   adminSupportStatus: (id: number, status: 'open' | 'done') =>
     request<{ ok: boolean }>(`/api/admin/support/${id}`, { method: 'POST', body: JSON.stringify({ status }) }),
   alertSettings: () => request<AlertSettings>('/api/alerts/settings'),
-  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior'>>) =>
+  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_min_pay' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior' | 'tracker_reminders'>>) =>
     request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  ask: (text: string) => request<AskResult>('/api/ask', { method: 'POST', body: JSON.stringify({ text }) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
+  outreach: (id: number) => request<OutreachInfo>(`/api/jobs/${id}/outreach`),
+  livePosts: (id: number) => request<LivePosts>(`/api/jobs/${id}/outreach/live`),
+  outreachDrafts: (id: number) => request<{ drafts: OutreachDrafts; drafts_left: number | null }>(`/api/jobs/${id}/outreach/drafts`, { method: 'POST' }),
+  reachedOut: (id: number, how: string, contact: string) =>
+    request<{ reached_out_on: string; follow_up_on: string; application_id: number }>(`/api/jobs/${id}/outreach/reached`, {
+      method: 'POST',
+      body: JSON.stringify({ how, contact }),
+    }),
+  applyToday: () => request<ApplyToday>('/api/apply/today'),
+  applyPrepare: () => request<{ started: boolean; progress: ApplyProgress | null }>('/api/apply/prepare', { method: 'POST' }),
+  applyAdd: (jobId: number) => request<ApplyPick>('/api/apply/picks', { method: 'POST', body: JSON.stringify({ job_id: jobId }) }),
+  applySkip: (id: number, reason: string) =>
+    request<ApplyPick>(`/api/apply/picks/${id}/skip`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  applyDone: (id: number) => request<ApplyPick>(`/api/apply/picks/${id}/applied`, { method: 'POST' }),
+  applyAnswers: () => request<ApplyAnswersInfo>('/api/apply/answers'),
+  saveApplyAnswers: (answers: Record<string, string>) =>
+    request<{ answers: Record<string, string>; confirmed: boolean; missing: string[] }>('/api/apply/answers', {
+      method: 'PUT',
+      body: JSON.stringify({ answers }),
+    }),
+  rememberAnswer: (label: string, value: string) =>
+    request<{ custom: Record<string, string> }>('/api/apply/custom', { method: 'PUT', body: JSON.stringify({ label, value }) }),
+  extensionInfo: () => request<ExtensionInfo>('/api/apply/extension'),
+  newExtensionKey: (label: string) => request<{ key: string }>('/api/apply/extension', { method: 'POST', body: JSON.stringify({ label }) }),
+  deleteExtensionKey: (id: number) => request<{ ok: boolean }>(`/api/apply/extension/${id}`, { method: 'DELETE' }),
+  saveTrial: (t: TrialSettings) => request<TrialSettings>('/api/apply/trial', { method: 'PUT', body: JSON.stringify(t) }),
+  pushKey: () => request<{ public_key: string }>('/api/push/key'),
+  pushStatus: () => request<PushStatus>('/api/push/status'),
+  pushSubscribe: (sub: PushSubscriptionJSON, device: string) =>
+    request<PushStatus>('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.keys ?? {}, device }) }),
+  pushUnsubscribe: (endpoint: string) => request<PushStatus>('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) }),
+  pushForget: (id: number) => request<PushStatus>(`/api/push/devices/${id}`, { method: 'DELETE' }),
+  pushSettings: (patch: { push_alerts?: boolean; quiet_nights?: boolean }) =>
+    request<PushStatus>('/api/push/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  pushTest: () => request<{ sent: number }>('/api/push/test', { method: 'POST' }),
+}
+
+export interface OutreachLink {
+  kind: 'alumni' | 'past' | 'network' | 'manager' | 'posts' | 'recruiter'
+  label: string
+  url: string
+}
+
+export interface OutreachDrafts {
+  email: { subject: string; body: string } | null
+  linkedin_note: string | null
+  referral: string | null
+  follow_up?: string | null
+  rejected: { kind: string; problems: string[] }[]
+  steering_lines: number
+  at?: string
+}
+
+export interface LivePost {
+  source: 'bluesky'
+  author: string
+  handle: string
+  profile_url: string
+  url: string
+  text: string
+  at: string
+  role_match: boolean
+}
+
+export interface LivePosts {
+  hn: { handle: string | null; profile_url: string | null; comment_url: string; emails: string[] } | null
+  team: {
+    company_url: string | null
+    hiring_manager: { name: string; search: string } | null
+    founders: { name: string; role: string; linkedin: string | null; twitter: string | null }[]
+  } | null
+  bluesky: LivePost[]
+}
+
+export interface ApplyQuestion {
+  label: string
+  required: boolean
+  kind: string
+  options: string[]
+  value: string
+  source: string // "answers" | "rule" | "yours" | "file" | "" (left to you)
+  note: string
+  heads_up: string
+  open?: boolean
+  draft?: string
+}
+
+export interface Readiness {
+  level: 'ok' | 'warn' | 'fail'
+  knockouts: { level: string; text: string }[]
+  heads_up: string[]
+  unanswered: string[]
+  todo: string[]
+  complete: boolean
+}
+
+export interface ApplyPick {
+  id: number
+  job_id: number
+  day: string
+  rank: number
+  added_by: 'rules' | 'user'
+  why: string[]
+  status: 'new' | 'preparing' | 'ready' | 'failed' | 'applied' | 'skipped'
+  skip_reason: string
+  applied_via: string
+  outcome: Record<string, unknown> | null
+  prepared: {
+    cover_letter?: string | null
+    rejected?: { kind: string; problems: string[] }[]
+    questions?: ApplyQuestion[] | null
+    questions_note?: string | null
+    tailored?: boolean
+    edits?: number
+    fit_before?: { core_covered: number; core_total: number } | null
+    fit_after?: { core_covered: number; core_total: number } | null
+    readiness?: Readiness
+    error?: string
+  } | null
+  job: {
+    id: number
+    title: string
+    company: string
+    location: string
+    listed_at: string | null
+    closed_at: string | null
+    no_sponsor: boolean
+    sponsors_text: boolean
+    h1b_filings: number | null
+    min_years: number | null
+    pay_min: number | null
+    pay_max: number | null
+    pay_period: string | null
+    pay_currency: string | null
+    source: string
+  } | null
+  apply_url: string
+  autofill: boolean
+}
+
+export interface ApplyProgress {
+  running: boolean
+  done: number
+  error: string
+}
+
+export interface ApplyToday {
+  day: string
+  has_resume: boolean
+  picks: ApplyPick[]
+  answers_confirmed: boolean
+  answers_missing: string[]
+  preps_left: number
+  progress: ApplyProgress | null
+  applied_this_week: number
+  has_extension: boolean
+}
+
+export interface ApplyAnswersInfo {
+  answers: Record<string, string>
+  custom: Record<string, string>
+  confirmed: boolean
+  missing: string[]
+  fields: { key: string; label: string; kind: string; help: string; visa: boolean }[]
+}
+
+export interface TrialSettings {
+  auto_submit: boolean
+  per_day: number
+  gap_seconds: number
+}
+
+export interface ExtensionInfo {
+  keys: { id: number; label: string; created_at: string; last_used_at: string | null }[]
+  trial: TrialSettings
+  auto_submitted_today: number
+  trial_max_per_day: number
+}
+
+export interface OutreachInfo {
+  links: OutreachLink[]
+  school: string
+  manager_titles: string[]
+  has_resume: boolean
+  described: boolean
+  drafts: OutreachDrafts | null
+  drafts_left: number | null
+  hunter: boolean
+  reached_out_on: string | null
+  follow_up_on: string | null
+}
+
+export interface PushDevice {
+  id: number
+  device: string
+  created_at: string
+  last_ok_at: string | null
+  endpoint_host: string | null
+}
+
+export interface PushStatus {
+  push_alerts: boolean
+  quiet_nights: boolean
+  devices: PushDevice[]
 }
 
 export function timeAgo(iso: string): string {
@@ -573,4 +997,30 @@ export const SOURCE_LABELS: Record<string, string> = {
   remoteok: 'RemoteOK',
   adzuna: 'Adzuna',
   jsearch: 'Google Jobs',
+  adp: 'ADP',
+  avature: 'Avature',
+  bullhorn: 'Bullhorn',
+  comeet: 'Comeet',
+  hackernews: 'Hacker News',
+  jibe: 'iCIMS (Jibe)',
+  jobdiva: 'JobDiva',
+  jobvite: 'Jobvite',
+  manatal: 'Manatal',
+  paylocity: 'Paylocity',
+  phenom: 'Phenom',
+  radancy: 'Radancy',
+  taleo: 'Taleo',
+  website: 'company website',
+  yc: 'Y Combinator',
+  zoho: 'Zoho Recruit',
+}
+
+/** After logging out or deleting the account: show the login screen at once.
+ * `clear()` removed the watched ['me'] query, so the null set afterwards went into a new query nobody watched,
+ * and the login screen appeared only 15-25 s later. Set ['me'] first, then drop every other query. */
+export function showLoginScreen(queryClient: QueryClient) {
+  // Not ['me']: cancelling a refetch in flight would restore the logged-in user after the null below.
+  queryClient.cancelQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+  queryClient.setQueryData(['me'], null)
+  queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
 }

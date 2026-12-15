@@ -39,8 +39,25 @@ RILEY = f"{RAW}/Riley-Dorrington/job-board-aggregator/main/data/" + "{ats}_compa
 RILEY_ATS = ("greenhouse", "lever", "ashby", "workday", "bamboohr", "icims")
 OPEN_ATS = f"{RAW}/veresk06/open-ats-feed/main/actor/data/companies.json"
 OPEN_ATS_PROVIDERS = ("greenhouse", "ashby", "lever", "breezy", "recruitee")
-SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", "icims", "workday")
-CONCURRENCY = {"greenhouse": 20, "lever": 20, "ashby": 20}  # others: DEFAULT_CONCURRENCY (their own small servers)
+# storesignalhq/ats-job-boards (CC BY 4.0, "StoreSignal ATS job boards directory", refreshed about monthly; added
+# 2026-12-05): ~15,600 boards with at least one open job, found in Common Crawl and checked against each API, as
+# CSV `ats,slug,company_name,open_jobs,board_url,api_url`. Greenhouse, Ashby, Recruitee, Lever and (since `vet`
+# reads it, 2026-12-05) SmartRecruiters are read; Workable is not (covered by its job search).
+STORESIGNAL = f"{RAW}/storesignalhq/ats-job-boards/main/boards.csv"
+# Employer names the lists give, by board_key: used instead of a name made from the slug when a board is added.
+LIST_NAMES: dict[tuple[str, str], str] = {}
+SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", "icims", "workday",
+             # 2026-12-05, for Common Crawl's boards: one list request each (SmartRecruiters pages its list;
+             # with every id "known" none of them reads a job page)
+             "smartrecruiters", "rippling", "gem", "jobvite", "pinpoint",
+             # 2026-12-07: Paylocity's list page carries every job's place (job pages only for new ids)
+             "paylocity",
+             # 2026-12-12: Comeet answers every position in one list request (details only for unknown ids)
+             "comeet")
+# 8, not 20 (2026-11-30): the check shares the server's address with the polls, and Greenhouse and Workable both
+# rate-limited that address by volume in November. Others: DEFAULT_CONCURRENCY (their own small servers).
+CONCURRENCY = {"greenhouse": 8, "lever": 8, "ashby": 8, "smartrecruiters": 3, "rippling": 3, "gem": 3, "jobvite": 3,
+               "paylocity": 2}
 DEFAULT_CONCURRENCY = 6
 RECHECK_DAYS = 30
 _SLUG_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._|-]{1,120}$")
@@ -99,6 +116,19 @@ def parse_lists(riley: dict[str, list], open_ats: dict) -> list[tuple[str, str]]
     return list(out.values())
 
 
+def parse_storesignal(text: str) -> list[tuple[str, str, str]]:
+    """(ats, slug, company name) from StoreSignal's boards.csv, for the platforms we can check, in our slug form."""
+    import csv
+    import io
+
+    out = []
+    for row in csv.DictReader(io.StringIO(text or "")):
+        ats = (row.get("ats") or "").strip().lower()
+        if ats in SUPPORTED and (n := normalize_slug(ats, row.get("slug") or "")):
+            out.append((ats, n, (row.get("company_name") or "").strip()[:200]))
+    return out
+
+
 async def fetch_lists(client: httpx.AsyncClient) -> list[tuple[str, str]]:
     riley: dict[str, list] = {}
     for ats in RILEY_ATS:
@@ -113,10 +143,25 @@ async def fetch_lists(client: httpx.AsyncClient) -> list[tuple[str, str]]:
         open_ats = r.json() if r.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
         open_ats = {}
-    return parse_lists(riley, open_ats)
+    out = parse_lists(riley, open_ats)
+    seen = {board_key(a, s) for a, s in out}
+    try:
+        r = await client.get(STORESIGNAL)
+        rows = parse_storesignal(r.text) if r.status_code == 200 else []
+    except httpx.HTTPError:
+        rows = []
+    log.info("StoreSignal: %d boards on platforms we check", len(rows))
+    for ats, slug, name in rows:
+        key = board_key(ats, slug)
+        if name:
+            LIST_NAMES[key] = name
+        if key not in seen:
+            seen.add(key)
+            out.append((ats, slug))
+    return out
 
 
-async def _workday_jobs(client: httpx.AsyncClient, slug: str) -> list[tuple[str, bool]]:
+async def _workday_jobs(client: httpx.AsyncClient, slug: str) -> list[tuple[str, bool, str]]:
     from app.sources.workday import board_host
 
     tenant, wd, site = slug.split("|")
@@ -127,12 +172,21 @@ async def _workday_jobs(client: httpx.AsyncClient, slug: str) -> list[tuple[str,
     for p in r.json().get("jobPostings") or []:
         text = p.get("locationsText") or ""
         if not re.fullmatch(r"\d+ Locations", text):  # a count, not a place
-            out.append((text, "remote" in (p.get("remoteType") or text).lower()))
+            out.append((text, "remote" in (p.get("remoteType") or text).lower(), p.get("title") or ""))
     return out
 
 
-async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int] | None:
-    """(jobs seen, US jobs) on the board, or None if it can't be read (dead, wrong slug, blocked)."""
+_EURO_TITLE = re.compile(r"\((?:[mwfhd]\s*/\s*){1,2}[mwfhd]\)|\bF/H\b|\bH/F\b|\ball genders\b|\bm/w/d\b|\bw/m/d\b", re.I)
+
+
+async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int, int] | None:
+    """(jobs seen, US jobs, US IT jobs) on the board, or None if it can't be read (dead, wrong slug, blocked).
+
+    An IT job here is one whose title `tech_roles.classify` calls clearly IT ("tech"). The feed also keeps "could
+    be IT" titles ("edge") so no IT job is lost, but that is too loose to add a whole employer on: the E-Verify
+    pass (2026-12-11) added a fruit-bouquet chain on "Fruit Expert and Designer", a hospital cleaning firm on
+    "Floor Tech" and hotels on "Engineer"."""
+    from app.pipeline.tech_roles import classify
     from app.sources import ADAPTERS
 
     try:
@@ -140,27 +194,73 @@ async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int]
             places = await _workday_jobs(client, slug)
         else:
             jobs = await ADAPTERS[ats].fetch(client, slug, full=True, known_ids=ALL_KNOWN, first_scan=False)
-            places = [(" | ".join(j.locations), j.remote) for j in jobs]
+            places = [(" | ".join(j.locations), j.remote, j.title) for j in jobs]
     except Exception:  # noqa: BLE001 - any failure means "not a board we can use"
         return None
-    return len(places), sum(1 for text, remote in places if is_us_location(text, remote))
+    if places and not any(text for text, _remote, _title in places):
+        # A list with no places at all can't say which jobs are in the US. Only Avature's search pages are judged
+        # by their titles alone (places are on the job pages, which a check never reads: St. Jude's 219 read
+        # "0 US"); elsewhere a place-less list is no evidence (2026-12-13: Bull's French SuccessFactors site,
+        # Pester's German one and Prodware's Spanish portal went in that way). European gender tags ("m/w/d",
+        # "F/H", "all genders") never count.
+        us = ([title for _text, _remote, title in places if not _EURO_TITLE.search(title)]
+              if ats == "avature" else [])
+    else:
+        us = [title for text, remote, title in places if is_us_location(text, remote)]
+    return len(places), len(us), sum(1 for title in us if classify(title) == "tech")
+
+
+def _verdict(found: str | None) -> tuple[int, int | None]:
+    """(US jobs, US IT jobs) from a saved verdict: "us:N it:M", or "us:N" from before IT jobs were counted
+    (IT unknown: None), or "no"."""
+    us, it = 0, None
+    for part in (found or "").split():
+        key, _, value = part.partition(":")
+        if key in ("us", "it") and value.isdigit():
+            if key == "us":
+                us = int(value)
+            else:
+                it = int(value)
+    return us, it
 
 
 def _us_jobs(found: str | None) -> int:
-    try:
-        return int((found or "").removeprefix("us:"))
-    except ValueError:
-        return 0
+    return _verdict(found)[0]
+
+
+def _found(result: tuple[int, ...] | None) -> str:
+    if not result or not result[1]:
+        return "no"
+    return f"us:{result[1]}" + (f" it:{result[2]}" if len(result) > 2 else "")
+
+
+# Test and sandbox boards (2026-12-12: the nightly check added SmartRecruiters' "Rhaegal - Arago Sandbox", 587 sample
+# jobs, and a Rippling "Dunder Mifflin<guid>" board of test postings; Gem's vercel-ats-sandbox before that).
+_TEST_BOARD = re.compile(r"sandbox|(?<![a-z])(?:test|demo|dummy)(?![a-z])|dunder[ -]?mifflin", re.I)
+_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def is_test_board(ats: str, slug: str, name: str = "") -> bool:
+    """A sandbox, test or demo board, or a slug with a GUID glued on (a copy an ATS made for testing). Paylocity and
+    ADP boards are GUIDs by design."""
+    if _TEST_BOARD.search(slug.replace("_", "-")) or _TEST_BOARD.search(name or ""):
+        return True
+    return ats not in ("paylocity", "adp") and bool(_GUID.search(slug))
 
 
 async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = None, dry_run: bool = False,
-                           limit: int | None = None, max_add: int | None = None) -> int:
+                           limit: int | None = None, max_add: int | None = None, it_only: bool = False,
+                           candidates: list[tuple[str, str]] | None = None) -> int:
     """Check every untracked slug on the lists and add the boards with US jobs.
+
+    `it_only` (2026-11-30, the feed is for IT job seekers): add only boards with at least one US IT job, the
+    most US IT jobs first. A board checked before IT jobs were counted is checked again.
 
     `max_add` adds only that many (the most US jobs first): a new board's first scan saves its whole list, and
     2,459 at once (2026-11-13) left the fast lane saving first scans for about an hour while existing boards
     waited. The rest keep their verdicts, so the next run adds the next batch without checking again."""
-    candidates = await fetch_lists(client)
+    if candidates is None:  # else boards found elsewhere (Common Crawl), checked the same way
+        candidates = await fetch_lists(client)
     since = datetime.now(timezone.utc) - timedelta(days=RECHECK_DAYS)
     with SessionLocal() as session:
         tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}
@@ -168,11 +268,21 @@ async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = N
             select(ProbeCache.company_key, ProbeCache.probed_at, ProbeCache.found)
             .where(ProbeCache.company_key.like("bl:%"))) if at and at >= since}
     untracked = [(a, s) for a, s in candidates
-                 if a in SUPPORTED and (not only or a in only) and board_key(a, s) not in tracked]
+                 if a in SUPPORTED and (not only or a in only) and board_key(a, s) not in tracked
+                 and not is_test_board(a, s, LIST_NAMES.get(board_key(a, s), ""))]
     # Checked recently (a dry run, or a run cut short): its verdict stands, and a board with US jobs is added.
-    cached = [(a, s, _us_jobs(recent.get(f"bl:{a}:{s.lower()}"))) for a, s in untracked
-              if (recent.get(f"bl:{a}:{s.lower()}") or "").startswith("us:")]
-    todo = [(a, s) for a, s in untracked if f"bl:{a}:{s.lower()}" not in recent]
+    def key(a: str, s: str) -> str:
+        return f"bl:{a}:{s.lower()}"
+
+    def rank(us: int, it: int | None) -> int:
+        return (it or 0) if it_only else us
+
+    unknown_it = {key(a, s) for a, s in untracked
+                  if it_only and _verdict(recent.get(key(a, s)))[0] and _verdict(recent.get(key(a, s)))[1] is None}
+    cached = [(a, s, rank(*_verdict(recent.get(key(a, s))))) for a, s in untracked
+              if (recent.get(key(a, s)) or "").startswith("us:") and key(a, s) not in unknown_it]
+    cached = [c for c in cached if c[2] > 0]
+    todo = [(a, s) for a, s in untracked if key(a, s) not in recent or key(a, s) in unknown_it]
     if limit:
         todo = todo[:limit]
     log.info("board lists: %d slugs, %d untracked and not checked in %d days", len(candidates), len(todo), RECHECK_DAYS)
@@ -192,32 +302,72 @@ async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = N
                      sum(1 for *_, r in verdicts if r and r[1]))
 
     await asyncio.gather(*(one(a, s) for a, s in todo))
-    good = sorted([(a, s, r[1]) for a, s, r in verdicts if r and r[1] > 0] + cached, key=lambda g: -g[2])
+    fresh = [(a, s, rank(r[1], r[2] if len(r) > 2 else None)) for a, s, r in verdicts if r and r[1] > 0]
+    good = sorted([g for g in fresh if g[2] > 0] + cached, key=lambda g: -g[2])
     waiting = 0
     if max_add is not None and len(good) > max_add:
         good, waiting = good[:max_add], len(good) - max_add
     by_ats: dict[str, list[int]] = {}
     for a, s, r in verdicts:
-        row = by_ats.setdefault(a, [0, 0, 0, 0])  # checked, readable, with US jobs, US jobs
+        row = by_ats.setdefault(a, [0, 0, 0, 0, 0, 0])  # checked, readable, with US jobs, US jobs, with IT, IT
         row[0] += 1
         if r:
             row[1] += 1
             if r[1]:
                 row[2] += 1
                 row[3] += r[1]
-    for a, (n, ok, us, jobs) in sorted(by_ats.items()):
-        log.info("  %-12s checked %6d  readable %6d  with US jobs %6d  (%d US jobs)", a, n, ok, us, jobs)
+            if len(r) > 2 and r[2]:
+                row[4] += 1
+                row[5] += r[2]
+    for a, (n, ok, us, jobs, with_it, it) in sorted(by_ats.items()):
+        log.info("  %-12s checked %6d  readable %6d  with US jobs %6d (%d US jobs)  with US IT jobs %6d (%d)",
+                 a, n, ok, us, jobs, with_it, it)
 
     now = datetime.now(timezone.utc)
     with SessionLocal() as session:
         for a, s, r in verdicts:
-            session.merge(ProbeCache(company_key=f"bl:{a}:{s.lower()}"[:200], probed_at=now,
-                                     found=f"us:{r[1]}" if r and r[1] else "no"))
+            session.merge(ProbeCache(company_key=key(a, s)[:200], probed_at=now, found=_found(r)))
         if not dry_run:
             for a, s, _ in good:
-                session.add(Company(name=name_from_slug(s.split("|")[0].removesuffix(".icims.com")), ats=a, slug=s,
-                                    enabled=True))
+                name = LIST_NAMES.get(board_key(a, s)) or name_from_slug(s.split("|")[0].removesuffix(".icims.com"))
+                session.add(Company(name=name, ats=a, slug=s, enabled=True))
         session.commit()
-    log.info("board lists: %d boards with US jobs (%d from earlier checks)%s%s", len(good), len(cached),
+    log.info("board lists: %d boards with US %sjobs (%d from earlier checks)%s%s", len(good), "IT " if it_only else "", len(cached),
              " (dry run: not added)" if dry_run else " added", f"; {waiting} more wait for the next run" if waiting else "")
     return len(good)
+
+
+# The daily refresh (2026-12-12, the user's request): the lists grow (StoreSignal monthly, Riley daily) and a "no"
+# verdict expires after RECHECK_DAYS, but nothing ran from_board_lists after the first rollouts, so new boards on
+# the lists were never added. Once a day, in the night's quiet hours (UTC), the hourly upkeep checks up to
+# REFRESH_CHECKS slugs not checked in 30 days (the 30-day expiry spreads ~56k slugs over the month) and adds up to
+# REFRESH_MAX_ADD boards with a US clearly-IT job. Workday is left out: its Cloudflare challenge would save "no"
+# for 30 days.
+REFRESH_HOURS_UTC = range(6, 11)  # 1-6 AM Eastern
+REFRESH_CHECKS = 3000
+REFRESH_MAX_ADD = 100
+
+
+def refresh_step(session, now: datetime | None = None) -> dict | str:
+    """One daily run of the board-list check (see above); the hourly upkeep calls it every hour."""
+    from app.sources import http_util
+
+    now = now or datetime.now(timezone.utc)
+    if now.hour not in REFRESH_HOURS_UTC:
+        return "not in the night window"
+    marker = f"boardlists:{now.date().isoformat()}"
+    if session.get(ProbeCache, marker):
+        return "done today"
+    session.merge(ProbeCache(company_key=marker, probed_at=now, found="started"))
+    session.commit()
+
+    async def go() -> int:
+        async with http_util.client(timeout=30, follow_redirects=True,
+                                    headers={"User-Agent": http_util.bot_user_agent()}) as client:
+            return await from_board_lists(client, only=[a for a in SUPPORTED if a != "workday"], it_only=True,
+                                          limit=REFRESH_CHECKS, max_add=REFRESH_MAX_ADD)
+
+    added = asyncio.run(go())
+    session.merge(ProbeCache(company_key=marker, probed_at=datetime.now(timezone.utc), found=f"added:{added}"))
+    session.commit()
+    return {"added": added}

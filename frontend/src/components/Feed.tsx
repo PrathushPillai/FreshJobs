@@ -1,11 +1,11 @@
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, timeAgo, WINDOW_HINT } from '../api'
+import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { Badge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, RepeatBadge, SponsorBadge, SponsorLikelyBadge, Toggle, TrackControl, VisaSignalBadges } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -32,6 +32,7 @@ const SORTS = [
   { value: 'posted', label: 'Most recently posted' },
   { value: 'newest', label: 'Most recently found' },
   { value: 'sponsor', label: 'Most H-1B filings' },
+  { value: 'pay', label: 'Highest pay (jobs that show pay)' },
   { value: 'company', label: 'Company A–Z' },
 ] as const
 const EXP_LEVELS: ExpLevel[] = ['entry', 'mid', 'senior']
@@ -42,8 +43,18 @@ const SPONSOR_CHOICES = [
   { value: 'possible', label: 'Likely or may sponsor', hint: 'Also employers with a few H-1Bs, or E-Verify (STEM OPT)' },
 ] as const
 
-type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
+type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'states' | 'cities' | 'exp_levels' | 'remote_only' | 'sponsors_only' | 'sponsor_likely' | 'everify_only' | 'cap_exempt_only' | 'hide_consultancies' | 'hide_flagged' | 'hide_applied' | 'pay_stated' | 'min_pay' | 'it_only' | 'hide_no_sponsor' | 'show_reposts' | 'repeat_kinds' | 'tracked'>> &
   Pick<JobQuery, 'max_years' | 'since_hours' | 'posted_within_hours'> & { include_unstated: boolean; for_you: boolean }
+
+// What an Ask may set: these go back to their defaults before its answer is applied, so an earlier filter it
+// didn't mention (a state, a pay floor) doesn't linger.
+const ASK_RESET: Partial<Filters> = {
+  countries: ['United States'], states: [], cities: [], remote_only: false, sponsor_likely: 'any', hide_no_sponsor: false,
+  everify_only: false, cap_exempt_only: false, hide_consultancies: false, exp_levels: [], max_years: undefined,
+  posted_within_hours: undefined, since_hours: undefined, min_pay: 0, pay_stated: false,
+}
+
+const PAY_STEPS = [0, 60000, 80000, 100000, 120000, 150000, 200000]
 
 const DEFAULT_FILTERS: Filters = {
   for_you: true,
@@ -58,8 +69,13 @@ const DEFAULT_FILTERS: Filters = {
   sponsors_only: false,
   sponsor_likely: 'any',  // 'likely' / 'possible': the Visa pill's sponsorship choice
   everify_only: false,
+  cap_exempt_only: false,
   hide_consultancies: false,  // shown with a badge by default; More can hide them
-  hide_flagged: false,  // possible scams and MLM recruiting: a red badge; More can hide them
+  hide_flagged: false,  // possible scams, MLM recruiting (red badge) and mass-posted copies (amber); More can hide them
+  pay_stated: false,  // More: "Only jobs that show pay"
+  min_pay: 0,  // More: "Pays at least" (a year; 0 = any)
+  hide_applied: true,  // a job you applied to leaves the feed (as on other job sites); More can show them
+  it_only: true,  // FreshJobs is an IT job feed: clearly non-IT jobs hidden; More → "Show non-IT jobs" shows them
   // Shown by default: some employers that say they don't sponsor can still be persuaded. Each such job
   // carries a red "No sponsorship" badge, and the Visa pill can hide them.
   hide_no_sponsor: false,
@@ -201,6 +217,16 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
   const selected = selectedId === job.id
   const onSelect = () => onPick(job.id)
   const places = [first, ...others]
+  // The same title in one place more than once (one board listing several openings): "Austin", "Austin #2".
+  const labels = new Map<number, string>()
+  const seen = new Map<string, number>()
+  for (const p of places) {
+    const name = shortPlace(p)
+    const n = (seen.get(name) ?? 0) + 1
+    seen.set(name, n)
+    labels.set(p.id, n > 1 ? `${name} #${n}` : name)
+  }
+  const distinctPlaces = seen.size
   return (
     <li
       onClick={onSelect}
@@ -231,14 +257,16 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
           </p>
           {others.length > 0 && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[12px] text-slate-500">
-              <span className="font-semibold text-slate-600">Open in ({places.length} places):</span>
+              <span className="font-semibold text-slate-600">
+                {distinctPlaces === places.length ? `Open in (${places.length} places):` : `${places.length} postings:`}
+              </span>
               {/* Buttons have no hand cursor by default in Tailwind v4, so these read as plain tags (2026-11-12). */}
               {places.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onPick(p.id) }}
-                  title={p.id === job.id ? `Showing the ${shortPlace(p)} posting` : `Open the ${shortPlace(p)} posting`}
+                  title={p.id === job.id ? `Showing the ${labels.get(p.id)} posting` : `Open the ${labels.get(p.id)} posting`}
                   aria-pressed={p.id === job.id}
                   className={`cursor-pointer rounded-full px-2.5 py-0.5 ring-1 ring-inset transition ${
                     p.id === job.id
@@ -246,18 +274,26 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
                       : 'bg-white text-brand-700 ring-brand-200 hover:bg-brand-50 hover:ring-brand-400'
                   }`}
                 >
-                  📍 {shortPlace(p)}
+                  📍 {labels.get(p.id)}
                 </button>
               ))}
             </div>
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-1">
             <ExperienceBadge job={job} />
+            {statedPay(job) && <Badge tone="green" title="Pay stated in the posting">{statedPay(job)}</Badge>}
             <SponsorLikelyBadge job={job} />
             <SponsorBadge filings={job.h1b_filings} />
             <VisaSignalBadges job={job} />
+            <CapExemptBadge on={job.cap_exempt} />
+            <WageLevelBadge level={job.wage_level} />
+            <MomentumBadge m={job.momentum} />
             <EmployerKindBadge kind={job.employer_kind} />
             <ListingFlagBadge flag={job.listing_flag} />
+            <StaleBadge on={job.stale} />
+            <OpenLongBadge job={job} stale={job.stale} />
+            <UnseenBadge days={job.unseen_days} />
+            <ApplyByBadge date={job.valid_through} closed={!!job.closed_at} />
             {isNew(job) && <Badge tone="green" dot>Found {timeAgo(job.first_seen_at)}</Badge>}
             <RepeatBadge job={job} />
             {job.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
@@ -452,6 +488,35 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const jobs = useQuery({ queryKey: ['jobs', query], queryFn: () => api.jobs(query), placeholderData: keepPreviousData, refetchInterval: 60_000 })
   const set = (patch: Partial<Filters>) => setFilters((fl) => ({ ...fl, ...patch }))
 
+  // Ask FreshJobs: a sentence becomes the search and filters below (the AI only picks values; the search is the
+  // Feed's own). The previous search and filters are kept for Undo.
+  const [askOpen, setAskOpen] = useState(false)
+  const [askText, setAskText] = useState('')
+  const [asked, setAsked] = useState<{ summary: string; undo: { search: string; filters: Filters }; left: number | null } | null>(null)
+  const askMutation = useMutation({
+    mutationFn: (text: string) => api.ask(text),
+    onSuccess: (out) => {
+      setAsked({ summary: out.summary, undo: { search, filters }, left: out.asks_left })
+      const f = out.filters
+      setFilters((fl) => ({
+        ...fl, ...ASK_RESET, ...f,
+        max_years: f.max_years ?? undefined,
+        posted_within_hours: f.posted_within_hours ?? undefined,
+        min_pay: f.min_pay ?? 0,
+        sort: f.sort ?? fl.sort,
+      } as Filters))
+      setSearch(out.q)
+      setQ(out.q)
+    },
+  })
+  const undoAsk = () => {
+    if (!asked) return
+    setFilters(asked.undo.filters)
+    setSearch(asked.undo.search)
+    setQ(asked.undo.search.trim())
+    setAsked(null)
+  }
+
   // Filter panels stage their changes in `draft` until Apply, so a filter takes effect only when the user says
   // so. While they choose, the draft's first page loads in the background (and lands in the backend's response
   // cache), so Apply usually shows the new results at once.
@@ -523,8 +588,19 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   useEffect(() => {
     setOpenedOutside(false)
   }, [listKey])
+  // A phone notification (or any link) can open one job: /?job=123. It opens like a job from the top-matches
+  // strip, and the address is cleaned so a reload shows the feed.
+  useEffect(() => {
+    const id = Number(new URLSearchParams(window.location.search).get('job'))
+    if (!Number.isInteger(id) || id <= 0) return
+    setSelected(id)
+    setOpenedOutside(true)
+    window.history.replaceState(null, '', window.location.pathname)
+  }, [])
   useEffect(() => {
     if (wide && items?.length && !openedOutside && !items.some((j) => j.id === selected)) setSelected(items[0].id)
+    // An empty result leaves nothing to show: not the job picked before the filter changed (walkthrough 2026-12-13).
+    if (wide && items && items.length === 0 && !openedOutside && selected !== null) setSelected(null)
   }, [wide, items, selected, openedOutside])
 
   const postedLabel = POSTED_WINDOWS.find((w) => w.hours === filters.posted_within_hours)?.label
@@ -534,7 +610,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const expLabel = filters.exp_levels.length
     ? filters.exp_levels.map((l) => EXP_LABELS[l].split(' ')[0]).join(', ')
     : filters.max_years !== undefined ? `≤ ${filters.max_years} yrs` : 'Experience'
-  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged
+  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged || !filters.it_only || !filters.hide_applied || filters.pay_stated || filters.min_pay > 0
 
   return (
     <div className="space-y-4">
@@ -564,11 +640,11 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
               ))}
             </div>
           </div>
-          <h2 className="mt-4 font-display text-2xl font-extrabold leading-tight tracking-tight sm:text-4xl">
+          <h2 className="mt-4 break-words font-display text-2xl font-extrabold leading-tight tracking-tight sm:text-4xl">
             {forYou ? (
               <>Fresh roles <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">picked for you</span></>
             ) : q ? (
-              <>Results for <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">“{q}”</span></>
+              <>Results for <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent" title={q}>“{q.length > 60 ? `${q.slice(0, 60)}…` : q}”</span></>
             ) : (
               <>Every open job, <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-sky-300 bg-clip-text text-transparent">minutes fresh</span></>
             )}
@@ -598,6 +674,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             <label
               className="flex shrink-0 cursor-pointer select-none items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
               title="On: only titles matching what you typed. Off: also related roles (exact matches still come first)."
+              aria-label="Exact title only"
             >
               <span className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${exact ? 'bg-brand-600' : 'bg-slate-300'}`}>
                 <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transition ${exact ? 'translate-x-4' : 'translate-x-0.5'}`} />
@@ -605,6 +682,51 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
               <input type="checkbox" className="sr-only" checked={exact} onChange={(e) => set({ related: !e.target.checked })} />
               <span className="hidden sm:inline">Exact title</span>
             </label>
+          </div>
+          <div className="mt-3 text-sm">
+            {!askOpen ? (
+              <button onClick={() => setAskOpen(true)} className="font-semibold text-brand-100 hover:text-white hover:underline">
+                ✨ Or ask in plain English
+              </button>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (askText.trim().length >= 2 && !askMutation.isPending) askMutation.mutate(askText.trim())
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  autoFocus
+                  value={askText}
+                  onChange={(e) => setAskText(e.target.value)}
+                  maxLength={400}
+                  placeholder="e.g. data engineer jobs in Boston that sponsor, posted today, over $120K"
+                  className="min-w-0 flex-1 rounded-xl bg-white/95 px-3 py-2 text-slate-900 outline-none ring-2 ring-white/20 placeholder:text-slate-400 focus:ring-white/50"
+                  aria-label="Describe the jobs you want"
+                />
+                <button
+                  disabled={askMutation.isPending || askText.trim().length < 2}
+                  className="rounded-xl bg-white px-3 py-2 font-semibold text-brand-700 shadow disabled:opacity-60"
+                >
+                  {askMutation.isPending ? 'Thinking…' : 'Ask'}
+                </button>
+                <button type="button" onClick={() => setAskOpen(false)} className="text-brand-100/80 hover:text-white" aria-label="Close ask">
+                  ✕
+                </button>
+              </form>
+            )}
+            {askMutation.isError && (
+              <p className="mt-2 text-amber-200">{(askMutation.error as Error).message}</p>
+            )}
+            {asked && !askMutation.isPending && (
+              <p className="mt-2 text-brand-50">
+                <span className="font-semibold">✨ Understood:</span> {asked.summary || 'filters set'}.{' '}
+                <span className="text-brand-100/80">The filters below show what was set; change any of them.</span>{' '}
+                <button onClick={undoAsk} className="font-semibold underline hover:text-white">Undo</button>
+                {asked.left !== null && asked.left <= 5 && <span className="ml-2 text-brand-100/70">({asked.left} asks left today)</span>}
+              </p>
+            )}
           </div>
         </div>
       </section>
@@ -713,9 +835,17 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
           </button>
 
           <FilterPill {...staging}
-            label={filters.sponsor_likely === 'likely' ? 'Likely sponsors' : filters.sponsor_likely === 'possible' ? 'Likely or may sponsor' : filters.sponsors_only ? 'H-1B sponsors' : 'Visa'}
-            active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.hide_no_sponsor}
-            onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, hide_no_sponsor: false })}
+            label={
+              filters.sponsor_likely === 'likely' ? 'Likely sponsors'
+                : filters.sponsor_likely === 'possible' ? 'Likely or may sponsor'
+                  : filters.sponsors_only ? 'H-1B sponsors'
+                    : filters.cap_exempt_only ? 'Cap-exempt'
+                      : filters.everify_only ? 'E-Verify'
+                        : filters.hide_no_sponsor ? 'Visa: no ruled-out'
+                          : 'Visa'
+            }
+            active={filters.sponsor_likely !== 'any' || filters.sponsors_only || filters.everify_only || filters.cap_exempt_only || filters.hide_no_sponsor}
+            onClear={() => set({ sponsor_likely: 'any', sponsors_only: false, everify_only: false, cap_exempt_only: false, hide_no_sponsor: false })}
           >
             <div className="space-y-2">
               <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">Will they sponsor?</p>
@@ -733,6 +863,11 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 label="Only E-Verify employers (needed for STEM OPT)"
                 checked={f.everify_only}
                 onChange={(v) => stage({ everify_only: v })}
+              />
+              <Toggle
+                label="Only cap-exempt employers (universities, research: no lottery)"
+                checked={f.cap_exempt_only}
+                onChange={(v) => stage({ cap_exempt_only: v })}
               />
               <Toggle
                 label="Hide jobs that rule out sponsorship or OPT/CPT"
@@ -754,17 +889,47 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             ))}
           </FilterPill>
 
-          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false })}>
+          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false, it_only: true, hide_applied: true, pay_stated: false, min_pay: 0 })}>
             <div className="space-y-2">
+              <Toggle
+                label="Show non-IT jobs too (stores, field, clinical…)"
+                checked={!f.it_only}
+                onChange={(v) => stage({ it_only: !v })}
+              />
               <Toggle
                 label="Hide consultancies & staffing firms"
                 checked={f.hide_consultancies}
                 onChange={(v) => stage({ hide_consultancies: v })}
               />
               <Toggle
-                label="Hide possible scams & MLM recruiting"
+                label="Hide possible scams, MLM & mass-posted ads"
                 checked={f.hide_flagged}
                 onChange={(v) => stage({ hide_flagged: v })}
+              />
+              <Toggle
+                label="Only jobs that show pay"
+                checked={f.pay_stated}
+                onChange={(v) => stage({ pay_stated: v, min_pay: v ? f.min_pay : 0 })}
+              />
+              <label className="flex items-center justify-between gap-3 text-sm text-slate-700">
+                <span>Pays at least</span>
+                <select
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm"
+                  value={f.min_pay}
+                  onChange={(e) => { const v = Number(e.target.value); stage({ min_pay: v, pay_stated: v > 0 || f.pay_stated }) }}
+                >
+                  {PAY_STEPS.map((v) => (
+                    <option key={v} value={v}>{v ? `$${v / 1000}K a year` : 'Any pay'}</option>
+                  ))}
+                </select>
+              </label>
+              {(f.pay_stated || f.min_pay > 0) && (
+                <p className="text-xs text-slate-500">Only postings that state pay: the posting's own figure, the top of its range, hourly pay counted over a year.</p>
+              )}
+              <Toggle
+                label="Show jobs I've applied to (hidden by default)"
+                checked={!f.hide_applied}
+                onChange={(v) => stage({ hide_applied: !v })}
               />
               <Toggle
                 label="Show repeated jobs (hidden by default)"
@@ -844,7 +1009,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             <>
               <b className="font-display text-base font-extrabold text-slate-900">{jobs.data.total.toLocaleString()}{jobs.data.total_capped && '+'}</b> jobs{q && <> for “{q}”</>}
               {q && exact && <> · exact title only</>}
-              {q && !exact && related.length > 0 && exactCount.data && (
+              {q && !exact && related.length > 0 && exactCount.data && !exactCount.isPlaceholderData && exactCount.data.total > 0 && (
                 <>
                   {' '}
                   {exactCount.data.total_capped && jobs.data.total_capped ? (
@@ -906,10 +1071,25 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             {items?.length === 0 && (
               <li className="rounded-3xl border-2 border-dashed border-slate-200 bg-white/70 px-6 py-14 text-center">
                 <p className="text-3xl" aria-hidden>🔍</p>
-                <p className="mt-2 font-display text-lg font-bold text-slate-800">No jobs match these filters</p>
+                <p className="mt-2 font-display text-lg font-bold text-slate-800">
+                  {filters.posted_within_hours !== undefined ? `Nothing posted in the ${postedLabel?.toLowerCase() ?? 'chosen time'} yet` : 'No jobs match these filters'}
+                </p>
                 <p className="mt-1 text-sm text-slate-500">
                   {forYou ? 'Try "All jobs", widen the date, or add roles in Settings.' : 'Try a wider date range, another location, or Reset all.'}
                 </p>
+                {filters.posted_within_hours !== undefined && (
+                  <button onClick={() => set({ posted_within_hours: undefined })}
+                          className="mt-4 rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90">
+                    Show jobs from any time
+                  </button>
+                )}
+                {q && (
+                  // Reset all keeps the search, so offer the way out here.
+                  <button onClick={() => setSearch('')}
+                          className="ml-2 mt-4 rounded-full bg-white px-4 py-2 text-sm font-semibold text-brand-700 shadow-sm ring-1 ring-brand-200 hover:bg-brand-50">
+                    Clear search “{q.length > 40 ? `${q.slice(0, 40)}…` : q}”
+                  </button>
+                )}
               </li>
             )}
           </ul>

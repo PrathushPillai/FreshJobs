@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Date, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import (JSON, Boolean, Date, Float, ForeignKey, Index, Integer, LargeBinary, String, Text,
+                        UniqueConstraint, text)
 from sqlalchemy import DateTime as _DateTime
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -45,6 +46,8 @@ class Company(Base):
     last_status: Mapped[str | None] = mapped_column(String(300))  # "ok (42 jobs)" or the error
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # last successful fetch
     poll_count: Mapped[int] = mapped_column(Integer, default=0)
+    # People the source names as hiring (YC founders: name, role, linkedin, twitter), from NormalizedJob.people.
+    people: Mapped[list | None] = mapped_column(JSON, nullable=True)
     fail_streak: Mapped[int] = mapped_column(Integer, default=0)  # failed polls in a row (poller.DEAD_BOARD_FAILS)
 
     jobs: Mapped[list["Job"]] = relationship(back_populates="company")
@@ -54,16 +57,15 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         UniqueConstraint("company_id", "external_id"),
-        # Covering index for the feed: filters and title search scan this instead of the wide rows
-        # (descriptions make the table ~1 GB), which makes a search ~10x faster.
-        Index("ix_jobs_feed_v2", "closed_at", "is_repost", "no_sponsor", "title", "company_name", "first_seen_at",
-              "listed_at", "posted_at", "remote", "exp_level", "min_years", "h1b_filings", "role_match"),
+        # ix_jobs_feed_v2 (closed_at, is_repost, no_sponsor, title, company_name, ...) was dropped on 2026-12-11
+        # (db._OBSOLETE_INDEXES): 804 MB written on every insert, and no Feed plan read it since titles are
+        # searched through jobs_fts and pages walk the sort indexes below.
         # The feed's two main sorts ("newest found", "most recently posted") read these in order and stop
         # after a page, instead of sorting every open job (~800k) on each request. no_sponsor comes after the
         # sort column: no-sponsorship jobs are shown by default, and with it before the sort column the
         # walk only worked while they were hidden ("All jobs" took 2.7 s instead of 0.02 s).
         Index("ix_jobs_by_found_v2", "closed_at", "is_repost", "first_seen_at", "listed_at", "no_sponsor", "remote",
-              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text"),
+              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text", "it_role"),
         Index("ix_jobs_company_described", "company_id", "described", "closed_at"),
         # Everything a poll's save step reads about a board's existing jobs (poller.process_company), so it never
         # reads the job rows: the columns after `description` sit past its overflow pages, and loading full rows
@@ -76,18 +78,28 @@ class Job(Base):
         # Keyed by id: a search that starts from its full-text matches checks each job's filters here
         # instead of reading the job's row (whose description comes before these columns).
         Index("ix_jobs_id_feed", "id", "closed_at", "is_repost", "no_sponsor", "listed_at", "first_seen_at", "remote",
-              "exp_level", "min_years", "h1b_filings", "role_match"),
+              "exp_level", "min_years", "h1b_filings", "role_match", "it_role"),
         # "Company A-Z" and "Most H-1B filings" sorts (each was a sort of every open job: 21 s and 4 s).
         Index("ix_jobs_by_company", "closed_at", "is_repost", "company_name", "first_seen_at", "listed_at", "no_sponsor",
-              "remote", "exp_level", "min_years", "h1b_filings", "role_match"),
+              "remote", "exp_level", "min_years", "h1b_filings", "role_match", "it_role"),
         Index("ix_jobs_by_sponsor", "closed_at", "is_repost", "h1b_filings", "first_seen_at", "listed_at", "no_sponsor",
-              "remote", "exp_level", "min_years", "role_match"),
+              "remote", "exp_level", "min_years", "role_match", "it_role"),
         Index("ix_jobs_by_listed_v2", "closed_at", "is_repost", "listed_at", "first_seen_at", "no_sponsor", "remote",
-              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text"),
+              "exp_level", "min_years", "h1b_filings", "role_match", "everify", "everify_text", "it_role"),
+        # Open jobs with an apply-by date, for the hourly deadline close (poller.close_past_deadline), index-only.
+        # Partial, so it holds only the jobs that carry one; building it still reads the table once at the first start.
+        Index("ix_jobs_open_deadline", "valid_through", "company_id", "closed_at",
+              sqlite_where=text("closed_at IS NULL AND valid_through IS NOT NULL")),
+        # Jobs that state pay, by yearly pay: a range read gives the ids (rowid in the entry), index-only.
+        Index("ix_jobs_pay_year", "pay_year", sqlite_where=text("pay_year IS NOT NULL")),
+        # "Highest pay" sort: walked like the feed's sort indexes, but holds only jobs that state pay (partial).
+        Index("ix_jobs_by_pay", "closed_at", "is_repost", "pay_year", "first_seen_at", "listed_at", "no_sponsor",
+              "remote", "exp_level", "min_years", "h1b_filings", "role_match", "it_role",
+              sqlite_where=text("pay_year IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"))  # indexed by ix_jobs_company_sync & co.
     external_id: Mapped[str] = mapped_column(String(200))
     title: Mapped[str] = mapped_column(String(400))
     # The employer. Equals company.name for single-company boards; aggregators (Adzuna, ...) set it per job.
@@ -101,13 +113,13 @@ class Job(Base):
     # themselves (that took 3 minutes per poll). Set by poller.apply_flags; NULL until backfilled.
     described: Mapped[bool | None] = mapped_column(Boolean)
     department: Mapped[str] = mapped_column(String(200), default="")
-    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)  # as reported by the ATS
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # as reported by the ATS
 
     # Our own timeline: first_seen_at is the "freshness" clock we trust.
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     # Best estimate of when the job went live (pipeline/normalize.listed_at): the source's timestamp when it
     # has one, our detection time when the source only gives a date. "Date posted" filters/sorts use this.
-    listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when listed_at is only a window start: the job went live between listed_at and listed_until
     # (caught after a gap in checking, e.g. the server was off). listed_earliest is the input to that.
     listed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -117,6 +129,10 @@ class Job(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     missed_polls: Mapped[int] = mapped_column(Integer, default=0)
+    # The posting's own apply-by date (schema.org validThrough, an ATS's close date; sources.base.parse_deadline:
+    # a calendar day is noon UTC of that day). Jobs past it close (poller.close_past_deadline) unless a complete,
+    # working board still lists them; those show "Apply by" with the date passed.
+    valid_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Derived flags
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
@@ -140,9 +156,26 @@ class Job(Base):
     # Certified H-1B filings by this employer in the imported DOL data (None = not computed yet).
     # "consultancy", "staffing" or ""/NULL (h1b.job_employer_kind): a badge, and the opt-in hide filter.
     employer_kind: Mapped[str | None] = mapped_column(String(12), nullable=True)
-    # "scam" or "mlm" (pipeline/listing_quality.listing_flag): a red badge, and the opt-in hide filter.
+    # "scam" or "mlm" (pipeline/listing_quality.listing_flag): a red badge, and the opt-in hide filter. "blast": one of
+    # many copies of one posting across cities (pipeline/blasting, upkeep): an amber badge, the same hide filter.
     listing_flag: Mapped[str | None] = mapped_column(String(12), nullable=True)
-    h1b_filings: Mapped[int | None] = mapped_column(Integer, index=True)
+    # Is it an IT job (pipeline/tech_roles.classify_job): "tech", "edge" (could be IT: kept), "other" (clearly not
+    # IT: hidden from the feed and alerts by default), "kept" (a person said it's IT: never relabelled), or NULL
+    # (not labelled yet: shown). FreshJobs is an IT job feed (the user, 2026-11-19). In the feed's sort indexes, so
+    # hiding 78% of jobs stays index-only.
+    it_role: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # The pay the posting states (2026-12-14, the user: OpenAI's Ashby page shows "$266K – $385K", the portal
+    # didn't). From the ATS's own field where it has one (Ashby compensation, Lever salaryRange: pay_source "ats"),
+    # else read from the description (pipeline/pay.py: "text"). In pay_period units (year, hour, month, week, day).
+    pay_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pay_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pay_period: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    pay_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    pay_source: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # The top of that pay a year (pay.per_year): the feed's "Shows pay" and minimum-pay filters read it index-only
+    # through the partial ix_jobs_pay_year, never the row (pay sits past the description).
+    pay_year: Mapped[float | None] = mapped_column(Float, nullable=True)
+    h1b_filings: Mapped[int | None] = mapped_column(Integer)
     # Found on the very first scan of a company, so it isn't "fresh" and doesn't trigger alerts.
     baseline: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -164,10 +197,10 @@ class JobLocation(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), index=True)
-    city: Mapped[str | None] = mapped_column(String(120), index=True)
-    state: Mapped[str | None] = mapped_column(String(120), index=True)  # US: two-letter code
-    country: Mapped[str | None] = mapped_column(String(80), index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"))  # indexed by ix_job_locations_job_place
+    city: Mapped[str | None] = mapped_column(String(120))  # place lookups: ix_job_locations_place_job
+    state: Mapped[str | None] = mapped_column(String(120))  # US: two-letter code
+    country: Mapped[str | None] = mapped_column(String(80))
 
     job: Mapped[Job] = relationship(back_populates="places")
 
@@ -199,15 +232,56 @@ class UserPrefs(Base):
     email_alerts: Mapped[bool] = mapped_column(Boolean, default=False)
     alert_frequency: Mapped[str] = mapped_column(String(10), default="instant")  # instant (at most hourly) | hourly | daily
     alert_min_score: Mapped[int | None] = mapped_column(Integer)  # only jobs whose resume match is at least this
+    # Leave out jobs whose stated pay tops out below this a year (Job.pay_year); jobs that state no pay are kept.
+    alert_min_pay: Mapped[int | None] = mapped_column(Integer)
     alert_daily_cap: Mapped[int] = mapped_column(Integer, default=10)  # emails per day, at most
     last_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Jobs we found after this are new for the user's next alert; moves forward with each email (and starts at
     # the moment alerts are switched on, so nobody gets a backlog).
     alert_watermark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     alerts_sent_on: Mapped[date | None] = mapped_column(Date)  # the day alerts_sent_today counts
+    # A morning email when tracked applications are due a follow-up (pipeline/reminders.py); on unless switched off.
+    tracker_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
+    reminders_sent_on: Mapped[date | None] = mapped_column(Date)
     alerts_sent_today: Mapped[int] = mapped_column(Integer, default=0)
+    # Phone notifications (pipeline/push.py): on once a phone subscribes; jobs found after push_watermark are new.
+    push_alerts: Mapped[bool] = mapped_column(Boolean, default=False)
+    push_quiet_nights: Mapped[bool] = mapped_column(Boolean, default=True)  # none 11 PM-7 AM Eastern (sent at 7)
+    push_watermark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    push_sent_on: Mapped[date | None] = mapped_column(Date)
+    push_sent_today: Mapped[int] = mapped_column(Integer, default=0)
     hide_no_sponsor: Mapped[bool] = mapped_column(Boolean, default=True)
     exclude_senior: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class PushSubscription(Base):
+    """One browser or phone that agreed to notifications (the Push API subscription; pipeline/push.py)."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    endpoint: Mapped[str] = mapped_column(String(1000), unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200), default="")  # kept for an encrypted payload, unused today
+    auth: Mapped[str] = mapped_column(String(100), default="")
+    device: Mapped[str] = mapped_column(String(120), default="")  # "Android phone", from the browser, to list it
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PushNote(Base):
+    """What the next notification says: the phone is woken by an empty push and asks for the newest note."""
+
+    __tablename__ = "push_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(500), default="")
+    url: Mapped[str] = mapped_column(String(300), default="/")
+    # A one-job note's LinkedIn "who's posting about it" search, shown as a button on the notification.
+    posts_url: Mapped[str | None] = mapped_column(String(800), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class UserProfile(Base):
@@ -235,6 +309,90 @@ class UserProfile(Base):
     # The uploaded file itself, so a better reader can re-read it later without a new upload. Local only.
     resume_file: Mapped[bytes | None] = mapped_column(LargeBinary)
     version: Mapped[int] = mapped_column(Integer, default=0)
+    # The resume in sections (app/resume_ats.py RESUME_SCHEMA): read by the AI once, editable by the user, the
+    # source of the ATS-friendly file and of every tailoring. structured_hash is the resume text it was read from.
+    resume_structured: Mapped[dict | None] = mapped_column(JSON)
+    structured_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class ResumeTailoring(Base):
+    """A user's resume tailored to one job (the latest one per job), so reopening it costs no AI tokens."""
+
+    __tablename__ = "resume_tailorings"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    profile_hash: Mapped[str] = mapped_column(String(64), default="")
+    result: Mapped[dict] = mapped_column(JSON)
+
+
+class ApplyPick(Base):
+    """One job in a user's "Apply today" queue (app/apply_queue.py): picked by rules from their best fresh matches
+    (or added by hand), prepared (tailored resume, cover letter, the form's questions answered), then applied to
+    by the user, by the browser extension's fill, or skipped with a reason. One row per user and job."""
+
+    __tablename__ = "apply_picks"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"), Index("ix_apply_picks_user_day", "user_id", "day"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    day: Mapped[date] = mapped_column(Date)  # the Eastern day it was picked for
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+    added_by: Mapped[str] = mapped_column(String(10), default="rules")  # "rules" | "user"
+    why: Mapped[list] = mapped_column(JSON, default=list)  # the reasons it was picked
+    # new -> preparing -> ready | failed; applied / skipped are the user's (or the extension's) outcome
+    status: Mapped[str] = mapped_column(String(12), default="new")
+    prepared: Mapped[dict | None] = mapped_column(JSON)  # cover letter, answered questions, readiness, problems
+    prepared_hash: Mapped[str] = mapped_column(String(64), default="")  # resume + answers it was prepared from
+    skip_reason: Mapped[str] = mapped_column(String(40), default="")
+    applied_via: Mapped[str] = mapped_column(String(20), default="")  # "self", "extension-fill", "extension-auto"
+    outcome: Mapped[dict | None] = mapped_column(JSON)  # what the extension saw (filled, missing, submitted, stopped)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApplyAnswers(Base):
+    """The answers a user gives on every application form (contact, links, work authorization, sponsorship,
+    education, start date, pay, voluntary self-identification). Visa answers are only ever these, never AI's."""
+
+    __tablename__ = "apply_answers"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    answers: Mapped[dict] = mapped_column(JSON, default=dict)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # saved by the user at least once
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExtensionToken(Base):
+    """A personal key for the FreshJobs browser extension (only its SHA-256 is kept). Works only on /api/ext/."""
+
+    __tablename__ = "extension_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OutreachDraft(Base):
+    """AI drafts for reaching out about one job (cold email, LinkedIn note, referral ask), the latest per job,
+    so reopening the job costs no AI tokens."""
+
+    __tablename__ = "outreach_drafts"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    profile_hash: Mapped[str] = mapped_column(String(64), default="")
+    result: Mapped[dict] = mapped_column(JSON)
 
 
 class VisaRead(Base):
@@ -259,6 +417,16 @@ class JobVector(Base):
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
     vector: Mapped[bytes] = mapped_column(LargeBinary)  # float32, normalized
     described: Mapped[bool] = mapped_column(Boolean, default=False)  # embedded with a description, not just the title
+
+
+class UnseenJob(Base):
+    """An open IT job its board hasn't listed for UNSEEN_DAYS (14)+ days (pipeline/unseen.py, refreshed hourly):
+    mostly Workday jobs since Workday refuses us. Best match lists them last. A table, so the feed's index walk can
+    look a job up by its key instead of reading the job row (last_seen_at sits past the description)."""
+
+    __tablename__ = "unseen_jobs"
+
+    job_id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
 
 class JobMatch(Base):
@@ -371,6 +539,12 @@ class Application(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str] = mapped_column(Text, default="")
     contact: Mapped[str] = mapped_column(String(400), default="")  # recruiter name / email / LinkedIn
+    # When to follow up: set a week after applying, moved by the user ("Snooze"), cleared once the application ends.
+    follow_up_on: Mapped[date | None] = mapped_column(Date)
+    reminded_on: Mapped[date | None] = mapped_column(Date)  # the follow-up date the last reminder email was about
+    # When the user last messaged someone about this job (the Reach out tab): a saved job they reached out on
+    # gets follow-up reminders too.
+    reached_out_on: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -450,6 +624,17 @@ class EVerifyAccount(Base):
     workforce: Mapped[str] = mapped_column(String(40), default="")  # "10,000 and over"
 
 
+class EmployerActivity(Base):
+    """New IT jobs found per employer (company_key) and day, counted as they're saved (app/employer_signals.py):
+    the hiring-momentum badge compares this week with the 4 before."""
+
+    __tablename__ = "employer_activity"
+
+    company_key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True, index=True)
+    new_it: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class H1BRole(Base):
     """One employer's certified H-1B LCAs for one occupation (SOC code), from the same DOL file."""
 
@@ -465,3 +650,5 @@ class H1BRole(Base):
     high_wage: Mapped[int | None] = mapped_column(Integer)  # 75th percentile
     top_titles: Mapped[list] = mapped_column(JSON, default=list)  # the employer's own job titles, commonest first
     top_cities: Mapped[list] = mapped_column(JSON, default=list)  # "Seattle, WA"
+    # Filings per prevailing-wage level, {"I": 3, "II": 10, ...} (h1b.level_summary; the FY2027 lottery weighs them)
+    wage_levels: Mapped[dict | None] = mapped_column(JSON)

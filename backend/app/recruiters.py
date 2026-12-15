@@ -45,11 +45,24 @@ def short_company(name: str) -> str:
         out = cut
 
 
-def hiring_posts_url(company: str, title: str) -> str:
+def post_window(found_at=None, now=None) -> str:
+    """LinkedIn's "date posted" filter for a job's hiring posts: a job we found in the last 2 days gets the past
+    24 hours (the posts about it are new too, and older ones are about other openings), the last 10 days the
+    past week, anything older the past month."""
+    from datetime import datetime, timezone
+
+    if found_at is None:
+        return "past-month"
+    age = (now or datetime.now(timezone.utc)) - found_at
+    return "past-24h" if age.days < 2 else "past-week" if age.days < 10 else "past-month"
+
+
+def hiring_posts_url(company: str, title: str, found_at=None) -> str:
     """LinkedIn post search for people or the company saying they're hiring for this role: "hiring", the role
-    and the company, past month, newest first. Only a link: LinkedIn itself is never fetched."""
+    and the company, newest first, over `post_window(found_at)`. Only a link: LinkedIn itself is never fetched."""
     return "https://www.linkedin.com/search/results/content/?" + urlencode(
-        {"keywords": f'hiring "{core_title(title)}" "{short_company(company)}"', "datePosted": '"past-month"', "sortBy": '"date_posted"'})
+        {"keywords": f'hiring "{core_title(title)}" "{short_company(company)}"',
+         "datePosted": f'"{post_window(found_at)}"', "sortBy": '"date_posted"'})
 
 
 def search_links(company: str, title: str) -> list[dict]:

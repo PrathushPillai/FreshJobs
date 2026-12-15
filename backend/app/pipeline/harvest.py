@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Company
 from app.pipeline.detect import detect_board
-from app.sources import ADAPTERS
+from app.sources import auto_addable
 
 log = logging.getLogger(__name__)
 
@@ -30,17 +30,67 @@ def board_key(ats: str, slug: str) -> tuple[str, str]:
     return ats, slug.lower()
 
 
-def name_from_slug(slug: str) -> str:
+_GUID_TAIL = re.compile(r"[-_]?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def name_from_slug(slug: str, keep_portal_words: bool = False) -> str:
     """"acme-labs" -> "Acme Labs"; a Workday "tenant|wd5|Site" -> its tenant; a website URL -> its host."""
     base = slug.split("|")[0]
     if "://" in base:
         base = base.split("://", 1)[1].split("/")[0].removeprefix("www.").split(".")[0]
+    # "getaround-bfe987b9-0ea4-..." (Polymer, Ashby): the id is no part of the name ("Getaround Bfe987B9 0Ea4 ...").
+    base = _GUID_TAIL.sub("", base) or base
+    return _tidy_slug_name(base, keep_portal_words)
+
+
+# A web address's ending glued to the slug: "atg-intelligence-com" (Gem), "us-corp-footlocker.icims.com".
+# Only .com and .io: "-net", "-org", "-fyi" are often real words ("Community Health Net[work]").
+_DOMAIN_TAIL = re.compile(r"(?:\.icims\.com|[-_.](?:com|io))$", re.I)
+
+
+_PORTAL_PREFIX = re.compile(r"^(?:(?:external|internal|global|us)[-_])?(?:careers?|jobs)[-_](?=[a-z0-9]{3})", re.I)
+
+
+def _tidy_slug_name(base: str, keep_portal_words: bool = False) -> str:
+    stem = base
+    while (shorter := _DOMAIN_TAIL.sub("", stem)) != stem and shorter:
+        stem = shorter
+    # A portal address's own words ("external-careers-friedkin.icims.com") are not the employer's name.
+    if not keep_portal_words:
+        stem = _PORTAL_PREFIX.sub("", stem) or stem
+    name = stem.replace("-", " ").replace("_", " ").title()
+    return re.sub(r"(?<= )Ai$", "AI", name)  # "Blaze Ai" -> "Blaze AI"
+
+
+def legacy_name_from_slug(slug: str) -> str:
+    """What name_from_slug gave before 2026-12-15 ("Atg Intelligence Com"): boards added then still carry it."""
+    base = slug.split("|")[0]
+    if "://" in base:
+        base = base.split("://", 1)[1].split("/")[0].removeprefix("www.").split(".")[0]
+    base = _GUID_TAIL.sub("", base) or base
     return base.replace("-", " ").replace("_", " ").title()
 
 
 def clean_name(name: str | None) -> str:
     name = (name or "").strip()
     return name if 0 < len(name) <= 80 else ""
+
+
+def board_candidates(urls: Iterable[str]) -> list[tuple[str, str]]:
+    """(ats, slug) of every board linked, by the rules harvest() adds boards by, in first-seen order: for lists of
+    links too long to add blind (Common Crawl), which board_lists.from_board_lists then checks for US IT jobs."""
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for url in urls:
+        hit = detect_board(url)
+        if not hit or hit[0] in _SINGLETONS or not auto_addable(hit[0]):
+            continue
+        key = board_key(*hit)
+        if key in seen or _OPAQUE.fullmatch(name_from_slug(hit[1]).replace(" ", "")):
+            continue
+        seen.add(key)
+        out.append(hit)
+    return out
 
 
 def harvest(session: Session, links: Iterable[tuple[str, str]], limit: int) -> list[Company]:
@@ -55,7 +105,7 @@ def harvest(session: Session, links: Iterable[tuple[str, str]], limit: int) -> l
     counts: dict[tuple[str, str], int] = {}  # key -> how many jobs link to it
     for name, url in links:
         hit = detect_board(url)
-        if not hit or hit[0] in _SINGLETONS or hit[0] not in ADAPTERS or ADAPTERS[hit[0]].aggregator:
+        if not hit or hit[0] in _SINGLETONS or not auto_addable(hit[0]):
             continue
         key = board_key(*hit)
         if key in tracked:

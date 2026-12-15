@@ -15,7 +15,7 @@ rendered client-side, so their JSON API is asked instead. LinkedIn, Indeed and G
 
 import asyncio
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import httpx
@@ -33,9 +33,12 @@ _CLOSED = re.compile(
     r"(job|position|posting|vacancy|requisition|role|opening)\s+(has|have)\s+(been\s+)?(expired|closed|filled|removed)|"
     r"(this|the) (job|position|posting|opportunity|role) (is|has been) (closed|filled|no longer)|"
     r"job (posting )?(was )?not found|position (is )?(now )?closed|applications (are|have) (now )?closed|"
-    r"job you('re| are) (looking for|trying to (view|find|apply))",
+    r"job you('re| are) trying to (view|find|apply)",
     re.I,
 )
+# Words just before a match that make it part of an open posting's own text: "review continues until the position
+# is filled", "applicants will be notified that the position has been filled" (JazzHR descriptions, 2026-12-13).
+_OPEN_CONTEXT = re.compile(r"(until|once|when|that|after|if|before|unless)\s+$", re.I)
 _LOCALE = re.compile(r"^[a-z]{2}-[A-Z]{2}$")
 _HIDDEN = re.compile(r"<(script|style|noscript|template)\b.*?</\1\s*>", re.I | re.S)
 _TAG = re.compile(r"<[^>]+>")
@@ -80,10 +83,38 @@ async def check(client: httpx.AsyncClient, url: str) -> tuple[bool | None, str]:
         return None, f"HTTP {r.status_code}"
     if "error=true" in str(r.url):
         return False, "apply page redirects to an error"
-    m = _CLOSED.search(visible_text(r.text[:600_000]))
-    if m:
-        return False, f'apply page says "{m.group(0)}"'
+    html = r.text[:600_000]
+    if _posting_data(html):
+        # The page still carries the posting as data (JSON-LD JobPosting, Phenom's jobDetail): open. Phrases are
+        # only a fallback: matched in descriptions, "job you are looking for" and "until the position is filled"
+        # closed ~1,300 open jobs in 6 days (JazzHR, Jibe, Phenom's static "job expired" block), 2026-12-13.
+        return True, "open"
+    text_ = visible_text(html)
+    for m in _CLOSED.finditer(text_):
+        if not _OPEN_CONTEXT.search(text_[max(0, m.start() - 12):m.start()]):
+            return False, f'apply page says "{m.group(0)}"'
     return True, "open"
+
+
+def _posting_data(html: str) -> bool:
+    from app.sources import phenom
+    from app.sources.http_util import json_ld_job
+
+    ld = json_ld_job(html)
+    if ld.get("title"):
+        return True
+    if "phApp.ddo" in html:
+        ddo = phenom.ddo(html)
+        detail = (ddo.get("jobDetail") if isinstance(ddo, dict) else None) or {}
+        detail = detail if isinstance(detail, dict) else {}
+        data = detail.get("data") if isinstance(detail.get("data"), dict) else {}
+        job = data.get("job") if isinstance(data.get("job"), dict) else {}
+        return detail.get("status") == 200 and bool(job.get("title"))
+    return False
+
+
+# The only answers a sweep (and a source whose listing keeps gone jobs) acts on: the page itself is gone.
+GONE = ("apply page is gone", "taken down")
 
 
 def close(session: Session, job: Job, why: str, now: datetime) -> None:
@@ -177,3 +208,117 @@ async def verify_due(session: Session, client: httpx.AsyncClient, limit: int, no
             closed += 1
     session.commit()
     return closed
+
+
+# --- Sweeping a listing that keeps gone jobs (Adapter.lists_gone_jobs) ---------------------------------------
+# JazzHR's sitemaps still list jobs whose page answers 410 Gone (17 of 60 sampled open jobs, 2026-12-13), so its
+# jobs never age out, and verify_due's newest-first budget never reaches the ~105k of them. sweep_step reads
+# SWEEP_PER_RUN of a source's open jobs an hour in id order from a cursor (probe_cache "sweep:<company id>"), wrapping
+# around, so every job is looked at about every day and a half; gone ones close and stay closed (the poller
+# doesn't reopen a closed job of such a source). Any refusal (429/403) ends the run, leaving the cursor there.
+SWEEP_PER_RUN = 2000
+SWEEP_CONCURRENCY = 2
+SWEEP_SPACING = 0.5  # seconds each slot waits after a page: 4 at a time with no pause drew 429s after ~570 pages
+SWEEP_PREFIX = "sweep:"  # + the source's company id: the last job id read
+_REFUSED = ("HTTP 429", "HTTP 403")
+
+
+def _sweep_ids(session: Session, company_id: int, after: int, limit: int) -> list[int]:
+    hint = "INDEXED BY ix_jobs_company_sync " if session.get_bind().dialect.name == "sqlite" else ""
+    return [i for (i,) in session.execute(text(
+        f"SELECT id FROM jobs {hint}WHERE company_id = :c AND closed_at IS NULL AND id > :after ORDER BY id LIMIT :n"),
+        {"c": company_id, "after": after, "n": limit})]
+
+
+async def sweep_source(session: Session, client: httpx.AsyncClient, ats: str, now: datetime,
+                       limit: int = SWEEP_PER_RUN, dry_run: bool = False) -> dict:
+    """Check the next `limit` open jobs of each of `ats`'s sources from its cursor; close the gone ones. Commits."""
+    from app.models import ProbeCache
+
+    counts: dict = {"checked": 0, "open": 0, "closed": 0, "unclear": 0}
+    for company_id in session.scalars(select(Company.id).where(Company.ats == ats, Company.enabled.is_(True))):
+        key = f"{SWEEP_PREFIX}{company_id}"
+        state = session.get(ProbeCache, key)
+        after = int(state.found) if state and (state.found or "").isdigit() else 0
+        ids = _sweep_ids(session, company_id, after, limit)
+        if len(ids) < limit and after:  # reached the end: go on from the start
+            taken = set(ids)
+            ids += [i for i in _sweep_ids(session, company_id, 0, limit - len(ids)) if i not in taken]
+            counts["wrapped"] = True
+        sem = asyncio.Semaphore(SWEEP_CONCURRENCY)
+        refused = asyncio.Event()
+
+        async def one(job: Job):
+            async with sem:
+                if refused.is_set():
+                    return job, None, "skipped"
+                is_open, why = await check(client, job.url)
+                if why in _REFUSED:
+                    refused.set()
+                await asyncio.sleep(SWEEP_SPACING)
+                return job, is_open, why
+
+        last = after
+        for k in range(0, len(ids), _CHUNK):  # read and save 500 at a time, so a stopped run keeps what it did
+            chunk = ids[k:k + _CHUNK]
+            rows = {j.id: j for j in session.scalars(select(Job).where(Job.id.in_(chunk)))}
+            jobs = [rows[i] for i in chunk if i in rows]
+            for job, is_open, why in await asyncio.gather(*(one(j) for j in jobs)):
+                if why == "skipped" or why in _REFUSED:
+                    counts["refused"] = True  # stop the cursor at the first job not read; the rest wait an hour
+                    break
+                counts["checked"] += 1
+                last = job.id
+                gone = is_open is False and why.startswith(GONE)  # a 404/410 only: never a phrase on the page
+                counts["closed" if gone else "unclear" if is_open is None else "open"] += 1
+                if dry_run:
+                    continue
+                job.checked_at = now
+                if gone:
+                    close(session, job, why, now)
+            if not dry_run:
+                session.merge(ProbeCache(company_key=key, probed_at=now, found=str(last)))
+                session.commit()
+            if counts.get("refused"):
+                break
+    return counts
+
+
+def sweep_step(session: Session, now: datetime | None = None, limit: int = SWEEP_PER_RUN) -> dict:
+    """The hourly upkeep's sweep of every platform whose listing keeps gone jobs (JazzHR)."""
+    from app.sources import http_util
+
+    now = now or datetime.now(timezone.utc)
+    out = {}
+
+    async def go():
+        async with http_util.client(timeout=20, follow_redirects=True,
+                                    headers={"User-Agent": http_util.bot_user_agent()}) as client:
+            for ats, adapter in ADAPTERS.items():
+                if getattr(adapter, "lists_gone_jobs", False):
+                    out[ats] = await sweep_source(session, client, ats, now, limit)
+
+    asyncio.run(go())
+    return out
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    from app.db import SessionLocal
+    from app.sources import http_util
+
+    ap = argparse.ArgumentParser(description="Close gone jobs of listings that keep them (JazzHR).")
+    ap.add_argument("--ats", default="jazzhr")
+    ap.add_argument("--limit", type=int, default=SWEEP_PER_RUN)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    async def main():
+        async with http_util.client(timeout=20, follow_redirects=True,
+                                    headers={"User-Agent": http_util.bot_user_agent()}) as client:
+            with SessionLocal() as s:
+                return await sweep_source(s, client, args.ats, datetime.now(timezone.utc), args.limit, args.dry_run)
+
+    print(json.dumps(asyncio.run(main())))

@@ -131,6 +131,7 @@ def parse_feed(xml: str, host: str, key: str) -> list[NormalizedJob]:
 
 class JobDivaAdapter(Adapter):
     ats = "jobdiva"
+    lane = "hr"  # the HR-suite lane (2026-12-06): one host per employer, see lanes.LANES
     min_interval_minutes = 15
     capped_ages_out = True  # the RSS feed shows the newest 200 jobs only
     max_concurrency = 2  # 4 at a time drew bursts of blank answers (2026-11-11)

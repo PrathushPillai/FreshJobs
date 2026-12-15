@@ -92,7 +92,7 @@ def backfill(days: int, batch: int = 2000) -> dict:
                         if (fixed := fix_mojibake(title or "")) != title:  # "Analyst â€“ Entry Level"
                             s.execute(sql("UPDATE jobs SET title = :t WHERE id = :i"), {"t": fixed, "i": jid})
                             counts["titles_fixed"] += 1
-                        new = listing_flag(title, desc)
+                        new = listing_flag(title, desc) or ("blast" if old == "blast" else None)  # pipeline/blasting
                         if new:
                             counts[new] += 1
                         if new != old:

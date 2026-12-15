@@ -95,3 +95,96 @@ def test_stale_closing_query_reads_only_the_index(session):
         "EXPLAIN QUERY PLAN SELECT id FROM jobs INDEXED BY ix_jobs_company_sync WHERE company_id IN (1, 2) "
         "AND closed_at IS NULL AND last_seen_at < '2026-01-01'")))
     assert "ix_jobs_company_sync" in plan and "COVERING" in plan.upper()
+
+
+@pytest.mark.parametrize("slug,current,answers,name", [
+    ("levistraussandco|wd5|External", "Levistraussandco", ["Levi Strauss & Co."], "Levi Strauss & Co"),
+    ("procterandgamble", "Procterandgamble", ["Procter & Gamble Company"], "Procter & Gamble"),
+    ("att", "Att", ["AT&T"], "AT&T"),
+    ("foundation-robotics", "Foundation Robotics", ["Foundation"], None),  # the slug says more than the answer
+])
+def test_choose_keeps_ampersands_and_never_drops_words(slug, current, answers, name):
+    assert sn.choose(co(current, "greenhouse", slug), answers) == name
+
+
+def test_boards_are_named_from_aggregator_jobs_once(session):
+    from app.models import ProbeCache
+
+    now = datetime.now(timezone.utc)
+    board = co("Troweprice", "greenhouse", "troweprice")
+    other = co("Acme Robotics", "greenhouse", "acmerobotics")  # already named: left alone
+    agg = co("New Grad", "simplify", "new-grad")
+    session.add_all([board, other, agg])
+    session.flush()
+
+    def job(ext, name, url, company=agg):
+        return Job(company_id=company.id, external_id=ext, title="Data Engineer", url=url, company_name=name,
+                   company_key=name.lower(), fingerprint=ext, first_seen_at=now, last_seen_at=now)
+
+    session.add_all([
+        job("own", "Troweprice", "https://boards.greenhouse.io/troweprice/jobs/9", company=board),
+        job("a1", "T. Rowe Price", "https://boards.greenhouse.io/troweprice/jobs/1"),
+        job("a2", "T. Rowe Price Group", "https://boards.greenhouse.io/troweprice/jobs/2"),
+        job("a3", "Acme", "https://boards.greenhouse.io/acmerobotics/jobs/3"),
+        job("a4", "Somebody Else", "https://boards.greenhouse.io/troweprice/jobs/4"),  # doesn't belong
+    ])
+    session.commit()
+    out = sn.name_from_aggregators(session)
+    assert out["renamed"] == 1 and out["jobs_read"] == 4
+    session.refresh(board)
+    session.refresh(other)
+    assert board.name == "T. Rowe Price" and other.name == "Acme Robotics"
+    own = session.query(Job).filter_by(external_id="own").one()
+    session.refresh(own)
+    assert own.company_name == "T. Rowe Price"
+    assert session.get(ProbeCache, "aggnames:last_job_id").found.isdigit()
+    assert sn.name_from_aggregators(session)["jobs_read"] == 0  # only jobs found since the last run
+
+
+def test_a_board_addressed_by_an_id_takes_its_own_name():
+    """Spring Health's Ashby board lives at jobs.ashbyhq.com/deaa6ad2-d184-...: no name can match an id, so its
+    own page's answer is taken (2026-12-14: its jobs showed "Deaa6Ad2 D184 436B B69E 17F761Da1D94")."""
+    slug = "deaa6ad2-d184-436b-b69e-17f761da1d94"
+    board = Company(name=sn.name_from_slug(slug), ats="ashby", slug=slug)
+    assert sn.needs_name(board) and sn.is_opaque_slug(board)
+    assert sn.choose(board, ["Spring Health"]) == "Spring Health"
+    named = Company(name="Acme", ats="ashby", slug="acme")
+    assert not sn.is_opaque_slug(named) and sn.choose(named, ["Globex Corporation"]) is None
+
+
+def test_a_slug_ending_in_an_id_is_named_without_it():
+    from app.pipeline.harvest import name_from_slug
+    assert name_from_slug("getaround-bfe987b9-0ea4-44a6-af8d-164ac2677f44") == "Getaround"
+    assert name_from_slug("rumor-avenue-131c654d-d4de-4007-82af-1e959a296220") == "Rumor Avenue"
+    assert name_from_slug("acme-labs") == "Acme Labs"
+
+
+def test_slug_names_drop_a_web_address_ending_and_old_names_still_count_as_code_names():
+    from app.models import Company
+    from app.pipeline.harvest import name_from_slug
+    from app.pipeline.source_names import needs_name
+
+    assert name_from_slug("atg-intelligence-com") == "Atg Intelligence"
+    assert name_from_slug("modernrealty-io") == "Modernrealty"
+    assert name_from_slug("community-health-net") == "Community Health Net"  # not only a web ending
+    assert name_from_slug("blaze-ai") == "Blaze AI"
+    assert name_from_slug("referred-fyi") == "Referred Fyi"
+    assert name_from_slug("us-corp-footlocker.icims.com") == "Us Corp Footlocker"
+    assert name_from_slug("propolis-tech") == "Propolis Tech"
+    assert name_from_slug("acme-labs") == "Acme Labs"
+    # Boards added before the change still carry "... Com" and are still asked for their name.
+    assert needs_name(Company(ats="gem", slug="atg-intelligence-com", name="Atg Intelligence Com"))
+    assert needs_name(Company(ats="gem", slug="atg-intelligence-com", name="Atg Intelligence"))
+    assert not needs_name(Company(ats="gem", slug="atg-intelligence-com", name="ATG"))
+
+
+def test_slug_names_drop_a_portal_address_prefix_and_old_names_still_count_as_code_names():
+    from app.models import Company
+    from app.pipeline.harvest import name_from_slug
+    from app.pipeline.source_names import needs_name
+    assert name_from_slug("external-careers-friedkin.icims.com") == "Friedkin"
+    assert name_from_slug("us-careers-acme") == "Acme"
+    assert name_from_slug("careers") == "Careers"            # nothing left: kept
+    assert name_from_slug("careersource") == "Careersource"  # a word, not a prefix
+    old = Company(ats="icims", slug="external-careers-friedkin.icims.com", name="External Careers Friedkin")
+    assert needs_name(old)

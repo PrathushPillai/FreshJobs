@@ -1,20 +1,35 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import { api, BackendDown, timeAgo, type User } from './api'
-import { AccountCard, AlertsCard, VerifyEmailBanner } from './components/AccountSettings'
-import Admin from './components/Admin'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
+import { AccountCard, AlertsCard, PhoneNotificationsCard, VerifyEmailBanner } from './components/AccountSettings'
 import AuthScreen from './components/AuthScreen'
-import Companies from './components/Companies'
-import Elsewhere from './components/Elsewhere'
+import DownScreen from './components/DownScreen'
 import Feed from './components/Feed'
-import Profile from './components/Profile'
-import Settings from './components/Settings'
 import { PrivacyDialog, SupportDialog } from './components/SupportDialog'
-import Tracker from './components/Tracker'
 
-const ALL_TABS = ['Feed', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
+// Tabs other than the Feed load when first opened (2026-12-14): most visits never leave the Feed.
+const Admin = lazy(() => import('./components/Admin'))
+const ApplyToday = lazy(() => import('./components/ApplyToday'))
+const Companies = lazy(() => import('./components/Companies'))
+import Elsewhere from './components/Elsewhere'
+const Profile = lazy(() => import('./components/Profile'))
+const Settings = lazy(() => import('./components/Settings'))
+const Tracker = lazy(() => import('./components/Tracker'))
+
+const ALL_TABS = ['Feed', 'Apply today', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
 type Tab = (typeof ALL_TABS)[number]
 const ADMIN_TABS: Tab[] = ['Sources', 'Admin']
+/** The phone's bottom tab bar: an icon and a short name per tab. */
+const PHONE_TABS: Record<Tab, [string, string]> = {
+  Feed: ['🔎', 'Jobs'],
+  'Apply today': ['🎯', 'Apply'],
+  'My profile': ['👤', 'Profile'],
+  'LinkedIn & more': ['🔗', 'LinkedIn'],
+  Tracker: ['📋', 'Tracker'],
+  Sources: ['🗂️', 'Sources'],
+  Settings: ['⚙️', 'Settings'],
+  Admin: ['🛡️', 'Admin'],
+}
 
 /** Links in emails: ?verify=… (confirm the email), ?reset=… (new password), ?tab=profile (alert settings). */
 function readLink() {
@@ -59,10 +74,7 @@ function UserMenu({ user, onProfile }: { user: User; onProfile: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const logout = useMutation({
     mutationFn: api.logout,
-    onSettled: () => {
-      queryClient.clear()
-      queryClient.setQueryData(['me'], null)
-    },
+    onSettled: () => showLoginScreen(queryClient),
   })
   useEffect(() => {
     if (!open) return
@@ -102,7 +114,7 @@ function UserMenu({ user, onProfile }: { user: User; onProfile: () => void }) {
 export default function App() {
   const queryClient = useQueryClient()
   const [link] = useState(readLink)
-  const [tab, setTab] = useState<Tab>(link.tab === 'profile' ? 'My profile' : link.tab === 'admin' ? 'Admin' : 'Feed')
+  const [tab, setTab] = useState<Tab>(link.tab === 'profile' ? 'My profile' : link.tab === 'admin' ? 'Admin' : link.tab === 'apply' ? 'Apply today' : 'Feed')
   useEffect(() => {
     if (link.tab && !link.verify && !link.reset) clearLink()  // ?tab=… opened the tab; keep the address clean
   }, [link])
@@ -113,7 +125,15 @@ export default function App() {
     setTab(t)
     window.scrollTo(0, 0)
   }
-  const me = useQuery({ queryKey: ['me'], queryFn: () => api.me().catch(() => null), retry: false, staleTime: 5 * 60_000 })
+  const me = useQuery({
+    queryKey: ['me'],
+    // Not logged in -> null (the login page). Backend down (maintenance, restart) -> an error: the "down" page,
+    // asked again every 10 s, instead of a login page that couldn't log anyone in (2026-12-12).
+    queryFn: () => api.me().catch((e) => { if (e instanceof BackendDown) throw e; return null }),
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchInterval: (q) => (q.state.status === 'error' ? 10_000 : false),
+  })
   const user = me.data ?? null
 
   // Any request answered 401 (session expired, logged out elsewhere): back to the login screen.
@@ -145,7 +165,8 @@ export default function App() {
     retry: false,
     enabled: !!user,
     // While the backend is starting (or down), ask every 5 s so the page loads as soon as it's up.
-    refetchInterval: (q) => (q.state.status === 'error' ? 5_000 : q.state.data?.polling ? 10_000 : 30_000),
+    // Otherwise every 30 s: the header's counts and the end of a check (below) don't need it sooner.
+    refetchInterval: (q) => (q.state.status === 'error' ? 5_000 : 30_000),
   })
   const poll = useMutation({
     mutationFn: api.poll,
@@ -163,10 +184,13 @@ export default function App() {
     }
   }, [status.isError, status.isSuccess, queryClient])
 
-  // When a check finishes (polling flips true -> false), reload everything so new jobs show up.
+  // When a check finishes (polling flips true -> false), reload the job lists so new jobs show up
+  // (only them: reloading every query also re-asked the profile, tracker, admin pages and open job panels).
   const wasPolling = useRef(false)
   useEffect(() => {
-    if (wasPolling.current && s && !s.polling) queryClient.invalidateQueries()
+    if (wasPolling.current && s && !s.polling)
+      for (const key of ['jobs', 'fresh-counts', 'top-matches', 'matches', 'facets', 'role-suggestions'])
+        queryClient.invalidateQueries({ queryKey: [key] })
     wasPolling.current = !!s?.polling
   }, [s, queryClient])
 
@@ -177,6 +201,7 @@ export default function App() {
       </div>
     )
   }
+  if (me.isError) return <DownScreen />
   if (!user || link.reset) {
     return (
       <AuthScreen
@@ -208,17 +233,17 @@ export default function App() {
   return (
     <div className="min-h-screen">
       {user.viewing_as && (
-        <div className="sticky top-0 z-30 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-gradient-to-r from-fuchsia-600 via-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-lg">
+        <div className="sticky top-0 z-40 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-gradient-to-r from-fuchsia-600 via-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-lg">
           <span>👁 Viewing FreshJobs as <b>{user.name || user.email}</b> ({user.email}) · read-only: changes are blocked</span>
           <button onClick={stopViewing} disabled={leaving} className="rounded-full bg-white px-3.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-50 disabled:opacity-70">
             {leaving ? 'Leaving…' : 'Exit view'}
           </button>
         </div>
       )}
-      <header className="sticky top-0 z-20 border-b border-white/10 bg-ink/90 text-white shadow-xl shadow-brand-950/20 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-ink/90 text-white shadow-xl shadow-brand-950/20 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <Logo />
-          <nav className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-white/5 p-1 ring-1 ring-white/10">
+          <nav className="no-scrollbar hidden max-w-full gap-1 overflow-x-auto rounded-full sm:flex bg-white/5 p-1 ring-1 ring-white/10">
             {tabs.map((t) => (
               <button
                 key={t}
@@ -284,20 +309,44 @@ export default function App() {
             </p>
           ))}
         {tab === 'Feed' && <Feed stats={s} onOpenProfile={() => goTo('My profile')} />}
-        {tab === 'My profile' && (
-          <div className="space-y-5">
-            <Profile onSeeMatches={() => goTo('Feed')} />
-            <AlertsCard />
-            <AccountCard user={user} />
-          </div>
-        )}
-        {tab === 'LinkedIn & more' && <Elsewhere />}
-        {tab === 'Tracker' && <Tracker />}
-        {tab === 'Sources' && user.is_admin && <Companies />}
-        {tab === 'Settings' && <Settings status={s} isAdmin={user.is_admin} />}
-        {tab === 'Admin' && user.is_admin && <Admin />}
+        <Suspense fallback={<p className="py-16 text-center text-sm text-slate-400">Loading…</p>}>
+          {tab === 'My profile' && (
+            <div className="space-y-5">
+              <PhoneNotificationsCard />
+              <Profile onSeeMatches={() => goTo('Feed')} />
+              <AlertsCard />
+              <AccountCard user={user} />
+            </div>
+          )}
+          {tab === 'LinkedIn & more' && <Elsewhere />}
+          {tab === 'Apply today' && <ApplyToday />}
+          {tab === 'Tracker' && <Tracker />}
+          {tab === 'Sources' && user.is_admin && <Companies />}
+          {tab === 'Settings' && <Settings status={s} isAdmin={user.is_admin} />}
+          {tab === 'Admin' && user.is_admin && <Admin />}
+        </Suspense>
       </main>
-      <footer className="mx-auto max-w-7xl px-4 pb-8 pt-2 text-center text-xs text-slate-400">
+      <nav
+        aria-label="Tabs"
+        className="no-scrollbar fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-white/10 bg-ink/95 pb-[env(safe-area-inset-bottom)] text-white backdrop-blur-xl sm:hidden"
+      >
+        {tabs.map((t) => (
+          <button
+            key={t}
+            onClick={() => goTo(t)}
+            aria-current={tab === t ? 'page' : undefined}
+            className={`relative flex min-w-[4.5rem] flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-2 text-[11px] font-semibold ${tab === t ? 'text-white' : 'text-slate-400'}`}
+          >
+            {tab === t && <span className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-gradient-to-r from-brand-400 to-fuchsia-400" />}
+            <span className="text-lg leading-none" aria-hidden>{PHONE_TABS[t][0]}</span>
+            {PHONE_TABS[t][1]}
+            {t === 'Tracker' && s?.tracked ? (
+              <span className="absolute right-3 top-1 rounded-full bg-gradient-to-r from-brand-500 to-fuchsia-500 px-1.5 text-[10px] font-bold text-white">{s.tracked}</span>
+            ) : null}
+          </button>
+        ))}
+      </nav>
+      <footer className="mx-auto max-w-7xl px-4 pb-24 pt-2 text-center text-xs text-slate-400 sm:pb-8">
         <div className="mb-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm">
           <button onClick={() => setDialog('support')} className="font-semibold text-brand-700 hover:underline">🛟 Contact & support</button>
           <button onClick={() => setDialog('privacy')} className="font-semibold text-slate-500 hover:text-slate-700 hover:underline">Privacy</button>

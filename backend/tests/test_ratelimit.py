@@ -68,6 +68,26 @@ def test_sign_ups_are_limited_per_address_and_overall(session, monkeypatch, sent
                                                       "password": "correct horse battery"}).status_code == 429
 
 
+def test_rejected_sign_ups_dont_count_against_the_limit(session, monkeypatch, sent):
+    monkeypatch.setattr(settings, "signups_per_hour_per_client", 1)
+    monkeypatch.setattr(settings, "signups_per_hour", 1)
+    with TestClient(app) as client:
+        bad = [
+            {"name": "A", "email": "not-an-email", "password": "correct horse battery"},
+            {"name": "A", "email": "a@example.test", "password": "short"},
+        ] * 3
+        assert [client.post("/api/auth/signup", json=b).status_code for b in bad] == [400] * 6
+        assert client.post("/api/auth/signup", json={"name": "A", "email": "a@example.test",
+                                                      "password": "correct horse battery"}).status_code == 200
+        client.post("/api/auth/logout")
+        # The limit (1) is used up. A taken email is checked behind it, so a script can't probe which addresses
+        # have accounts: it gets the 429 too, not a 409.
+        for email in ("a@example.test", "b@example.test"):
+            r = client.post("/api/auth/signup", json={"name": "B", "email": email, "password": "correct horse battery"})
+            assert r.status_code == 429
+    assert len(sent) == 1
+
+
 def test_confirmation_emails_are_limited_per_account(session, monkeypatch, sent):
     monkeypatch.setattr(settings, "verification_emails_per_hour", 2)
     with TestClient(app) as client:

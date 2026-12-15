@@ -17,8 +17,8 @@ from collections.abc import Set
 import httpx
 
 from app.pipeline.normalize import html_to_text
-from app.sources.base import Adapter, NormalizedJob, parse_iso
-from app.sources.http_util import json_ld_jobs, ld_locations
+from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
+from app.sources.http_util import json_ld_jobs, ld_locations, set_ld_pay
 
 SITEMAP = "http://app.jazz.co/feeds/google/xml/{n}"
 MAX_SITEMAPS = 20
@@ -41,10 +41,31 @@ def _from_url(company: str, job_id: str, words: str) -> NormalizedJob:
     )
 
 
+# Pages with no JSON-LD (2026-12-15: 3 of 8 sampled; 5,915 open IT jobs had stayed without a description, each
+# re-read by enrichment every poll) still show the description and the place.
+_DESCRIPTION_BLOCK = re.compile(r'id="job-description"[^>]*>(.*?)(?=<[^>]+id="(?:resumator-mobile-(?:share|apply)-button|'
+                                r'job-application-form-container)"|$)', re.S)
+_LOCATION_ATTR = re.compile(r'<div title="Location">\s*(?:<i[^>]*></i>)?\s*([^<]+?)\s*</div>')
+_SHARE_APPLY_TAIL = re.compile(r"(?:\s*(?:Share|Apply))+\s*$")
+
+
+def page_details(job: NormalizedJob, page: str) -> NormalizedJob:
+    """The description block and the header's place, for a page without a JobPosting."""
+    if m := _DESCRIPTION_BLOCK.search(page):
+        text = _SHARE_APPLY_TAIL.sub("", html_to_text(m.group(1))).strip()
+        if len(text) >= 100:
+            job.description = text
+    if m := _LOCATION_ATTR.search(page):
+        place = " ".join(m.group(1).split())
+        job.locations = [place]
+        job.remote = "remote" in place.lower()
+    return job
+
+
 def _with_details(job: NormalizedJob, page: str) -> NormalizedJob:
     postings = json_ld_jobs(page)
     if not postings:
-        return job
+        return page_details(job, page)
     p = postings[0]
     locations = ld_locations(p)
     job.title = (p.get("title") or job.title).strip()
@@ -53,12 +74,15 @@ def _with_details(job: NormalizedJob, page: str) -> NormalizedJob:
     job.remote = "TELECOMMUTE" in str(p.get("jobLocationType") or "").upper() or any("remote" in loc.lower() for loc in locations)
     job.description = html_to_text(str(p.get("description") or ""))
     job.posted_at = parse_iso(str(p.get("datePosted") or ""))
+    job.valid_through = parse_deadline(p.get("validThrough"))
+    set_ld_pay(job, p)
     return job
 
 
 class JazzHRAdapter(Adapter):
     ats = "jazzhr"
     aggregator = True
+    lists_gone_jobs = True  # its sitemaps keep listing jobs whose page answers 410 Gone
     min_interval_minutes = 30
     lane = "bulk"  # its first save is ~110k jobs: kept away from the fast boards
 

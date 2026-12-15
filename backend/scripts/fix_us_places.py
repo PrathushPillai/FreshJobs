@@ -22,7 +22,9 @@ from app.models import Job, JobLocation
 from app.pipeline.filters import is_us_location
 from app.pipeline.locations import parse_locations
 
-REPARSE = re.compile(r"\b(in|within|across) (usa|us|united states)\b|^\(USA\) [A-Z]{2} |Ontario, (CA|California)\b", re.I)
+REPARSE = re.compile(r"(?i:\b(in|within|across) (usa|us|united states)\b|^\(USA\) [A-Z]{2} |Ontario, (CA|California)\b)"
+                     # 2026-12-15: "City, region, country code" ("Pune, MH, IN"), re-placed even when the job stays US
+                     r"|, [A-Z]{2,3}, (?!US\b|USA\b)[A-Z]{2,3}\s*(?:,|\||$)")
 
 
 def _write(fn) -> None:
@@ -38,7 +40,8 @@ def _write(fn) -> None:
             time.sleep(2 * (attempt + 1))
 
 
-def main(dry_run: bool) -> None:
+def main(dry_run: bool, list_to: str | None = None) -> None:
+    listing = open(list_to, "w", encoding="utf-8") if list_to else None  # every job found abroad, for a look
     with SessionLocal() as session:
         top = session.execute(text("SELECT max(id) FROM jobs")).scalar() or 0
     abroad: list[int] = []
@@ -53,6 +56,8 @@ def main(dry_run: bool) -> None:
         for jid, location, remote in rows:
             if not is_us_location(location or "", bool(remote)):
                 abroad.append(jid)
+                if listing is not None:
+                    listing.write(f"{jid}\t{location}\n")
                 if len(abroad) % 400 == 1:  # a sample spread over the whole table, not just its start
                     examples.append(location)
             elif location and REPARSE.search(location):
@@ -77,4 +82,4 @@ def main(dry_run: bool) -> None:
 
 
 if __name__ == "__main__":
-    main("--dry-run" in sys.argv)
+    main("--dry-run" in sys.argv, sys.argv[sys.argv.index("--list") + 1] if "--list" in sys.argv else None)

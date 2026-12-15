@@ -96,6 +96,25 @@ def _session_row(request: Request, db: Session) -> AuthSession | None:
     return row
 
 
+RENEW_AFTER = timedelta(days=1)
+
+
+def _renew(request: Request, response: Response, db: Session) -> None:
+    """Keep a login alive while it's used: once a day, the page load's /api/auth/me pushes its end
+    `session_days` past now, so people are logged out only after `session_days` without a visit
+    (a fixed 30 days logged the admin out mid-use on 2026-12-11). A view-as session keeps its hour."""
+    row = _session_row(request, db)
+    if row is None or row.view_as_user_id is not None:
+        return
+    full = datetime.now(timezone.utc) + timedelta(days=settings.session_days)
+    if full - row.expires_at < RENEW_AFTER:
+        return
+    row.expires_at = full
+    db.commit()
+    response.set_cookie(COOKIE, request.cookies[COOKIE], max_age=settings.session_days * 86400, httponly=True,
+                        samesite="lax", secure=settings.secure_cookies, path="/")
+
+
 def user_from_request(request: Request, db: Session) -> User | None:
     """The user the portal shows: the logged-in user, or while the admin views as someone, that someone."""
     row = _session_row(request, db)
@@ -135,6 +154,8 @@ def require_login(request: Request, db: Session = Depends(get_session)) -> None:
     user it's read-only: only GET requests (and ending the view) go through, and nothing that spends credits."""
     if request.url.path in PUBLIC_PATHS or not request.url.path.startswith("/api/"):
         return
+    if request.url.path.startswith("/api/ext/"):
+        return  # the browser extension: its own key (apply_api.ext_user), never the cookie
     current_user(request, db)
     if viewing_as(request):
         if request.url.path in VIEW_AS_ALLOWED:
@@ -247,16 +268,19 @@ def signup(body: SignupIn, request: Request, response: Response, db: Session = D
 
     from app.ratelimit import limits
 
-    # Every sign-up sends a welcome email from the site's mail account: a script signing up in a loop would
-    # get that account flagged for spam. Per client address, then all sign-ups together.
-    if not (limits.allow("signup:" + _client(request), settings.signups_per_hour_per_client, 3600)
-            and limits.allow("signup:all", settings.signups_per_hour, 3600)):
-        record("signup_limited", None, _client(request), request)
-        raise HTTPException(429, "Too many sign-ups right now. Please try again in an hour.")
     email = body.email.strip().lower()
     if not _EMAIL.match(email):
         raise HTTPException(400, "That doesn't look like an email address.")
     _check_password(body.password)
+    # Every sign-up sends a welcome email from the site's mail account: a script signing up in a loop would
+    # get that account flagged for spam. Per client address, then all sign-ups together. Counted once the form is
+    # well formed: typos used to count, so a few mistakes locked a person, or a whole campus network behind one
+    # address, out for an hour. The taken-email check stays behind the limit, so a script can't use it to learn
+    # which addresses have accounts.
+    if not (limits.allow("signup:" + _client(request), settings.signups_per_hour_per_client, 3600)
+            and limits.allow("signup:all", settings.signups_per_hour, 3600)):
+        record("signup_limited", None, _client(request), request)
+        raise HTTPException(429, "Too many sign-ups right now. Please try again in an hour.")
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "There's already an account with that email. Log in instead.")
     first = db.scalar(select(func.count()).select_from(User)) == 0
@@ -310,10 +334,11 @@ def logout(request: Request, response: Response, db: Session = Depends(get_sessi
 
 
 @router.get("/api/auth/me")
-def me(request: Request, db: Session = Depends(get_session)):
+def me(request: Request, response: Response, db: Session = Depends(get_session)):
     user = user_from_request(request, db)
     if user is None:
         raise HTTPException(401, "Not logged in.")
+    _renew(request, response, db)
     out = _me(user)
     if viewing_as(request):
         row = _session_row(request, db)
@@ -453,7 +478,8 @@ class DeleteAccountIn(BaseModel):
 
 def delete_account_data(db: Session, user_id: int) -> None:
     """Remove an account and everything that's theirs: sessions, links, settings, resume, tracker, scores."""
-    for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches"):
+    for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches", "resume_tailorings", "outreach_drafts",
+                  "push_subscriptions", "push_notes", "apply_picks", "apply_answers", "extension_tokens"):
         db.execute(text(f"DELETE FROM {table} WHERE user_id = :u"), {"u": user_id})
     db.execute(delete(User).where(User.id == user_id))
     db.commit()
@@ -482,7 +508,7 @@ _BAD_LINK = ("That unsubscribe link isn't valid.", "Log in and switch alerts off
 
 
 @router.get("/api/alerts/unsubscribe", response_class=HTMLResponse)
-def unsubscribe_page(token: str = "", db: Session = Depends(get_session)):
+def unsubscribe_page(token: str = "", what: str = "alerts", db: Session = Depends(get_session)):
     """The link in an alert email asks first and changes nothing: mail scanners open every link in a message (Microsoft
     cloud addresses fetched it seconds after each alert, 2026-11-14), and a GET that unsubscribed would switch alerts
     off behind the reader's back. The button POSTs back here with confirm=1."""
@@ -492,21 +518,33 @@ def unsubscribe_page(token: str = "", db: Session = Depends(get_session)):
     from html import escape
     from urllib.parse import quote
 
-    action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1")
+    reminders = what == "reminders"
+    action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1" + ("&what=reminders" if reminders else ""))
     button = (f"<form method='post' action='{action}' style='margin:20px 0 0'><button type='submit' "
               "style='background:#6d28d9;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-size:15px;"
               "font-weight:700;cursor:pointer'>Unsubscribe</button></form>")
+    if reminders:
+        return _page("Stop follow-up reminders?", "You'll get no more emails about applications due a follow-up. "
+                     "You can switch them back on in the Tracker.", extra_html=button.replace(">Unsubscribe<", ">Stop reminders<"))
     return _page("Stop FreshJobs alerts?", "You'll get no more job alert emails. You can switch them back on in My profile.",
                  extra_html=button)
 
 
 @router.post("/api/alerts/unsubscribe")
-def unsubscribe(token: str = "", confirm: bool = False, db: Session = Depends(get_session)):
+def unsubscribe(token: str = "", confirm: bool = False, what: str = "alerts", db: Session = Depends(get_session)):
     """Turns alerts off: the confirm page's button (confirm=1, answers with a page), or a mail app's RFC 8058 one-click
     POST to the List-Unsubscribe link (answers JSON)."""
     user = _unsubscriber(db, token)
     if user is None:
         return _page(*_BAD_LINK, status=400) if confirm else Response(status_code=400)
+    if what == "reminders":
+        db.execute(update(UserPrefs).where(UserPrefs.user_id == user.id).values(tracker_reminders=False))
+        db.commit()
+        record("reminders_off", user.id, "confirm button" if confirm else "one-click (mail app)")
+        if not confirm:
+            return {"ok": True}
+        return _page("Reminders are off.", f"{user.email} won't get follow-up reminders any more. "
+                     "You can switch them back on in the Tracker.")
     db.execute(update(UserPrefs).where(UserPrefs.user_id == user.id).values(email_alerts=False))
     db.commit()
     record("unsubscribed", user.id, "confirm button" if confirm else "one-click (mail app)")

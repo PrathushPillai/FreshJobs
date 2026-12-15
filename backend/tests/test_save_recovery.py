@@ -103,3 +103,26 @@ async def test_a_save_that_hits_a_locked_database_is_tried_again(session, monkey
     acme = session.query(Company).filter_by(ats="echo").one()
     assert len(calls) == 2 and summary["errors"] == 0 and summary["new_jobs"] == 1
     assert acme.poll_count == 1 and (acme.last_status or "").startswith("ok")
+
+
+def test_a_board_switched_off_during_the_poll_is_not_saved(session, now):
+    # A board switched off (and its jobs closed) while a lane was polling it used to be saved anyway, and every
+    # job it listed came back as reopened (Allied Universal's copy portal, 1,990 jobs on 2026-12-14).
+    from sqlalchemy import text
+
+    company, prefs = make_company(session), get_prefs(session)
+    process_company(session, company, [nj("1")], prefs, now)
+    session.commit()
+    assert company.enabled  # the poll's loaded copy
+    # Another process switches it off and closes its job; the session still holds enabled = True.
+    session.execute(text("update companies set enabled = 0 where id = :id"), {"id": company.id})
+    session.execute(text("update jobs set closed_at = :t where company_id = :id"), {"t": now, "id": company.id})
+    session.commit()
+    assert poller._save(session, company, [nj("1"), nj("2")], prefs, now + timedelta(minutes=5), True) is None
+    assert session.scalar(select(func.count()).select_from(Job).where(Job.closed_at.is_(None))) == 0
+    assert company.enabled is False
+    # A board still on saves as before.
+    other = Company(name="Other", ats="greenhouse", slug="other-board")
+    session.add(other)
+    session.flush()
+    assert len(poller._save(session, other, [nj("9")], prefs, now, True)) == 1

@@ -19,6 +19,15 @@
 	# Everything else is the built React app; unknown paths load index.html (the app reads ?verify=, ?reset=).
 	handle {
 		root * /home/ubuntu/freshjobs/frontend/dist
+		# Built files carry a content hash in their names, so browsers may keep them for good; everything else
+		# (index.html, maintenance.json) is asked again each time, so a deploy shows at once.
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		@other not path /assets/*
+		header @other Cache-Control "no-cache"
+		# The phone app's manifest needs its own type, or some browsers won't offer to install FreshJobs.
+		@manifest path /manifest.webmanifest
+		header @manifest Content-Type "application/manifest+json"
 		try_files {path} /index.html
 		file_server
 	}

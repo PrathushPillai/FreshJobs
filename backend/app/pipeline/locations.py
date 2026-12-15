@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from app.pipeline.filters import US_STATES, foreign_country
+from app.pipeline.filters import FOREIGN_CITIES, US_STATES, foreign_country
 
 STATE_NAME_TO_CODE = {name: code for code, name in US_STATES.items()}
 
@@ -35,6 +35,19 @@ COUNTRIES = {
     "thailand": "Thailand", "vietnam": "Vietnam", "china": "China", "hong kong": "Hong Kong", "taiwan": "Taiwan",
     "japan": "Japan", "south korea": "South Korea", "korea": "South Korea", "australia": "Australia",
     "new zealand": "New Zealand",
+    # 2026-12-14: country-first lists of boards abroad ("Mauritius, Phoenix" was Arizona). Names that are also common
+    # US towns (Lebanon, Jordan, Malta, Georgia, Cuba; Jamaica in Queens, NY and Bolivia, NC, which a re-check of
+    # saved jobs moved abroad the same night) are left out.
+    "mauritius": "Mauritius", "dominican republic": "Dominican Republic", "guatemala": "Guatemala",
+    "el salvador": "El Salvador", "honduras": "Honduras", "nicaragua": "Nicaragua", "ecuador": "Ecuador",
+    "paraguay": "Paraguay", "venezuela": "Venezuela",
+    "trinidad and tobago": "Trinidad and Tobago", "slovakia": "Slovakia", "slovenia": "Slovenia",
+    "bosnia and herzegovina": "Bosnia and Herzegovina", "north macedonia": "North Macedonia", "albania": "Albania",
+    "armenia": "Armenia", "azerbaijan": "Azerbaijan", "kazakhstan": "Kazakhstan", "uzbekistan": "Uzbekistan",
+    "belarus": "Belarus", "moldova": "Moldova", "cyprus": "Cyprus", "iceland": "Iceland", "tunisia": "Tunisia",
+    "algeria": "Algeria", "ghana": "Ghana", "ethiopia": "Ethiopia", "uganda": "Uganda", "tanzania": "Tanzania",
+    "rwanda": "Rwanda", "senegal": "Senegal", "cameroon": "Cameroon", "kuwait": "Kuwait", "bahrain": "Bahrain",
+    "oman": "Oman", "nepal": "Nepal", "cambodia": "Cambodia", "macau": "Macau",
 }
 
 # city -> (state code or None, country). Used when a location names only a city.
@@ -184,6 +197,57 @@ def _from_code_form(part: str) -> Place | None:
     return _city_place(rest, state, country)
 
 
+# DC however it's written: "DC", "D.C.", "D. C.", "Dist. of Columbia", "District of Colombia", also inside a longer
+# token ("Washington, D.C. United States", "Washington, DC (Wharf)"), the metro area ("Washington Metro, VA Home"),
+# or a DC ZIP code ("1908 L St Northwest, Washington, 20036").
+_DC_MENTION = re.compile(r"\bd\.?\s?c\b|\bdist(?:rict|\.)?\s+of\s+colu?o?mbia\b|\bwashington\s+metro|\b20[0-5]\d\d\b",
+                         re.I)
+_DC_TOKEN = re.compile(r"^(?:d\.?\s?c\.?|dist(?:rict|\.)?\s+of\s+columbia)$", re.I)
+
+
+def _washington_is_the_state(part: str, tokens: list[str]) -> bool:
+    """"Washington" in a place is the state unless the place mentions DC ("Washington, DC", "Washington, Dist. of
+    Columbia") or it leads and nothing that reads as a city follows ("Washington", "Washington, United States",
+    "Washington, VA": a town; "Washington - 80 M Street Southeast": a street address in the capital).
+    "Renton, Washington, United States" was read as Renton (no state) and Washington, DC until 2026-12-12: 18,066 open
+    jobs in Washington state were filed under DC, and any two of its cities in that form were "the same place"."""
+    lows = [t.lower() for t in tokens]
+    if "washington" not in lows or _DC_MENTION.search(part):
+        return False
+    i = lows.index("washington")
+    if i > 0:
+        return True
+    return any(t not in COUNTRIES and t not in STATE_NAME_TO_CODE and not (len(raw) == 2 and raw.upper() in US_STATES)
+               and not any(ch.isdigit() for ch in raw) for t, raw in zip(lows[1:], tokens[1:]))
+
+
+_ZIP_TAIL = re.compile(r"\s+\d{5}(?:-\d{4})?$")
+_US_TAIL = re.compile(r"^(?:|\d{5}(?:-\d{4})?|us|usa|united states(?: of america)?)$", re.I)
+# Countries whose own two-letter code is also a US state's: "Azerbaijan, AZ" and "Macau, MO" are those countries.
+_OWN_CODE = {"AZ": "Azerbaijan", "MO": "Macau", "MA": "Morocco", "CO": "Colombia", "AR": "Argentina",
+             "ID": "Indonesia", "IL": "Israel", "PA": "Panama", "AL": "Albania", "SD": "Sudan", "ME": "Montenegro",
+             "MN": "Mongolia", "MT": "Malta", "MD": "Moldova", "LA": "Laos", "TN": "Tunisia", "GA": "Gabon",
+             "NE": "Niger", "SC": "Seychelles", "KY": "Cayman Islands", "DE": "Germany", "IN": "India", "CA": "Canada"}
+
+
+def _state_follows(tokens: list[str], country: str) -> bool:
+    """A country's name first and a US state right after it is a US town: "Mexico, MO", "Poland, OH", "Jamaica, NY",
+    "Peru, Indiana 46970". Rule, not a list (2026-12-14, the user: "teach the data to behave"): adding "jamaica" to
+    COUNTRIES had sent Jamaica, Queens abroad, and Mexico, Poland, Denmark, China, Chile, Peru, Brazil and Canada
+    towns all read as countries. Not when the code is that country's own ("Canada, CA", "India, IN")."""
+    if len(tokens) < 2 or country == "United States":  # "United States, Washington, Redmond"
+        return False
+    # Only "Town, ST" (a ZIP or the US may follow). A city after the region is a country-first list from a board
+    # abroad: "Australia, WA, Perth", "Brazil, MA, São Luis", "Brazil, PA, Juruti" (dry run on the server).
+    if any(not _US_TAIL.match(_ZIP_TAIL.sub("", t).strip()) for t in tokens[2:]):
+        return False
+    nxt = _ZIP_TAIL.sub("", tokens[1]).strip()
+    if len(nxt) == 2 and nxt.isupper() and nxt in US_STATES:
+        return _OWN_CODE.get(nxt) != country and not (nxt in FOREIGN_CITIES and FOREIGN_CITIES[nxt][0] == country)
+    # "Georgia" spelled out after a country is the country ("Poland, , Georgia", "Cyprus, , Georgia")
+    return nxt.lower() in STATE_NAME_TO_CODE and nxt.lower() != "georgia"
+
+
 def _parse_part(part: str) -> list[Place]:
     if (m := _STORE_FORM.match(part.strip())) and m.group(1) in US_STATES:
         return [Place(_canonical_city(m.group(2)), m.group(1), "United States")]
@@ -198,11 +262,13 @@ def _parse_part(part: str) -> list[Place]:
     is_remote = "remote" in part.lower()
     tokens = [_clean(t) for t in re.split(r",|\s[-–—]\s|\s/\s|:|\s&\s", part)]
     tokens = [t for t in tokens if t]
+    washington_state = _washington_is_the_state(part, tokens)
     state = country = None
     leftovers = []
     for i, raw in enumerate(tokens):
         low = raw.lower()
-        if low in COUNTRIES and not (low == "us" and raw != raw.upper()):
+        if low in COUNTRIES and not (low == "us" and raw != raw.upper()) and not (
+                i == 0 and _state_follows(tokens, COUNTRIES[low])):
             country = COUNTRIES[low]
         elif len(raw) == 2 and i > 0 and country is None and (
                 foreign := next((f for t in tokens[:i] if (f := foreign_country(t, raw))), None)):
@@ -211,7 +277,9 @@ def _parse_part(part: str) -> list[Place]:
             country = foreign  # "Hyderabad, IN" is India, not Indiana (filters.FOREIGN_CITIES)
         elif len(raw) == 2 and raw.upper() in US_STATES and (raw.isupper() or i > 0) and country in (None, "United States"):
             state, country = raw.upper(), "United States"
-        elif low in STATE_NAME_TO_CODE and (low not in CITIES or (is_remote and low == "washington")):
+        elif _DC_TOKEN.match(raw) and country in (None, "United States"):
+            state, country = "DC", "United States"  # "Washington, D.C." (not a city called "D.C")
+        elif low in STATE_NAME_TO_CODE and (low not in CITIES or (low == "washington" and (is_remote or washington_state))):
             state, country = STATE_NAME_TO_CODE[low], country or "United States"
         elif len(raw) == 2 and raw.isupper() and raw in CA_PROVINCES and country in (None, "Canada"):
             state, country = raw, "Canada"
@@ -248,10 +316,95 @@ def _parse_part(part: str) -> list[Place]:
     return [Place(p.city, p.state or state, p.country or country) for p in places]
 
 
+# A comma after "(XX)" separates two places only when another "City (XX)" follows: "Cordoba (CO), Argentina" keeps its
+# country ("Cordoba, CO, Argentina"); splitting it made CO Colorado (code review, 2026-12-13).
+_BRACKET_CODE = re.compile(r"(?<=\w)\s*\(([A-Z]{2})\)(\s*,\s*(?=[^,()|]*\([A-Z]{2}\))|\s*$)?")
+
+
+_CA_PREFIX = re.compile(r"^\s*CA\s+-\s+(.+?)\s*$")
+_US_PREFIX = re.compile(r"^\s*US\s+-\s+")
+_PROVINCE_FIRST = re.compile(r"^(AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\s*,\s*(.+)$")
+
+
+def country_first(location: str) -> str:
+    """Boards that put the country code first ("CA - ON, Toronto", "CA - Edmonton - Plant (PVC) | US - Pineville")
+    mean Canada by CA, which was read as California. A "CA - " part is Canada when it names a province first, a
+    Canadian city, or sits beside another Canadian or a "US - " part of the same list; it becomes "Toronto, ON,
+    Canada" (a remote one "Remote, Canada"). "CA - Los Angeles" on its own stays California."""
+    if not location or "CA - " not in location:
+        return location or ""
+    parts = re.split(r"(\s*\|\s*)", location)
+    canadian_cities = FOREIGN_CITIES["CA"][1]
+
+    def canadian(rest: str) -> bool:
+        return bool(_PROVINCE_FIRST.match(rest)) or re.split(r"\s+-\s+|,", rest)[0].strip().lower() in canadian_cities
+
+    cas = [m.group(1) for p in parts if (m := _CA_PREFIX.match(p))]
+    if not cas:
+        return location
+    listed = any(canadian(r) for r in cas) or any(_US_PREFIX.match(p) for p in parts)
+    out = []
+    for p in parts:
+        m = _CA_PREFIX.match(p)
+        if m and (listed or canadian(m.group(1))):
+            rest = m.group(1)
+            if pm := _PROVINCE_FIRST.match(rest):
+                p = f"{pm.group(2).strip()}, {pm.group(1)}, Canada"
+            elif rest.lower().startswith("remote"):
+                p = "Remote, Canada"
+            else:
+                city = re.split(r"\s+-\s+|\s*\(", rest)[0].strip()
+                p = f"{city}, Canada"
+        out.append(p)
+    return "".join(out)
+
+
+_REGION_THEN_COUNTRY = re.compile(
+    r"^(?P<city>[^,|;]*[^\W\d_][^,|;]*?)\s*,\s*(?P<region>[A-Z]{2,3})\s*,\s*(?P<cc>[A-Z]{2,3})"
+    r"(?:\s*,\s*[A-Z0-9][A-Z0-9 -]{2,9})?\s*$")
+
+
+def region_then_country(location: str) -> str:
+    """"City, region code, country code[, postal code]" (SAP SuccessFactors and others: "Maulburg, BW, DE, 79689",
+    "Pune, MH, IN", "Perth, WA, AU", "Madrid, MD, ES", "Krakow, MA, PL, 30-701") names the country last, which was read
+    as a US state: 576 German jobs sat in Delaware, Indian ones in Indiana (2026-12-15). Such a part becomes "City,
+    Country". A country code that is also a US state code (IN, DE, CA...) counts only when the region before it is not
+    a US state ("Carmel, IN, IN" stays alone); "City, ST, US" is the US form and is left as it is."""
+    if not location or location.count(",") < 2:
+        return location or ""
+    parts = re.split(r"(\s*[|;]\s*)", location)
+    for i, part in enumerate(parts):
+        m = _REGION_THEN_COUNTRY.match(part.strip())
+        if not m:
+            continue
+        country = COUNTRY_CODES.get(m.group("cc"))
+        if not country or country == "United States":
+            continue
+        if m.group("region") in ("US", "USA") or (m.group("cc") in US_STATES and m.group("region") in US_STATES):
+            continue  # "India, US, UK" lists three countries
+        parts[i] = f"{m.group('city').strip()}, {country}"
+    return "".join(parts)
+
+
+# A language tag after a US state ("Sherman Oaks, CA (ES)": the posting is in Spanish) is no country: it made the job
+# Spain (2026-12-15). Only language codes; "Perth, WA (AU)" keeps its country.
+_LANGUAGE_TAG = re.compile(r"(,\s*(?:%s))\s*\((?:EN|ES|FR|DE|PT|IT|NL|JA|ZH|KO)\)(?=\s*(?:$|[|;]))"
+                           % "|".join(sorted(US_STATES)))
+
+
+def bracket_codes(location: str) -> str:
+    """"Tel Aviv (IL)" -> "Tel Aviv, IL", so the code is read the way "City, XX" is (a city abroad whose country code is
+    also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
+    Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
+    location = region_then_country(country_first(location or ""))
+    location = _LANGUAGE_TAG.sub(r"\1", location)
+    return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location)
+
+
 def parse_locations(location: str) -> list[Place]:
     """All distinct places a job lists. Unrecognizable parts (e.g. bare "Remote") are skipped."""
     places: list[Place] = []
-    for part in re.split(r"\s*[|;]\s*|\s+or\s+|\s*\n\s*", location or ""):
+    for part in re.split(r"\s*[|;]\s*|\s+or\s+|\s*\n\s*", bracket_codes(location)):
         for place in _parse_part(part):
             if place not in places:
                 places.append(place)

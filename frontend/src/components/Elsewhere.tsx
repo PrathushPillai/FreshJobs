@@ -24,7 +24,7 @@ interface LinkGroup {
 function groups(role: string, location: string, visa: boolean): LinkGroup[] {
   const r = role.trim() || 'data analyst'
   const loc = location.trim() || 'United States'
-  const visaWords = visa ? ' "visa sponsorship" OR "H1B" OR "H-1B"' : ''
+  const visaWords = visa ? ' ("visa sponsorship" OR "H1B" OR "H-1B")' : ''
   const li = (params: string) => `https://www.linkedin.com/jobs/search/?keywords=${enc(r)}&location=${enc(loc)}&sortBy=DD&${params}`
   return [
     {
