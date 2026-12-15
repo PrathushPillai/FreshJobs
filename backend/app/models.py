@@ -329,6 +329,57 @@ class ResumeTailoring(Base):
     result: Mapped[dict] = mapped_column(JSON)
 
 
+class ApplyPick(Base):
+    """One job in a user's "Apply today" queue (app/apply_queue.py): picked by rules from their best fresh matches
+    (or added by hand), prepared (tailored resume, cover letter, the form's questions answered), then applied to
+    by the user, by the browser extension's fill, or skipped with a reason. One row per user and job."""
+
+    __tablename__ = "apply_picks"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"), Index("ix_apply_picks_user_day", "user_id", "day"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    day: Mapped[date] = mapped_column(Date)  # the Eastern day it was picked for
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+    added_by: Mapped[str] = mapped_column(String(10), default="rules")  # "rules" | "user"
+    why: Mapped[list] = mapped_column(JSON, default=list)  # the reasons it was picked
+    # new -> preparing -> ready | failed; applied / skipped are the user's (or the extension's) outcome
+    status: Mapped[str] = mapped_column(String(12), default="new")
+    prepared: Mapped[dict | None] = mapped_column(JSON)  # cover letter, answered questions, readiness, problems
+    prepared_hash: Mapped[str] = mapped_column(String(64), default="")  # resume + answers it was prepared from
+    skip_reason: Mapped[str] = mapped_column(String(40), default="")
+    applied_via: Mapped[str] = mapped_column(String(20), default="")  # "self", "extension-fill", "extension-auto"
+    outcome: Mapped[dict | None] = mapped_column(JSON)  # what the extension saw (filled, missing, submitted, stopped)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApplyAnswers(Base):
+    """The answers a user gives on every application form (contact, links, work authorization, sponsorship,
+    education, start date, pay, voluntary self-identification). Visa answers are only ever these, never AI's."""
+
+    __tablename__ = "apply_answers"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    answers: Mapped[dict] = mapped_column(JSON, default=dict)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # saved by the user at least once
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExtensionToken(Base):
+    """A personal key for the FreshJobs browser extension (only its SHA-256 is kept). Works only on /api/ext/."""
+
+    __tablename__ = "extension_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class OutreachDraft(Base):
     """AI drafts for reaching out about one job (cold email, LinkedIn note, referral ask), the latest per job,
     so reopening the job costs no AI tokens."""

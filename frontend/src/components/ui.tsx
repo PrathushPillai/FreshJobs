@@ -204,6 +204,20 @@ export function SponsorBadge({ filings }: { filings: number | null }) {
   )
 }
 
+/** Puts a job in today's "Apply today" queue, where it gets a tailored resume, cover letter and answers. */
+function AddToApplyToday({ jobId, className }: { jobId: number; className: string }) {
+  const queryClient = useQueryClient()
+  const add = useMutation({
+    mutationFn: () => api.applyAdd(jobId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['apply-today'] }),
+  })
+  return (
+    <button onClick={() => add.mutate()} disabled={add.isPending || add.isSuccess} className={className} title="Prepare a tailored application in the Apply today tab">
+      {add.isSuccess ? '✓ In Apply today' : '🎯 Add to Apply today'}
+    </button>
+  )
+}
+
 /** "Track" button for a job; once tracked, a status dropdown. */
 export function TrackControl({ job, compact = false }: { job: Pick<Job, 'id' | 'application'>; compact?: boolean }) {
   const queryClient = useQueryClient()
@@ -247,6 +261,7 @@ export function TrackControl({ job, compact = false }: { job: Pick<Job, 'id' | '
           ☆ Save for later
         </button>
       )}
+      {!compact && <AddToApplyToday jobId={job.id} className={secondary} />}
     </div>
   )
 }

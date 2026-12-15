@@ -734,6 +734,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ how, contact }),
     }),
+  applyToday: () => request<ApplyToday>('/api/apply/today'),
+  applyPrepare: () => request<{ started: boolean; progress: ApplyProgress | null }>('/api/apply/prepare', { method: 'POST' }),
+  applyAdd: (jobId: number) => request<ApplyPick>('/api/apply/picks', { method: 'POST', body: JSON.stringify({ job_id: jobId }) }),
+  applySkip: (id: number, reason: string) =>
+    request<ApplyPick>(`/api/apply/picks/${id}/skip`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  applyDone: (id: number) => request<ApplyPick>(`/api/apply/picks/${id}/applied`, { method: 'POST' }),
+  applyAnswers: () => request<ApplyAnswersInfo>('/api/apply/answers'),
+  saveApplyAnswers: (answers: Record<string, string>) =>
+    request<{ answers: Record<string, string>; confirmed: boolean; missing: string[] }>('/api/apply/answers', {
+      method: 'PUT',
+      body: JSON.stringify({ answers }),
+    }),
+  rememberAnswer: (label: string, value: string) =>
+    request<{ custom: Record<string, string> }>('/api/apply/custom', { method: 'PUT', body: JSON.stringify({ label, value }) }),
+  extensionInfo: () => request<ExtensionInfo>('/api/apply/extension'),
+  newExtensionKey: (label: string) => request<{ key: string }>('/api/apply/extension', { method: 'POST', body: JSON.stringify({ label }) }),
+  deleteExtensionKey: (id: number) => request<{ ok: boolean }>(`/api/apply/extension/${id}`, { method: 'DELETE' }),
+  saveTrial: (t: TrialSettings) => request<TrialSettings>('/api/apply/trial', { method: 'PUT', body: JSON.stringify(t) }),
   pushKey: () => request<{ public_key: string }>('/api/push/key'),
   pushStatus: () => request<PushStatus>('/api/push/status'),
   pushSubscribe: (sub: PushSubscriptionJSON, device: string) =>
@@ -780,6 +798,111 @@ export interface LivePosts {
     founders: { name: string; role: string; linkedin: string | null; twitter: string | null }[]
   } | null
   bluesky: LivePost[]
+}
+
+export interface ApplyQuestion {
+  label: string
+  required: boolean
+  kind: string
+  options: string[]
+  value: string
+  source: string // "answers" | "rule" | "yours" | "file" | "" (left to you)
+  note: string
+  heads_up: string
+  open?: boolean
+  draft?: string
+}
+
+export interface Readiness {
+  level: 'ok' | 'warn' | 'fail'
+  knockouts: { level: string; text: string }[]
+  heads_up: string[]
+  unanswered: string[]
+  todo: string[]
+  complete: boolean
+}
+
+export interface ApplyPick {
+  id: number
+  job_id: number
+  day: string
+  rank: number
+  added_by: 'rules' | 'user'
+  why: string[]
+  status: 'new' | 'preparing' | 'ready' | 'failed' | 'applied' | 'skipped'
+  skip_reason: string
+  applied_via: string
+  outcome: Record<string, unknown> | null
+  prepared: {
+    cover_letter?: string | null
+    rejected?: { kind: string; problems: string[] }[]
+    questions?: ApplyQuestion[] | null
+    questions_note?: string | null
+    tailored?: boolean
+    edits?: number
+    fit_before?: { core_covered: number; core_total: number } | null
+    fit_after?: { core_covered: number; core_total: number } | null
+    readiness?: Readiness
+    error?: string
+  } | null
+  job: {
+    id: number
+    title: string
+    company: string
+    location: string
+    listed_at: string | null
+    closed_at: string | null
+    no_sponsor: boolean
+    sponsors_text: boolean
+    h1b_filings: number | null
+    min_years: number | null
+    pay_min: number | null
+    pay_max: number | null
+    pay_period: string | null
+    pay_currency: string | null
+    source: string
+  } | null
+  apply_url: string
+  autofill: boolean
+}
+
+export interface ApplyProgress {
+  running: boolean
+  done: number
+  error: string
+}
+
+export interface ApplyToday {
+  day: string
+  has_resume: boolean
+  picks: ApplyPick[]
+  answers_confirmed: boolean
+  answers_missing: string[]
+  preps_left: number
+  progress: ApplyProgress | null
+  applied_this_week: number
+  has_extension: boolean
+}
+
+export interface ApplyAnswersInfo {
+  answers: Record<string, string>
+  custom: Record<string, string>
+  confirmed: boolean
+  missing: string[]
+  fields: { key: string; label: string; kind: string; help: string; visa: boolean }[]
+}
+
+export interface TrialSettings {
+  auto_submit: boolean
+  per_day: number
+  gap_seconds: number
+}
+
+export interface ExtensionInfo {
+  keys: { id: number; label: string; created_at: string; last_used_at: string | null }[]
+  trial: TrialSettings
+  auto_submitted_today: number
+  trial_max_per_day: number
 }
 
 export interface OutreachInfo {

@@ -154,6 +154,8 @@ def require_login(request: Request, db: Session = Depends(get_session)) -> None:
     user it's read-only: only GET requests (and ending the view) go through, and nothing that spends credits."""
     if request.url.path in PUBLIC_PATHS or not request.url.path.startswith("/api/"):
         return
+    if request.url.path.startswith("/api/ext/"):
+        return  # the browser extension: its own key (apply_api.ext_user), never the cookie
     current_user(request, db)
     if viewing_as(request):
         if request.url.path in VIEW_AS_ALLOWED:
@@ -477,7 +479,7 @@ class DeleteAccountIn(BaseModel):
 def delete_account_data(db: Session, user_id: int) -> None:
     """Remove an account and everything that's theirs: sessions, links, settings, resume, tracker, scores."""
     for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches", "resume_tailorings", "outreach_drafts",
-                  "push_subscriptions", "push_notes"):
+                  "push_subscriptions", "push_notes", "apply_picks", "apply_answers", "extension_tokens"):
         db.execute(text(f"DELETE FROM {table} WHERE user_id = :u"), {"u": user_id})
     db.execute(delete(User).where(User.id == user_id))
     db.commit()

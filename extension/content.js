@@ -1,0 +1,467 @@
+// FreshJobs Apply: runs on Greenhouse, Lever and Ashby application pages, in your own browser.
+// It reads the form's questions, asks FreshJobs for your answers (your saved answers, rules, and the drafts
+// prepared for this job), fills what it can, attaches the resume tailored to the job and marks what's left.
+// You press Submit. In the opt-in hands-off trial it presses Submit itself, but only when every required question
+// is answered and no CAPTCHA or bot check is showing; it never interacts with one.
+;(() => {
+  if (window.__freshjobsApply) return
+  window.__freshjobsApply = true
+
+  const host = location.host
+  const PLATFORM = host.includes('lever.co') ? 'lever' : host.includes('ashbyhq.com') ? 'ashby' : 'greenhouse'
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const send = (msg) => new Promise((r) => chrome.runtime.sendMessage(msg, r))
+  const clean = (t) => (t || '').replace(/[\s ]+/g, ' ').replace(/[*✱]/g, '').trim()
+  const visible = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+
+  function isApplicationPage() {
+    if (PLATFORM === 'lever') return /\/apply\/?$/.test(location.pathname) || !!document.querySelector('form#application-form, .application-form')
+    if (PLATFORM === 'ashby') return /\/application\/?$/.test(location.pathname)
+    return !!document.querySelector('form#application-form, form#application_form, #application, input[type=file]')
+  }
+
+  // --- reading the form --------------------------------------------------------------------------------------
+
+  const CONTAINER =
+    '.application-question, li.application-field, .field, .select__container, .text-input-wrapper, fieldset, ' +
+    '[class*="fieldEntry"], [class*="field-entry"], [class*="_field_"], [class*="question"]'
+
+  /** An element's visible text only: Lever's location label also holds hidden "No location found / Loading". */
+  function seen(el) {
+    if (!el) return ''
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let t = ''
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (visible(n.parentElement)) t += ' ' + n.textContent
+    return clean(t) || clean(el.textContent)
+  }
+
+  function labelText(el) {
+    const by = el.getAttribute('aria-labelledby')
+    if (by) {
+      const t = by.split(/\s+/).map((id) => document.getElementById(id)?.textContent || '').join(' ')
+      if (clean(t)) return clean(t)
+    }
+    if (el.id) {
+      const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`)
+      if (l && clean(l.textContent)) return seen(l)
+    }
+    const own = el.closest('label')
+    if (own && clean(own.textContent) && !['radio', 'checkbox'].includes(el.type)) return seen(own)
+    const box = el.closest(CONTAINER)
+    if (box) {
+      const l = box.querySelector('legend, label, .application-label, .text, [class*="label"], [class*="Label"]')
+      if (l && clean(l.textContent)) return seen(l)
+    }
+    return clean(el.getAttribute('aria-label') || el.placeholder || el.name || '')
+  }
+
+  function optionLabel(input) {
+    if (input.id) {
+      const l = document.querySelector(`label[for="${CSS.escape(input.id)}"]`)
+      if (l) return clean(l.textContent)
+    }
+    const l = input.closest('label')
+    return clean(l ? l.textContent : input.value)
+  }
+
+  function groupLabel(input) {
+    const box = input.closest('fieldset, .application-question, [role="radiogroup"], [role="group"], ' + CONTAINER)
+    if (!box) return labelText(input)
+    const l = box.querySelector('legend, .application-label, [class*="label"]:not(label[for]), .text')
+    return clean(l ? l.textContent : box.getAttribute('aria-label') || labelText(input))
+  }
+
+  function isRequired(el, label, rawLabelEl) {
+    if (el.required || el.getAttribute('aria-required') === 'true') return true
+    const box = el.closest(CONTAINER)
+    const raw = (rawLabelEl?.textContent || box?.querySelector('label, legend, .application-label')?.textContent || '')
+    return /[*✱]/.test(raw)
+  }
+
+  /** Every question on the form: {label, kind, options, required, fill(value) -> bool, filled() -> bool}. */
+  function readForm() {
+    const root = document.querySelector('form') || document.body
+    const out = []
+    const seenGroups = new Set()
+    const controls = root.querySelectorAll('input, select, textarea')
+    for (const el of controls) {
+      const type = (el.type || '').toLowerCase()
+      if (['hidden', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) continue
+      if (el.closest('[aria-hidden="true"]') && !el.matches('[role="combobox"]')) continue
+      if (type === 'file') continue // attached separately
+      if (type === 'radio' || type === 'checkbox') {
+        const name = el.name || el.closest('fieldset, [role="group"], [role="radiogroup"]')?.id || labelText(el)
+        if (seenGroups.has(name)) continue
+        seenGroups.add(name)
+        const inputs = [...root.querySelectorAll(`input[type="${type}"]`)].filter((i) => (i.name || '') === (el.name || '') && i.name)
+        const group = inputs.length ? inputs : [el]
+        const label = group.length > 1 || type === 'radio' ? groupLabel(el) : labelText(el)
+        out.push({
+          label,
+          kind: 'choice',
+          options: group.map(optionLabel),
+          required: group.some((i) => isRequired(i, label)),
+          el,
+          filled: () => group.some((i) => i.checked),
+          fill: (v) => {
+            const want = v.toLowerCase()
+            const hit = group.find((i) => optionLabel(i).toLowerCase() === want) || group.find((i) => optionLabel(i).toLowerCase().startsWith(want))
+            if (!hit) return false
+            if (!hit.checked) hit.click()
+            return true
+          },
+        })
+        continue
+      }
+      if (!visible(el) && !el.matches('[role="combobox"]')) continue
+      const label = labelText(el)
+      if (!label) continue
+      if (el.tagName === 'SELECT') {
+        const opts = [...el.options].filter((o) => o.value && clean(o.textContent) && !/^(select|choose|please select)/i.test(clean(o.textContent)))
+        out.push({
+          label, kind: 'choice', options: opts.map((o) => clean(o.textContent)), required: isRequired(el, label), el,
+          filled: () => !!el.value,
+          fill: (v) => {
+            const o = opts.find((x) => clean(x.textContent).toLowerCase() === v.toLowerCase()) || opts.find((x) => clean(x.textContent).toLowerCase().startsWith(v.toLowerCase()))
+            if (!o) return false
+            el.value = o.value
+            el.dispatchEvent(new Event('input', { bubbles: true }))
+            el.dispatchEvent(new Event('change', { bubbles: true }))
+            return true
+          },
+        })
+        continue
+      }
+      if (el.getAttribute('role') === 'combobox') {
+        out.push({
+          label, kind: 'choice', options: [], required: isRequired(el, label), el,
+          filled: () => {
+            const box = el.closest('.select__control, .select, [class*="container"]')
+            return !!box?.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]')
+          },
+          fill: (v) => pickFromCombobox(el, v),
+        })
+        continue
+      }
+      out.push({
+        label, kind: el.tagName === 'TEXTAREA' ? 'textarea' : 'text', options: [], required: isRequired(el, label), el,
+        filled: () => !!el.value.trim(),
+        fill: (v) => {
+          setNative(el, v)
+          return true
+        },
+      })
+    }
+    // Ashby's yes/no questions are two buttons, not inputs.
+    for (const box of root.querySelectorAll('fieldset, [class*="yesno"], [class*="YesNo"], [class*="fieldEntry"]')) {
+      const buttons = [...box.querySelectorAll('button[type="button"]')].filter((b) => /^(yes|no)$/i.test(clean(b.textContent)))
+      if (buttons.length < 2 || box.querySelector('input:not([type=hidden]), select, textarea')) continue
+      const lab = clean(box.querySelector('label, legend, [class*="label"]')?.textContent || '')
+      if (!lab || out.some((q) => q.label === lab)) continue
+      out.push({
+        label: lab, kind: 'choice', options: buttons.map((b) => clean(b.textContent)),
+        required: /[*✱]/.test(box.querySelector('label, legend, [class*="label"]')?.textContent || ''), el: box,
+        filled: () => buttons.some((b) => b.getAttribute('aria-pressed') === 'true' || /active|selected/i.test(b.className)),
+        fill: (v) => {
+          const b = buttons.find((x) => clean(x.textContent).toLowerCase() === v.toLowerCase())
+          if (!b) return false
+          b.click()
+          return true
+        },
+      })
+    }
+    return out
+  }
+
+  function setNative(el, value) {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    el.dispatchEvent(new Event('blur', { bubbles: true }))
+  }
+
+  async function pickFromCombobox(el, value) {
+    el.focus()
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    setNative(el, value)
+    for (let i = 0; i < 10; i++) {
+      await sleep(150)
+      const opts = [...document.querySelectorAll('[role="option"]')].filter(visible)
+      const want = value.toLowerCase()
+      const hit = opts.find((o) => clean(o.textContent).toLowerCase() === want) || opts.find((o) => clean(o.textContent).toLowerCase().startsWith(want))
+      if (hit) {
+        hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        hit.click()
+        return true
+      }
+    }
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    setNative(el, '')
+    return false
+  }
+
+  /** The options of a combobox are only in the page once it's open: open, read, close. */
+  async function readComboOptions(q) {
+    q.el.focus()
+    q.el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await sleep(200)
+    q.options = [...document.querySelectorAll('[role="option"]')].filter(visible).map((o) => clean(o.textContent)).slice(0, 300)
+    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    q.el.blur()
+  }
+
+  // --- CAPTCHAs and bot checks: detected, never touched ------------------------------------------------------
+
+  function challengeShowing() {
+    for (const f of document.querySelectorAll('iframe')) {
+      const src = f.src || ''
+      const r = f.getBoundingClientRect()
+      const big = r.width > 100 && r.height > 100 && visible(f)
+      if (/recaptcha\/(api2|enterprise)\/bframe/.test(src) && big) return 'a reCAPTCHA challenge'
+      if (/hcaptcha\.com/.test(src) && big) return 'an hCaptcha challenge'
+      if (/challenges\.cloudflare\.com/.test(src) && visible(f)) return 'a Cloudflare check'
+    }
+    if (/verify (that )?you('| a)re (a )?human|are you a robot|press and hold/i.test(document.body.innerText.slice(0, 20000))) return 'a bot check'
+    return ''
+  }
+
+  const CONFIRMED = /thank you for (applying|your (application|interest))|application (has been |was )?(submitted|received)|we('ve| have) received your application|your application is (in|submitted)/i
+
+  // --- files ------------------------------------------------------------------------------------------------
+
+  function fileInputs() {
+    return [...document.querySelectorAll('input[type="file"]')]
+  }
+
+  function fileInputFor(kind) {
+    const words = kind === 'resume' ? /resume|cv\b|curriculum/i : /cover/i
+    return fileInputs().find((i) => words.test(`${i.id} ${i.name} ${i.getAttribute('aria-label') || ''} ${labelText(i)} ${i.closest(CONTAINER)?.textContent?.slice(0, 120) || ''}`))
+      || (kind === 'resume' && fileInputs().length === 1 ? fileInputs()[0] : null)
+  }
+
+  function attach(input, bytes, filename, mime) {
+    const dt = new DataTransfer()
+    dt.items.add(new File([bytes], filename, { type: mime }))
+    input.files = dt.files
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  // --- the panel --------------------------------------------------------------------------------------------
+
+  let panel, statusEl, listEl, fillBtn, rememberBox
+  function makePanel() {
+    const hostEl = document.createElement('div')
+    hostEl.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647'
+    const shadow = hostEl.attachShadow({ mode: 'open' })
+    shadow.innerHTML = `
+      <style>
+        .p{font:13px/1.4 system-ui,sans-serif;background:#fff;color:#1e1b4b;border-radius:14px;box-shadow:0 8px 30px rgba(30,27,75,.25);
+           width:300px;padding:12px 14px;border:1px solid #e0e7ff}
+        h3{margin:0 0 6px;font-size:14px} button{font:inherit;border:0;border-radius:10px;padding:7px 12px;cursor:pointer}
+        .go{background:linear-gradient(90deg,#4f46e5,#7c3aed);color:#fff;font-weight:600} .x{background:none;color:#64748b;float:right;padding:0}
+        ul{margin:6px 0 0;padding-left:18px;max-height:160px;overflow:auto} .s{color:#475569;margin:6px 0} label{display:block;margin-top:6px;color:#475569}
+      </style>
+      <div class="p"><button class="x" title="Hide">✕</button><h3>⚡ FreshJobs</h3>
+        <div class="s">Fill this application from your FreshJobs answers. You review it and press Submit.</div>
+        <button class="go">Fill this application</button>
+        <label><input type="checkbox" class="rem"> Remember answers I type in the fields left blank</label>
+        <ul></ul></div>`
+    document.documentElement.appendChild(hostEl)
+    panel = hostEl
+    statusEl = shadow.querySelector('.s')
+    listEl = shadow.querySelector('ul')
+    fillBtn = shadow.querySelector('.go')
+    rememberBox = shadow.querySelector('.rem')
+    shadow.querySelector('.x').onclick = () => (panel.style.display = 'none')
+    fillBtn.onclick = () => run(false)
+  }
+  const say = (t) => statusEl && (statusEl.textContent = t)
+
+  // --- filling ----------------------------------------------------------------------------------------------
+
+  let questions = []
+  let leftBlank = []
+  let jobId = null
+  let reported = false
+
+  async function run(auto, pick = null) {
+    fillBtn && (fillBtn.disabled = true)
+    say('Reading the form…')
+    jobId = pick?.job_id || null
+    const blocked = challengeShowing()
+    if (blocked) return finish(auto, { stopped: `${blocked} is showing; FreshJobs never touches one. Over to you.` })
+
+    // The resume first: Lever and Ashby read it and fill fields from it, which would overwrite ours.
+    let attached = false
+    const resumeInput = fileInputFor('resume')
+    if (resumeInput) {
+      const r = await send({ type: 'api', path: `/api/ext/resume${jobId ? `?job_id=${jobId}` : ''}` })
+      if (r?.ok) {
+        const bin = Uint8Array.from(atob(r.data.data_base64), (c) => c.charCodeAt(0))
+        attach(resumeInput, bin, r.data.filename, r.data.mime)
+        attached = true
+        say('Resume attached. Waiting for the form to read it…')
+        await sleep(PLATFORM === 'greenhouse' ? 800 : 3500)
+      }
+    }
+
+    questions = readForm()
+    for (const q of questions) if (q.el.getAttribute?.('role') === 'combobox') await readComboOptions(q)
+    const payload = questions.map((q) => ({ label: q.label.slice(0, 1000), kind: q.kind, options: q.options.slice(0, 300), required: q.required }))
+    const got = await send({ type: 'api', path: '/api/ext/answers', method: 'POST', body: { url: location.href, job_id: jobId, questions: payload } })
+    if (!got?.ok) return finish(auto, { stopped: got?.data?.detail || "FreshJobs didn't answer." })
+    jobId = jobId || got.data.job_id
+    if (auto && !got.data.confirmed) return finish(auto, { stopped: 'your application answers are not saved in FreshJobs yet' })
+
+    let filled = 0
+    const headsUp = []
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i]
+      const a = got.data.answers[i]
+      if (a?.heads_up) headsUp.push(`${q.label}: ${a.heads_up}`)
+      if (!a || !a.value || q.filled()) continue
+      try {
+        if (await q.fill(a.value)) filled++
+      } catch {
+        /* a field that refuses: left for you */
+      }
+      await sleep(60)
+    }
+    // A cover letter: the text box when there is one, else the file field as a text file.
+    const cover = got.data.cover_letter
+    if (cover) {
+      const coverBox = questions.find((q) => q.kind === 'textarea' && /cover letter/i.test(q.label) && !q.filled())
+      if (coverBox) coverBox.fill(cover)
+      else {
+        const f = fileInputFor('cover')
+        if (f && !f.files?.length) attach(f, new TextEncoder().encode(cover), 'Cover_Letter.txt', 'text/plain')
+      }
+    }
+    await sleep(300)
+    leftBlank = questions.filter((q) => !q.filled())
+    const requiredLeft = leftBlank.filter((q) => q.required)
+    for (const q of questions) q.el.style && (q.el.style.outline = '')
+    for (const q of requiredLeft) q.el.style && (q.el.style.outline = '3px solid #f59e0b')
+    if (requiredLeft[0]?.el?.scrollIntoView) requiredLeft[0].el.scrollIntoView({ block: 'center' })
+
+    if (listEl) {
+      listEl.innerHTML = ''
+      const items = [
+        ...(attached ? [] : ['No resume attached: attach it yourself.']),
+        ...requiredLeft.map((q) => `Required, left for you: ${q.label}`),
+        ...headsUp.map((h) => `⚠️ ${h}`),
+      ]
+      for (const t of items.slice(0, 30)) {
+        const li = document.createElement('li')
+        li.textContent = t
+        listEl.appendChild(li)
+      }
+    }
+    say(`Filled ${filled} of ${questions.length} fields${attached ? ' and attached your resume' : ''}. ${requiredLeft.length ? `${requiredLeft.length} required left (outlined).` : 'Check it over, then press Submit.'}`)
+    fillBtn && (fillBtn.disabled = false)
+
+    if (!auto) return
+    if (requiredLeft.length || !attached) {
+      return finish(auto, { filled, missing: requiredLeft.map((q) => q.label), stopped: requiredLeft.length ? 'required questions left blank' : 'no resume field found' })
+    }
+    const blockedNow = challengeShowing()
+    if (blockedNow) return finish(auto, { filled, stopped: `${blockedNow} is showing` })
+    const submit = submitButton()
+    if (!submit) return finish(auto, { filled, stopped: 'no Submit button found' })
+    say('Everything is answered. Sending in 10 seconds… (close this tab to stop)')
+    await sleep(10000)
+    reported = true // the submit listener must not report this one as yours
+    submit.click()
+    for (let i = 0; i < 40; i++) {
+      await sleep(500)
+      const c = challengeShowing()
+      if (c) return finish(auto, { filled, submitted: false, stopped: `${c} appeared after Submit; it's yours to finish` })
+      if (CONFIRMED.test(document.body.innerText.slice(0, 20000)) || /confirmation|thank|success/i.test(location.pathname)) {
+        return finish(auto, { filled, submitted: true, confirmed: true })
+      }
+    }
+    return finish(auto, { filled, submitted: false, stopped: 'no confirmation from the employer after Submit; check the tab' })
+  }
+
+  function submitButton() {
+    const buttons = [...document.querySelectorAll('button, input[type="submit"]')].filter(visible)
+    return (
+      buttons.find((b) => /submit (application|your application)|^submit$|send application|apply now/i.test(clean(b.textContent || b.value))) ||
+      buttons.find((b) => b.type === 'submit')
+    )
+  }
+
+  async function finish(auto, result) {
+    const body = { url: location.href, job_id: jobId, filled: 0, missing: [], submitted: false, confirmed: false, auto, stopped: '', ...result }
+    if (auto) {
+      reported = true
+      await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+      await send({ type: 'trialDone', result: body })
+    } else if (result.stopped) {
+      say(result.stopped)
+    }
+    fillBtn && (fillBtn.disabled = false)
+  }
+
+  // When you press Submit yourself: tell FreshJobs (the job goes in your tracker as applied) and, if you ticked
+  // "remember", send the answers you typed where FreshJobs had none. Visa answers are never learned.
+  async function onUserSubmit() {
+    if (reported || !questions.length) return
+    reported = true
+    const learned = rememberBox?.checked
+      ? leftBlank
+          .filter((q) => q.filled())
+          .map((q) => ({ label: q.label, value: currentValue(q) }))
+          .filter((x) => x.value && !/sponsor|visa|authori[sz]ed|citizen/i.test(x.label))
+      : []
+    await send({
+      type: 'api', path: '/api/ext/result', method: 'POST',
+      body: { url: location.href, job_id: jobId, filled: questions.length - leftBlank.length, missing: [], submitted: true, confirmed: false, auto: false, stopped: '', learned },
+    })
+  }
+
+  function currentValue(q) {
+    const el = q.el
+    if (el.tagName === 'SELECT') return clean(el.selectedOptions[0]?.textContent || '')
+    if (el.type === 'radio' || el.type === 'checkbox') {
+      const checked = [...document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]:checked`)]
+      return checked.map(optionLabel).join(', ')
+    }
+    if (el.getAttribute?.('role') === 'combobox') {
+      return clean(el.closest('[class*="container"], .select')?.querySelector('[class*="single-value"], [class*="singleValue"]')?.textContent || '')
+    }
+    return (el.value || '').trim().slice(0, 3000)
+  }
+
+  document.addEventListener('submit', () => onUserSubmit(), true)
+  document.addEventListener(
+    'click',
+    (e) => {
+      const b = e.target.closest?.('button, input[type="submit"]')
+      if (b && e.isTrusted && b === submitButton()) onUserSubmit()
+    },
+    true,
+  )
+
+  // --- start --------------------------------------------------------------------------------------------------
+
+  async function start() {
+    for (let i = 0; i < 30 && !isApplicationPage(); i++) await sleep(500) // single-page apps draw the form late
+    if (!isApplicationPage()) return
+    for (let i = 0; i < 20 && !document.querySelector('form input, form textarea'); i++) await sleep(500)
+    const me = await send({ type: 'whoami' })
+    if (window.top === window || document.querySelector('form')) makePanel()
+    if (me?.auto) {
+      say('Hands-off trial: filling this one…')
+      await sleep(1500)
+      await run(true, me.pick)
+    }
+  }
+
+  // Exposed for the extension's own tests on a saved copy of a form (never on a live one).
+  window.__freshjobsTest = { readForm, challengeShowing, setNative, CONFIRMED }
+  start()
+})()

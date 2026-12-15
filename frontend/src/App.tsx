@@ -9,18 +9,20 @@ import { PrivacyDialog, SupportDialog } from './components/SupportDialog'
 
 // Tabs other than the Feed load when first opened (2026-12-14): most visits never leave the Feed.
 const Admin = lazy(() => import('./components/Admin'))
+const ApplyToday = lazy(() => import('./components/ApplyToday'))
 const Companies = lazy(() => import('./components/Companies'))
 import Elsewhere from './components/Elsewhere'
 const Profile = lazy(() => import('./components/Profile'))
 const Settings = lazy(() => import('./components/Settings'))
 const Tracker = lazy(() => import('./components/Tracker'))
 
-const ALL_TABS = ['Feed', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
+const ALL_TABS = ['Feed', 'Apply today', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
 type Tab = (typeof ALL_TABS)[number]
 const ADMIN_TABS: Tab[] = ['Sources', 'Admin']
 /** The phone's bottom tab bar: an icon and a short name per tab. */
 const PHONE_TABS: Record<Tab, [string, string]> = {
   Feed: ['🔎', 'Jobs'],
+  'Apply today': ['🎯', 'Apply'],
   'My profile': ['👤', 'Profile'],
   'LinkedIn & more': ['🔗', 'LinkedIn'],
   Tracker: ['📋', 'Tracker'],
@@ -112,7 +114,7 @@ function UserMenu({ user, onProfile }: { user: User; onProfile: () => void }) {
 export default function App() {
   const queryClient = useQueryClient()
   const [link] = useState(readLink)
-  const [tab, setTab] = useState<Tab>(link.tab === 'profile' ? 'My profile' : link.tab === 'admin' ? 'Admin' : 'Feed')
+  const [tab, setTab] = useState<Tab>(link.tab === 'profile' ? 'My profile' : link.tab === 'admin' ? 'Admin' : link.tab === 'apply' ? 'Apply today' : 'Feed')
   useEffect(() => {
     if (link.tab && !link.verify && !link.reset) clearLink()  // ?tab=… opened the tab; keep the address clean
   }, [link])
@@ -317,6 +319,7 @@ export default function App() {
             </div>
           )}
           {tab === 'LinkedIn & more' && <Elsewhere />}
+          {tab === 'Apply today' && <ApplyToday />}
           {tab === 'Tracker' && <Tracker />}
           {tab === 'Sources' && user.is_admin && <Companies />}
           {tab === 'Settings' && <Settings status={s} isAdmin={user.is_admin} />}

@@ -48,6 +48,7 @@ from app.resume_api import router as resume_router
 from app.ask import router as ask_router
 from app.push_api import router as push_router
 from app.outreach_api import router as outreach_router
+from app.apply_api import router as apply_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -259,6 +260,7 @@ app.include_router(resume_router)
 app.include_router(ask_router)
 app.include_router(push_router)
 app.include_router(outreach_router)
+app.include_router(apply_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -1865,6 +1867,8 @@ def delete_resume(session: Session = Depends(get_session), user: User = Depends(
         session.execute(text("DELETE FROM user_job_matches WHERE user_id = :u"), {"u": user.id})
         session.execute(text("DELETE FROM resume_tailorings WHERE user_id = :u"), {"u": user.id})
         session.execute(text("DELETE FROM outreach_drafts WHERE user_id = :u"), {"u": user.id})
+        # Prepared cover letters and answers came from the resume; the queue itself stays
+        session.execute(text("UPDATE apply_picks SET prepared = NULL, status = 'new' WHERE user_id = :u AND status IN ('ready', 'failed')"), {"u": user.id})
         session.commit()
         record("resume_deleted", user.id)
     return _profile_out(session, profile, user)
