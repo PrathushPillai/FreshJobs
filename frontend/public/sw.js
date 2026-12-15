@@ -19,14 +19,21 @@ self.addEventListener('push', (event) => {
       tag: note.tag,
       icon: '/icons/icon-192.png',
       badge: '/icons/badge-96.png',
-      data: { url: note.url || '/' },
+      data: { url: note.url || '/', posts: note.posts_url || null },
+      // A one-job note: a button that opens LinkedIn's own live search for people posting about this job.
+      actions: note.posts_url ? [{ action: 'posts', title: 'Who posted it?' }] : [],
     })
   })())
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const url = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href
+  const data = event.notification.data || {}
+  if (event.action === 'posts' && data.posts) {
+    event.waitUntil(self.clients.openWindow(data.posts))
+    return
+  }
+  const url = new URL(data.url || '/', self.location.origin).href
   event.waitUntil((async () => {
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
     for (const c of open) {

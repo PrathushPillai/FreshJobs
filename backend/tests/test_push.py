@@ -114,5 +114,34 @@ def test_several_new_jobs_make_one_summary_note():
     class J:
         def __init__(self, i):
             self.id, self.title, self.company_name, self.places, self.remote, self.location = i, f"Role {i}", "Co", [], True, ""
-    title, body, url = push.note_for([J(i) for i in range(5)])
-    assert title == "5 new jobs for you" and body.endswith("and 2 more") and url == "/"
+    title, body, url, posts = push.note_for([J(i) for i in range(5)])
+    assert title == "5 new jobs for you" and body.endswith("and 2 more") and url == "/" and posts is None
+
+
+def test_a_one_job_note_carries_the_past_day_hiring_posts_search(session):
+    from datetime import datetime, timezone
+
+    class J:
+        id, title, company_name, places, remote, location = 7, "Senior Data Engineer", "Acme, Inc.", [], True, ""
+        first_seen_at = datetime.now(timezone.utc)
+    title, body, url, posts = push.note_for([J()])
+    assert url == "/?job=7" and "linkedin.com/search/results/content" in posts and "past-24h" in posts
+    assert "Acme" in posts and "Inc" not in posts
+    with TestClient(app) as c:
+        sign_up(c)
+        uid = session.query(User).one().id
+        session.add(PushNote(user_id=uid, title=title, body=body, url=url, posts_url=posts))
+        session.commit()
+        assert c.get("/api/push/latest").json()["posts_url"] == posts
+
+
+def test_hiring_posts_window_follows_the_jobs_age():
+    from datetime import datetime, timedelta, timezone
+
+    from app.recruiters import post_window
+
+    now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    assert post_window(now - timedelta(hours=5), now) == "past-24h"
+    assert post_window(now - timedelta(days=4), now) == "past-week"
+    assert post_window(now - timedelta(days=30), now) == "past-month"
+    assert post_window(None, now) == "past-month"

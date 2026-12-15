@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
-import { api, type OutreachDrafts, type OutreachLink } from '../api'
+import { api, type LivePosts, type OutreachDrafts, type OutreachLink } from '../api'
 
 // In the order the outreach research ranks them (2026-12-15): referrals turn into interviews ~13x as often as plain
 // applications (Ashby, 38M applications); a shared school or past employer raises replies ~27-45% (LinkedIn data);
@@ -74,10 +74,65 @@ function Drafts({ d }: { d: OutreachDrafts }) {
   )
 }
 
+function ago(iso: string) {
+  const h = Math.max(0, (Date.now() - new Date(iso).getTime()) / 3.6e6)
+  return h < 1 ? 'just now' : h < 24 ? `${Math.round(h)} h ago` : `${Math.round(h / 24)} d ago`
+}
+
+/** People posting about this job where FreshJobs may read them: the Hacker News poster and Bluesky posts. */
+function LiveNow({ d }: { d: LivePosts | undefined }) {
+  if (!d) return <div className="skeleton h-16" />
+  if (!d.hn && !d.bluesky.length) {
+    return (
+      <p className="text-xs text-slate-500">
+        No one is posting about it on Bluesky right now. Use the LinkedIn "Hiring posts" links above: they open LinkedIn's own live search.
+      </p>
+    )
+  }
+  return (
+    <div className="space-y-2">
+      {d.hn && (
+        <div className="rounded-2xl bg-orange-50 p-3 ring-1 ring-orange-200">
+          <p className="text-sm font-semibold text-slate-800">
+            🧡 Posted on Hacker News by{' '}
+            {d.hn.handle && d.hn.profile_url ? (
+              <a href={d.hn.profile_url} target="_blank" rel="noreferrer" className="text-sky-700 hover:underline">{d.hn.handle} ↗</a>
+            ) : (
+              'the person hiring'
+            )}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">
+            The person who wrote this post is usually the founder or engineer hiring.{' '}
+            {d.hn.emails.length > 0 ? (
+              <>Write to them directly: {d.hn.emails.map((e, i) => (
+                <span key={e}>{i > 0 && ', '}<a href={`mailto:${e}`} className="font-semibold text-sky-700 hover:underline">{e}</a></span>
+              ))}.</>
+            ) : (
+              <>Reply on the thread or use the contact in their post.</>
+            )}{' '}
+            <a href={d.hn.comment_url} target="_blank" rel="noreferrer" className="text-sky-700 hover:underline">Open the post ↗</a>
+          </p>
+        </div>
+      )}
+      {d.bluesky.map((p) => (
+        <div key={p.url} className="rounded-2xl bg-sky-50 p-3 ring-1 ring-sky-200">
+          <p className="text-sm text-slate-800">
+            🦋 <a href={p.profile_url} target="_blank" rel="noreferrer" className="font-semibold text-sky-700 hover:underline">{p.author}</a>
+            <span className="text-xs text-slate-500"> · {ago(p.at)}{p.role_match ? ' · names this role' : ''}</span>
+          </p>
+          <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-slate-700">{p.text}</p>
+          <a href={p.url} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs font-semibold text-sky-700 hover:underline">Reply on Bluesky ↗</a>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** The job panel's "Reach out" tab: who to contact, AI drafts from the resume, and "I reached out" for the tracker. */
 export function OutreachPanel({ jobId, emailLookup }: { jobId: number; emailLookup: ReactNode }) {
   const queryClient = useQueryClient()
   const info = useQuery({ queryKey: ['outreach', jobId], queryFn: () => api.outreach(jobId) })
+  const live = useQuery({ queryKey: ['outreach-live', jobId], queryFn: () => api.livePosts(jobId), staleTime: 10 * 60 * 1000 })
   const drafts = useMutation({
     mutationFn: () => api.outreachDrafts(jobId),
     onSuccess: (r) => queryClient.setQueryData(['outreach', jobId], (old: typeof info.data) => (old ? { ...old, drafts: r.drafts, drafts_left: r.drafts_left } : old)),
@@ -121,6 +176,10 @@ export function OutreachPanel({ jobId, emailLookup }: { jobId: number; emailLook
               </div>
             )
           })}
+        </div>
+        <div className="space-y-2">
+          <p className="text-sm font-semibold text-slate-800">People posting about it now</p>
+          <LiveNow d={live.data} />
         </div>
         <details className="rounded-2xl bg-brand-50/60 p-3 ring-1 ring-brand-100">
           <summary className="cursor-pointer text-sm font-semibold text-brand-800">How to get the most out of it</summary>

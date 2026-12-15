@@ -139,4 +139,5 @@ def push_latest(session: Session = Depends(get_session), user: User = Depends(cu
                           .order_by(PushNote.id.desc()).limit(1))
     if note is None:
         return {"title": "New jobs on FreshJobs", "body": "Open FreshJobs to see them.", "url": "/", "tag": "freshjobs"}
-    return {"title": note.title, "body": note.body, "url": note.url, "tag": f"note-{note.id}"}
+    return {"title": note.title, "body": note.body, "url": note.url, "tag": f"note-{note.id}",
+            "posts_url": note.posts_url}

@@ -277,6 +277,8 @@ class PushNote(Base):
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(String(500), default="")
     url: Mapped[str] = mapped_column(String(300), default="/")
+    # A one-job note's LinkedIn "who's posting about it" search, shown as a button on the notification.
+    posts_url: Mapped[str | None] = mapped_column(String(800), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 

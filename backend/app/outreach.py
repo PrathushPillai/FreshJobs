@@ -67,7 +67,8 @@ def manager_titles(title: str) -> list[str]:
     return out[:2]
 
 
-def contact_links(company: str, title: str, school: str = "", past: list[str] | None = None) -> list[dict]:
+def contact_links(company: str, title: str, school: str = "", past: list[str] | None = None,
+                  found_at=None) -> list[dict]:
     """Search links to find people to write to, most likely to help first (the outreach research, 2026-12-15):
     alumni and people from your past employers (shared ties raise replies ~27-45%), 2nd-degree connections
     (moderately weak ties gave the most job moves in LinkedIn's 20M-user experiment), the hiring manager,
@@ -91,7 +92,13 @@ def contact_links(company: str, title: str, school: str = "", past: list[str] | 
                     "url": _LI_PEOPLE + urlencode({"keywords": f'"{m}" {co}'})})
     out.append({"kind": "manager", "label": f"Managers of {role} teams at {co} (Google)",
                 "url": _GOOGLE + quote(f'site:linkedin.com/in "{co}" ("manager" OR "head of" OR "director") "{role.split()[-1] if role else ""}"')})
-    out.append({"kind": "posts", "label": f"\"Hiring\" posts for {role} at {co}", "url": hiring_posts_url(company, title)})
+    out.append({"kind": "posts", "label": f"\"Hiring\" posts for {role} at {co}", "url": hiring_posts_url(company, title, found_at)})
+    # People whose LinkedIn headline says they're hiring ("Hiring Data Engineers | Manager at Acme").
+    out.append({"kind": "posts", "label": f"People at {co} whose headline says hiring",
+                "url": _LI_PEOPLE + urlencode({"keywords": f'hiring "{role}" {co}' if role else f"hiring {co}"})})
+    # Google's copy of public LinkedIn posts from the past week, for when LinkedIn's own search misses them.
+    out.append({"kind": "posts", "label": f"Public posts about hiring at {co}, past week (Google)",
+                "url": _GOOGLE + quote(f'site:linkedin.com/posts "{co}" hiring "{role}"') + "&tbs=qdr:w"})
     out.append({"kind": "recruiter", "label": f"Recruiters at {co}",
                 "url": _LI_PEOPLE + urlencode({"keywords": f"recruiter {co}"})})
     out.append({"kind": "recruiter", "label": f"Technical recruiters at {co}",

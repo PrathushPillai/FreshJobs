@@ -1,6 +1,7 @@
 """The job panel's "Reach out" tab (see app/outreach.py).
 
 GET  /api/jobs/{id}/outreach          who to contact (links), saved drafts, drafts left today, reached_out_on
+GET  /api/jobs/{id}/outreach/live     the Hacker News poster and recent Bluesky hiring posts (app/live_posts.py)
 POST /api/jobs/{id}/outreach/drafts   AI drafts from the resume and the posting (OUTREACH_PER_DAY a user)
 POST /api/jobs/{id}/outreach/reached  "I reached out": the job goes in the tracker (saved if new) with today's
                                       date and a follow-up reminder FOLLOW_UP_DAYS out
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import outreach
+from app import live_posts, outreach
 from app.activity import record
 from app.auth import current_user, viewing_as
 from app.db import get_session
@@ -61,11 +62,23 @@ def get_outreach(job_id: int, request: Request, session: Session = Depends(get_s
             saved = row.result
     app_ = session.scalar(select(Application).where(Application.user_id == user.id, Application.job_id == job_id))
     past = [] if peek else outreach.past_employers(r)
-    return {"links": outreach.contact_links(job.company_name, job.title, school, past), "school": school,
+    return {"links": outreach.contact_links(job.company_name, job.title, school, past, job.first_seen_at), "school": school,
             "manager_titles": outreach.manager_titles(job.title), "has_resume": profile is not None,
             "described": len(job.description or "") >= 100, "drafts": saved, "drafts_left": _left(session, user),
             "hunter": hunter_configured(), "reached_out_on": app_.reached_out_on if app_ else None,
             "follow_up_on": app_.follow_up_on if app_ else None}
+
+
+@router.get("/api/jobs/{job_id}/outreach/live")
+def get_live_posts(job_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)):
+    """People posting about this job where reading is allowed: the Hacker News poster (for a "Who is hiring?"
+    job) and recent Bluesky posts naming the employer as hiring. Asked separately so the tab opens at once."""
+    job = _job(session, job_id)
+    company = job.company_name or job.company.name
+    hn = None
+    if job.company.ats == "hackernews":
+        hn = live_posts.hn_poster(job.external_id, job.description or "")
+    return {"hn": hn, "bluesky": live_posts.bluesky_posts(company, job.title)}
 
 
 @router.post("/api/jobs/{job_id}/outreach/drafts")

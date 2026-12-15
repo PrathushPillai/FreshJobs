@@ -727,6 +727,7 @@ export const api = {
   ask: (text: string) => request<AskResult>('/api/ask', { method: 'POST', body: JSON.stringify({ text }) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
   outreach: (id: number) => request<OutreachInfo>(`/api/jobs/${id}/outreach`),
+  livePosts: (id: number) => request<LivePosts>(`/api/jobs/${id}/outreach/live`),
   outreachDrafts: (id: number) => request<{ drafts: OutreachDrafts; drafts_left: number | null }>(`/api/jobs/${id}/outreach/drafts`, { method: 'POST' }),
   reachedOut: (id: number, how: string, contact: string) =>
     request<{ reached_out_on: string; follow_up_on: string; application_id: number }>(`/api/jobs/${id}/outreach/reached`, {
@@ -758,6 +759,22 @@ export interface OutreachDrafts {
   rejected: { kind: string; problems: string[] }[]
   steering_lines: number
   at?: string
+}
+
+export interface LivePost {
+  source: 'bluesky'
+  author: string
+  handle: string
+  profile_url: string
+  url: string
+  text: string
+  at: string
+  role_match: boolean
+}
+
+export interface LivePosts {
+  hn: { handle: string | null; profile_url: string | null; comment_url: string; emails: string[] } | null
+  bluesky: LivePost[]
 }
 
 export interface OutreachInfo {

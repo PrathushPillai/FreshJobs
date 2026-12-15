@@ -1179,7 +1179,7 @@ def get_job(job_id: int, session: Session = Depends(get_session), user: User = D
     data["freshness"] = employer_signals.freshness(session, job)
     data["everify_info"] = everify_lookup(session, job.company_name or job.company.name)
     data["uscis"] = uscis_lookup(session, job.company_name or job.company.name)
-    data["hiring_posts_url"] = hiring_posts_url(job.company_name or job.company.name, job.title)
+    data["hiring_posts_url"] = hiring_posts_url(job.company_name or job.company.name, job.title, job.first_seen_at)
     from app.models import VisaRead
 
     read = session.get(VisaRead, job.id)
