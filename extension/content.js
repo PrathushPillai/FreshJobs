@@ -136,8 +136,7 @@
         out.push({
           label, kind: 'choice', options: [], required: isRequired(el, label), el,
           filled: () => {
-            const box = el.closest('.select__control, .select, [class*="container"]')
-            return !!box?.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]')
+            return !!comboBox(el)?.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]')
           },
           fill: (v) => pickFromCombobox(el, v),
         })
@@ -181,35 +180,93 @@
     el.dispatchEvent(new Event('blur', { bubbles: true }))
   }
 
-  async function pickFromCombobox(el, value) {
+  /** A combobox's whole box (its value sits beside the input, not in the input's own wrapper). */
+  function comboBox(el) {
+    return el.closest('[class*="__control"], [class*="-control"], .select__container, [class*="select-shell"], .select') || el.parentElement
+  }
+
+  /** The whole sequence a real click makes: some dropdowns (Greenhouse's) open only on it, not on a mousedown. */
+  function press(el) {
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      const Ev = t.startsWith('pointer') && window.PointerEvent ? PointerEvent : MouseEvent
+      el.dispatchEvent(new Ev(t, { bubbles: true, cancelable: true, button: 0, view: window }))
+    }
+  }
+
+  /** The options of this combobox's own menu: inside its container, or the listbox it points to. Never another
+   * field's list (a phone field's country picker has 244 options on the same page). */
+  function comboOptions(el) {
+    const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns')
+    const list = id && document.getElementById(id)
+    const scope = list || el.closest('.select__container, .select, [class*="select-shell"], [class*="container"]')
+    const opts = scope ? [...scope.querySelectorAll('[role="option"]')] : []
+    return opts.filter(visible)
+  }
+
+  function matchOption(opts, value) {
+    const want = clean(value).toLowerCase()
+    return (
+      opts.find((o) => clean(o.textContent).toLowerCase() === want) ||
+      opts.find((o) => clean(o.textContent).toLowerCase().startsWith(want)) ||
+      (want.length > 3 ? opts.find((o) => clean(o.textContent).toLowerCase().includes(want)) : undefined)
+    )
+  }
+
+  const isOpen = (el) => el.getAttribute('aria-expanded') === 'true'
+
+  /** Open a combobox's menu (a press toggles it, so only when it's shut). */
+  async function openCombo(el) {
     el.focus()
-    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    setNative(el, value)
-    for (let i = 0; i < 10; i++) {
-      await sleep(150)
-      const opts = [...document.querySelectorAll('[role="option"]')].filter(visible)
-      const want = value.toLowerCase()
-      const hit = opts.find((o) => clean(o.textContent).toLowerCase() === want) || opts.find((o) => clean(o.textContent).toLowerCase().startsWith(want))
-      if (hit) {
-        hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        hit.click()
-        return true
+    if (!isOpen(el)) press(el)
+    await sleep(120)
+    if (!isOpen(el)) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true }))
+  }
+
+  /** Shut it again: Escape, and if the menu is still open, the same toggle press. */
+  async function closeCombo(el) {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }))
+    await sleep(80)
+    if (isOpen(el)) press(el)
+    el.blur()
+  }
+
+  async function pickFromCombobox(el, value) {
+    await openCombo(el)
+    await sleep(100)
+    // a short list is picked from as it is; a long or searched one (countries, cities) gets the value typed first
+    let hit = matchOption(comboOptions(el), value)
+    if (!hit) setNative(el, value)
+    for (let i = 0; i < 12 && !hit; i++) {
+      await sleep(250)
+      hit = matchOption(comboOptions(el), value)
+    }
+    if (!hit && value.includes(',')) {
+      // a place search may know "Boston" but not "Boston, MA": try the city alone
+      const city = value.split(',')[0]
+      setNative(el, city)
+      for (let i = 0; i < 12 && !hit; i++) {
+        await sleep(250)
+        const opts = comboOptions(el)
+        hit = matchOption(opts, value) || (opts.length === 1 ? opts[0] : opts.find((o) => clean(o.textContent).toLowerCase().startsWith(city.toLowerCase() + ',')))
       }
     }
-    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    if (hit) {
+      press(hit)
+      await sleep(100)
+      return true
+    }
     setNative(el, '')
+    await closeCombo(el)
     return false
   }
 
   /** The options of a combobox are only in the page once it's open: open, read, close. */
   async function readComboOptions(q) {
-    q.el.focus()
-    q.el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await openCombo(q.el)
     await sleep(200)
-    q.options = [...document.querySelectorAll('[role="option"]')].filter(visible).map((o) => clean(o.textContent)).slice(0, 300)
-    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    q.el.blur()
+    q.options = comboOptions(q.el).map((o) => clean(o.textContent)).slice(0, 300)
+    await closeCombo(q.el)
+    await sleep(100)
   }
 
   // --- CAPTCHAs and bot checks: detected, never touched ------------------------------------------------------
@@ -431,7 +488,7 @@
       return checked.map(optionLabel).join(', ')
     }
     if (el.getAttribute?.('role') === 'combobox') {
-      return clean(el.closest('[class*="container"], .select')?.querySelector('[class*="single-value"], [class*="singleValue"]')?.textContent || '')
+      return clean(comboBox(el)?.querySelector('[class*="single-value"], [class*="singleValue"]')?.textContent || '')
     }
     return (el.value || '').trim().slice(0, 3000)
   }
@@ -462,6 +519,6 @@
   }
 
   // Exposed for the extension's own tests on a saved copy of a form (never on a live one).
-  window.__freshjobsTest = { readForm, challengeShowing, setNative, CONFIRMED }
+  window.__freshjobsTest = { readForm, challengeShowing, setNative, CONFIRMED, pickFromCombobox, readComboOptions }
   start()
 })()

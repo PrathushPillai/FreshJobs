@@ -284,3 +284,38 @@ def test_skip_add_and_applied_by_hand(client, session, monkeypatch):  # noqa: F8
     app_ = session.query(Application).filter(Application.job_id == job.id).one()
     assert app_.status == "applied" and app_.follow_up_on - date.today() <= timedelta(days=8)
     assert client.post("/api/apply/picks/99999/skip", json={"reason": "x"}).status_code == 404
+
+
+def test_can_you_work_without_sponsorship_is_answered_the_right_way_round():
+    """"Authorized to work WITHOUT sponsorship?" / "permanent work authorization?" mean "do you never need it":
+    someone on OPT who will need sponsorship answers No (they were answered Yes before 2026-12-15)."""
+    from app.apply_answers import answer
+
+    opt = {"authorized_us": "yes", "sponsorship_now": "no", "sponsorship_future": "yes", "visa_status": "F-1 OPT"}
+    gc = {"authorized_us": "yes", "sponsorship_now": "no", "sponsorship_future": "no", "visa_status": "Green card"}
+    yn = ["Yes", "No"]
+    for label in ("Are you legally authorized to work in the United States without sponsorship?",
+                  "Are you authorized to work in the US without the need for employer sponsorship now or in the future?",
+                  "Will you be able to work in the US without visa sponsorship?",
+                  "Are you able to work for any employer in the US without restriction?"):
+        got = answer(label, "choice", yn, opt)
+        assert got["value"] == "No" and got["heads_up"], label
+        assert answer(label, "choice", yn, gc)["value"] == "Yes", label
+    assert answer("Do you have permanent work authorization to work in the U.S?", "text", [], opt)["value"] == "No"
+    # questions about needing it keep their meaning, "without" or not
+    assert answer("Will you require visa sponsorship to work in the US without restriction?", "choice", yn, opt)["value"] == "Yes"
+    assert answer("Do you require sponsorship to work in the United States?", "choice", yn, opt)["value"] == "Yes"
+    assert answer("Are you legally authorized to work in the United States?", "choice", yn, opt)["value"] == "Yes"
+    # another country's work authorization is the user's to answer
+    got = answer("Are you authorized to work in Canada without sponsorship?", "choice", yn, opt)
+    assert got["value"] == "" and got["heads_up"]
+    assert answer("Will you require sponsorship to work in the UK?", "choice", yn, opt)["value"] == ""
+
+
+def test_greenhouse_city_search_and_decline_spellings():
+    from app.apply_answers import answer
+
+    a = {"city": "Boston", "state": "MA", "gender": "Decline to self-identify"}
+    assert answer("Location (City)", "choice", [], a)["value"] == "Boston, MA"
+    assert answer("Gender", "choice", ["Male", "Female", "Decline To Self Identify"], a)["value"] == "Decline To Self Identify"
+    assert answer("Are you Hispanic/Latino?", "choice", ["Yes", "No", "Decline To Self Identify"], {})["value"] == "Decline To Self Identify"
