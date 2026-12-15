@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
 
 /** Apply a Hunter.io pattern like "{first}.{last}" to a name. */
@@ -18,7 +19,7 @@ function guessEmail(pattern: string, domain: string, name: string): string | nul
   return local.includes('{') ? null : `${local}@${domain}`
 }
 
-function Recruiters({ jobId }: { jobId: number }) {
+function Recruiters({ jobId, emailOnly = false }: { jobId: number; emailOnly?: boolean }) {
   const queryClient = useQueryClient()
   const [lookup, setLookup] = useState(false)
   const [name, setName] = useState('')
@@ -31,9 +32,10 @@ function Recruiters({ jobId }: { jobId: number }) {
 
   return (
     <section className="space-y-3 rounded-2xl p-5 ring-1 ring-slate-200">
-      <h3 className="font-display font-bold text-slate-900">🤝 Find the recruiter</h3>
-      <p className="text-xs text-slate-500">These links open LinkedIn or Google searches in a new tab. Sign in to LinkedIn to see full profiles.</p>
-      <ul className="space-y-1 text-sm">
+      <h3 className="font-display font-bold text-slate-900">{emailOnly ? '📧 Their email address' : '🤝 Find the recruiter'}</h3>
+      {emailOnly && <p className="text-xs text-slate-500">Found someone? Hunter.io knows many companies' email format, so you can write to them directly.</p>}
+      {!emailOnly && <p className="text-xs text-slate-500">These links open LinkedIn or Google searches in a new tab. Sign in to LinkedIn to see full profiles.</p>}
+      {!emailOnly && <ul className="space-y-1 text-sm">
         {d?.links.map((l) => (
           <li key={l.url}>
             <a href={l.url} target="_blank" rel="noreferrer" className="text-sky-700 hover:underline">
@@ -41,9 +43,9 @@ function Recruiters({ jobId }: { jobId: number }) {
             </a>
           </li>
         ))}
-      </ul>
+      </ul>}
 
-      <div className="border-t border-slate-100 pt-3">
+      <div className={emailOnly ? '' : 'border-t border-slate-100 pt-3'}>
         {!d?.hunter_configured && !h && isAdmin && (
           <p className="text-xs text-slate-500">
             For email lookup, get a free key at hunter.io (25 searches a month), add <code>HUNTER_API_KEY=…</code> to <code>.env</code>, and restart the backend.
@@ -230,6 +232,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
     { key: 'job', label: 'The job' },
     { key: 'visa', label: 'Visa' },
     { key: 'fit', label: j.match ? `Your fit · ${Math.round(j.match.score)}` : 'Your fit' },
+    { key: 'reach', label: 'Reach out' },
     { key: 'company', label: 'Company' },
   ]
   return (
@@ -453,14 +456,15 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             <dt className="text-slate-500">History</dt>
             <dd>{j.events.map((e) => `${e.kind} ${timeAgo(e.at)}`).join(' → ')}</dd>
           </dl>
-          <Recruiters jobId={j.id} />
         </div>
       )}
+
+      {tab === 'reach' && <OutreachPanel jobId={j.id} emailLookup={<Recruiters jobId={j.id} emailOnly />} />}
     </div>
   )
 }
 
-type Tab = 'job' | 'visa' | 'fit' | 'company'
+type Tab = 'job' | 'visa' | 'fit' | 'reach' | 'company'
 
 function Glance({ label, value, sub }: { label: string; value: ReactNode; sub: ReactNode }) {
   return (

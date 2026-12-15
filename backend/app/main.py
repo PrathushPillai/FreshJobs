@@ -47,6 +47,7 @@ from app.support import router as support_router
 from app.resume_api import router as resume_router
 from app.ask import router as ask_router
 from app.push_api import router as push_router
+from app.outreach_api import router as outreach_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -245,6 +246,7 @@ app.include_router(support_router)
 app.include_router(resume_router)
 app.include_router(ask_router)
 app.include_router(push_router)
+app.include_router(outreach_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -552,6 +554,7 @@ class ApplicationOut(BaseModel):
     job_closed: bool | None
     job_closed_at: datetime | None = None
     follow_up_on: date | None = None
+    reached_out_on: date | None = None
 
 
 class ApplicationIn(BaseModel):
@@ -1474,6 +1477,8 @@ def update_application(app_id: int, body: ApplicationPatch, session: Session = D
         changes["applied_at"] = datetime.now(timezone.utc)
     if "status" in changes and "follow_up_on" not in changes:
         changes["follow_up_on"] = follow_up_after(changes["status"], app_.follow_up_on, datetime.now(timezone.utc))
+        if changes["status"] == "saved" and app_.reached_out_on:
+            changes["follow_up_on"] = app_.follow_up_on  # still waiting on the person they messaged
     for k, v in changes.items():
         setattr(app_, k, v)
     session.commit()
@@ -1835,6 +1840,7 @@ def delete_resume(session: Session = Depends(get_session), user: User = Depends(
         profile.version += 1
         session.execute(text("DELETE FROM user_job_matches WHERE user_id = :u"), {"u": user.id})
         session.execute(text("DELETE FROM resume_tailorings WHERE user_id = :u"), {"u": user.id})
+        session.execute(text("DELETE FROM outreach_drafts WHERE user_id = :u"), {"u": user.id})
         session.commit()
         record("resume_deleted", user.id)
     return _profile_out(session, profile, user)

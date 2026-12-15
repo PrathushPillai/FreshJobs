@@ -310,8 +310,8 @@ export default function App() {
         <Suspense fallback={<p className="py-16 text-center text-sm text-slate-400">Loading…</p>}>
           {tab === 'My profile' && (
             <div className="space-y-5">
-              <Profile onSeeMatches={() => goTo('Feed')} />
               <PhoneNotificationsCard />
+              <Profile onSeeMatches={() => goTo('Feed')} />
               <AlertsCard />
               <AccountCard user={user} />
             </div>

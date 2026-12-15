@@ -620,14 +620,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    // The proxy answers 502/503/504 while the backend is stopped (maintenance) or starting: never "logged out".
-    if ((res.status >= 500 && !text.trim()) || [502, 503, 504].includes(res.status)) throw new BackendDown()
     let body: { detail?: unknown } = {}
     try {
       body = JSON.parse(text)
     } catch {
       /* not JSON */
     }
+    // The proxy answers 502/503/504 while the backend is stopped (maintenance) or starting: never "logged out".
+    // The backend's own 502/503 ("the free AI service is busy") carries a message: show that instead.
+    const ownMessage = typeof body.detail === 'string'
+    if ((res.status >= 500 && !text.trim()) || ([502, 503, 504].includes(res.status) && !ownMessage)) throw new BackendDown()
     throw new Error(typeof body.detail === 'string' ? body.detail : `${res.status} ${res.statusText}`)
   }
   return res.status === 204 ? (undefined as T) : res.json()
@@ -724,6 +726,13 @@ export const api = {
     request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   ask: (text: string) => request<AskResult>('/api/ask', { method: 'POST', body: JSON.stringify({ text }) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
+  outreach: (id: number) => request<OutreachInfo>(`/api/jobs/${id}/outreach`),
+  outreachDrafts: (id: number) => request<{ drafts: OutreachDrafts; drafts_left: number | null }>(`/api/jobs/${id}/outreach/drafts`, { method: 'POST' }),
+  reachedOut: (id: number, how: string, contact: string) =>
+    request<{ reached_out_on: string; follow_up_on: string; application_id: number }>(`/api/jobs/${id}/outreach/reached`, {
+      method: 'POST',
+      body: JSON.stringify({ how, contact }),
+    }),
   pushKey: () => request<{ public_key: string }>('/api/push/key'),
   pushStatus: () => request<PushStatus>('/api/push/status'),
   pushSubscribe: (sub: PushSubscriptionJSON, device: string) =>
@@ -733,6 +742,35 @@ export const api = {
   pushSettings: (patch: { push_alerts?: boolean; quiet_nights?: boolean }) =>
     request<PushStatus>('/api/push/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   pushTest: () => request<{ sent: number }>('/api/push/test', { method: 'POST' }),
+}
+
+export interface OutreachLink {
+  kind: 'alumni' | 'past' | 'network' | 'manager' | 'posts' | 'recruiter'
+  label: string
+  url: string
+}
+
+export interface OutreachDrafts {
+  email: { subject: string; body: string } | null
+  linkedin_note: string | null
+  referral: string | null
+  follow_up?: string | null
+  rejected: { kind: string; problems: string[] }[]
+  steering_lines: number
+  at?: string
+}
+
+export interface OutreachInfo {
+  links: OutreachLink[]
+  school: string
+  manager_titles: string[]
+  has_resume: boolean
+  described: boolean
+  drafts: OutreachDrafts | null
+  drafts_left: number | null
+  hunter: boolean
+  reached_out_on: string | null
+  follow_up_on: string | null
 }
 
 export interface PushDevice {

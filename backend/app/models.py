@@ -325,6 +325,21 @@ class ResumeTailoring(Base):
     result: Mapped[dict] = mapped_column(JSON)
 
 
+class OutreachDraft(Base):
+    """AI drafts for reaching out about one job (cold email, LinkedIn note, referral ask), the latest per job,
+    so reopening the job costs no AI tokens."""
+
+    __tablename__ = "outreach_drafts"
+    __table_args__ = (UniqueConstraint("user_id", "job_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int] = mapped_column(Integer, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    profile_hash: Mapped[str] = mapped_column(String(64), default="")
+    result: Mapped[dict] = mapped_column(JSON)
+
+
 class VisaRead(Base):
     """The AI visa reader's verdict on one job (pipeline/visa_reader.py). verdict is None while its batch runs."""
 
@@ -462,6 +477,9 @@ class Application(Base):
     # When to follow up: set a week after applying, moved by the user ("Snooze"), cleared once the application ends.
     follow_up_on: Mapped[date | None] = mapped_column(Date)
     reminded_on: Mapped[date | None] = mapped_column(Date)  # the follow-up date the last reminder email was about
+    # When the user last messaged someone about this job (the Reach out tab): a saved job they reached out on
+    # gets follow-up reminders too.
+    reached_out_on: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

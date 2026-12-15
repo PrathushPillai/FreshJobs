@@ -14,7 +14,7 @@ Called after each fast poll, like the job alerts.
 import logging
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.db import SessionLocal
@@ -30,9 +30,11 @@ MAX_LISTED = 15
 
 
 def due(session, user_id: int, today: date) -> list[Application]:
-    """The user's active applications whose follow-up date has come and that weren't reminded about for it."""
+    """The user's active applications (and saved jobs they reached out about) whose follow-up date has come and that weren't reminded about for it."""
     apps = session.scalars(
-        select(Application).where(Application.user_id == user_id, Application.status.in_(ACTIVE_STATUSES),
+        select(Application).where(Application.user_id == user_id,
+                                  or_(Application.status.in_(ACTIVE_STATUSES),
+                                      and_(Application.status == "saved", Application.reached_out_on.is_not(None))),
                                   Application.follow_up_on.is_not(None), Application.follow_up_on <= today)
         .options(selectinload(Application.job)).order_by(Application.follow_up_on))
     return [a for a in apps if a.reminded_on is None or a.reminded_on < a.follow_up_on]
