@@ -200,3 +200,28 @@ def test_visa_details_save_without_a_resume(client):
     assert out["has_resume"] is False and out["visa_status"] == "F-1 OPT" and out["needs_sponsorship"] is True
     assert client.get("/api/profile").json()["opt_end"] == "2027-06-30"
     assert client.put("/api/profile", json={"years": 3}).status_code == 400
+
+
+def test_best_match_lists_recent_jobs_before_older_better_matches(client, session, monkeypatch):
+    # 2026-12-15: a 2017 posting that still fits topped Best match; recent jobs now come first, each group by score.
+    from datetime import timedelta
+    from app.models import Job
+    monkeypatch.setattr(scoring, "refresh_in_background", scoring.refresh)
+    data = base64.b64encode(RESUME.encode()).decode()
+    client.post("/api/profile/resume", json={"filename": "resume.txt", "data_base64": data})
+    params = {"sort": "match", "alert_roles_only": True, "hide_no_sponsor": False, "countries": "United States"}
+    before = [j["title"] for j in client.get("/api/jobs", params=params).json()["items"]]
+    assert before[0] == "Data Engineer"
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc)
+    for job in session.query(Job):
+        job.listed_at = job.first_seen_at = today - (timedelta(days=400) if job.title == "Data Engineer"
+                                                     else timedelta(days=1))
+    session.commit()
+    params["limit"] = 50
+    after = [j["title"] for j in client.get("/api/jobs", params=params).json()["items"]]
+    assert after[-1] == "Data Engineer" and set(after) == set(before)
+    # Paging walks across the two groups without losing or repeating a job.
+    paged = [j["title"] for o in range(3) for j in client.get(
+        "/api/jobs", params={**params, "limit": 1, "offset": o}).json()["items"]]
+    assert paged == after

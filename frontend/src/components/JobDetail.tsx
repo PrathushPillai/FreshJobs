@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
 
@@ -222,6 +222,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
       <ListingFlagBadge flag={j.listing_flag} />
       <EmployerKindBadge kind={j.employer_kind} />
       <StaleBadge on={j.freshness?.verdict === 'stale'} />
+      <OpenLongBadge job={j} stale={j.freshness?.verdict === 'stale'} />
       {/* Not beside "Apply page is up": the page answering beats the board's listing (walkthrough 2026-12-13). */}
       {!(check.data?.open || recentlyChecked) && <UnseenBadge days={j.unseen_days} />}
       <ApplyByBadge date={j.valid_through} closed={!!j.closed_at} />

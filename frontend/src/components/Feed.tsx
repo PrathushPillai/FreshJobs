@@ -5,7 +5,7 @@ import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -291,6 +291,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
             <EmployerKindBadge kind={job.employer_kind} />
             <ListingFlagBadge flag={job.listing_flag} />
             <StaleBadge on={job.stale} />
+            <OpenLongBadge job={job} stale={job.stale} />
             <UnseenBadge days={job.unseen_days} />
             <ApplyByBadge date={job.valid_through} closed={!!job.closed_at} />
             {isNew(job) && <Badge tone="green" dot>Found {timeAgo(job.first_seen_at)}</Badge>}

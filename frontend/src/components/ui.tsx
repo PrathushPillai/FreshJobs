@@ -153,6 +153,18 @@ export function StaleBadge({ on }: { on?: boolean }) {
   return <Badge tone="amber" dot title="Possibly stale: this job has been open much longer than this employer's jobs usually stay open, or the same title keeps being re-listed. Open it to see why.">Possibly stale</Badge>
 }
 
+/** Posted 180+ days ago and still listed: often an evergreen ad that collects resumes, a role that is hard
+ * to fill, or one that is effectively filled. Best match lists it after recent jobs; shown, never hidden. */
+const OPEN_LONG_DAYS = 180
+export function OpenLongBadge({ job, stale }: { job: Pick<Job, 'listed_at' | 'first_seen_at'>; stale?: boolean }) {
+  const since = job.listed_at ?? job.first_seen_at
+  if (stale || !since) return null
+  const at = new Date(since)
+  if ((Date.now() - at.getTime()) / 86_400_000 < OPEN_LONG_DAYS) return null
+  const month = at.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+  return <Badge tone="amber" dot title="This posting has been up for months. Long-open postings are often evergreen ads that collect resumes, hard-to-fill roles, or jobs that are effectively filled: worth a quick check (or a message to the team) before spending time on it.">Open since {month}</Badge>
+}
+
 /** Its board hasn't listed this job for 14+ days: the board refuses our checks (Workday) or no longer lists it in the
  * scans we can do, so it may have closed. Shown, never hidden. */
 export function UnseenBadge({ days }: { days?: number | null }) {

@@ -98,6 +98,12 @@ def _after_poll(lane: str, summary: dict) -> None:
 
 # Counting stops here ("2,000+"): counting further meant reading up to 10,000 matching jobs (42 s cold).
 COUNT_CAP = 2_000
+MATCH_RECENT_DAYS = 30  # Best match lists jobs listed within this many days first
+
+
+def _match_recent():
+    """A job listed (or, undated, found) within MATCH_RECENT_DAYS: Best match puts these first."""
+    return func.coalesce(Job.listed_at, Job.first_seen_at) >= datetime.now(timezone.utc) - timedelta(days=MATCH_RECENT_DAYS)
 
 
 def _checkpoint() -> None:
@@ -1083,7 +1089,8 @@ def list_jobs(
         "company": (Job.company_name, Job.first_seen_at.desc()),
         # Plain DESC so ix_jobs_by_sponsor can serve it; SQLite sorts NULL (no filings) last in DESC order.
         "sponsor": (Job.h1b_filings.desc(), Job.first_seen_at.desc()),
-        "match": (JobMatch.score.desc().nulls_last(), Job.listed_at.desc(), Job.id.desc()),
+        "match": (case((_match_recent(), 0), else_=1), JobMatch.score.desc().nulls_last(), Job.listed_at.desc(),
+                  Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
     def by_id(stmt, from_matches: bool):
@@ -1094,18 +1101,29 @@ def list_jobs(
 
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping
-        # after a page. Sorting every matching job by a joined score took 12 s for "For you". Jobs not scored
-        # yet (only while the background scoring runs) follow, newest first.
+        # after a page. Sorting every matching job by a joined score took 12 s for "For you". Jobs listed in the
+        # last MATCH_RECENT_DAYS come first, then older ones, each by score (2026-12-15: 37 of the user's top 50
+        # were over 30 days old, 9 over a year; job sites rank recent postings first too). Jobs not scored yet
+        # (only while the background scoring runs) follow, newest first.
         scored = (stmt.with_only_columns(Job.id)
                   .join(JobMatch, and_(JobMatch.user_id == user.id, JobMatch.job_id == Job.id,
                                        JobMatch.profile_version == profile_version))
                   .order_by(JobMatch.score.desc(), JobMatch.job_id.desc()))
-        page_ids = list(session.scalars(scored.limit(limit).offset(offset)))
-        if len(page_ids) < limit:
-            n_scored = len(page_ids) + offset if page_ids else session.scalar(
-                select(func.count()).select_from(scored.order_by(None).limit(offset).subquery()))
-            unscored = ids.where(JobMatch.job_id.is_(None)).order_by(Job.listed_at.desc(), Job.id.desc())
-            page_ids += list(session.scalars(unscored.limit(limit - len(page_ids)).offset(max(0, offset - n_scored))))
+        recent = _match_recent()
+        parts = [scored.where(recent), scored.where(~recent),
+                 ids.where(JobMatch.job_id.is_(None)).order_by(Job.listed_at.desc(), Job.id.desc())]
+        page_ids, skip = [], offset
+        for part in parts:
+            need = limit - len(page_ids)
+            if need <= 0:
+                break
+            got = list(session.scalars(part.limit(need).offset(skip)))
+            if got:
+                page_ids += got
+                skip = 0
+            elif skip:
+                # This part has at most `skip` jobs, all before the page: skip past them.
+                skip -= session.scalar(select(func.count()).select_from(part.order_by(None).limit(skip).subquery()))
     elif not tiers and split_repeats and not fts_first:
         page_ids = repeats_page(session, [build(False, repeats_part=p).with_only_columns(Job.id) for p in ("normal", "chosen")],
                                 order, sort, limit, offset)
