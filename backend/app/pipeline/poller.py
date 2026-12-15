@@ -648,6 +648,9 @@ def process_company(
             session.add(JobEvent(job_id=copy_id, kind="duplicate", at=now,
                                  detail=f"also listed on {board_name}'s own board (job {job.id})"))
 
+    people = next((nj.people for nj in fetched if nj.people), None)
+    if people and company.people != people:
+        company.people = people
     company.poll_count += 1
     company.last_polled_at = now
     company.last_ok_at = now

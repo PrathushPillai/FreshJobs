@@ -82,7 +82,7 @@ function ago(iso: string) {
 /** People posting about this job where FreshJobs may read them: the Hacker News poster and Bluesky posts. */
 function LiveNow({ d }: { d: LivePosts | undefined }) {
   if (!d) return <div className="skeleton h-16" />
-  if (!d.hn && !d.bluesky.length) {
+  if (!d.hn && !d.team && !d.bluesky.length) {
     return (
       <p className="text-xs text-slate-500">
         No one is posting about it on Bluesky right now. Use the LinkedIn "Hiring posts" links above: they open LinkedIn's own live search.
@@ -91,6 +91,32 @@ function LiveNow({ d }: { d: LivePosts | undefined }) {
   }
   return (
     <div className="space-y-2">
+      {d.team && (
+        <div className="rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-200">
+          <p className="text-sm font-semibold text-slate-800">
+            🚀 A Y Combinator startup: write to the people who hire
+            {d.team.company_url && (
+              <a href={d.team.company_url} target="_blank" rel="noreferrer" className="ml-2 text-xs font-normal text-sky-700 hover:underline">YC page ↗</a>
+            )}
+          </p>
+          <ul className="mt-1 space-y-1 text-sm text-slate-700">
+            {d.team.hiring_manager && (
+              <li>
+                <b>{d.team.hiring_manager.name}</b> · hiring manager for this job{' '}
+                <a href={d.team.hiring_manager.search} target="_blank" rel="noreferrer" className="text-xs text-sky-700 hover:underline">find on LinkedIn ↗</a>
+              </li>
+            )}
+            {d.team.founders.map((f) => (
+              <li key={f.name}>
+                <b>{f.name}</b> · {f.role}
+                {f.linkedin && <a href={f.linkedin} target="_blank" rel="noreferrer" className="ml-2 text-xs text-sky-700 hover:underline">LinkedIn ↗</a>}
+                {f.twitter && <a href={f.twitter} target="_blank" rel="noreferrer" className="ml-2 text-xs text-sky-700 hover:underline">X ↗</a>}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-xs text-slate-600">At a small startup the founders usually read every message. Be brief and specific about their product.</p>
+        </div>
+      )}
       {d.hn && (
         <div className="rounded-2xl bg-orange-50 p-3 ring-1 ring-orange-200">
           <p className="text-sm font-semibold text-slate-800">

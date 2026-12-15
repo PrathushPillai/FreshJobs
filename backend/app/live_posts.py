@@ -3,6 +3,10 @@
 - Hacker News: a "Who is hiring?" job is a comment written by the person hiring (often a founder or engineer),
   usually with an email. `hn_poster` gives the commenter's handle, profile and comment links (the author comes
   from the public Algolia HN API, one request, cached) and the emails written in the post.
+- Y Combinator startups: YC's company pages name the founders, with their LinkedIn and X links, and its job
+  pages the hiring manager; at a startup of a few dozen people the founder is usually who hires. The YC poll
+  saves the founders on the source (Company.people) at no extra request; `startup_team` shows them for any job
+  at that startup. (Mastodon's tech servers need a login for hashtags; #getfedihired is mostly job seekers.)
 - Bluesky: its public API (api.bsky.app; bsky.app/robots.txt invites API use) has full-text post search.
   `bluesky_posts` looks for recent posts by people saying the employer is hiring, for this role or their own
   team. A live check (2026-12-15: Anthropic, Stripe, Datadog, NVIDIA, Microsoft) found mostly job-board bots and
@@ -95,6 +99,40 @@ def hn_poster(comment_id: str, text: str, client: httpx.Client | None = None) ->
         "comment_url": f"https://news.ycombinator.com/item?id={comment_id}",
         "emails": emails_in(text),
     }
+
+
+_MANAGER = re.compile(r"^Hiring manager: ([^.\n]{3,80})\.", re.M)
+
+
+def startup_team(session, job) -> dict | None:
+    """The people a YC startup names for this job: the hiring manager on YC's job page (kept in the description
+    as "Hiring manager: ..."), and the founders from its YC company page (Company.people, saved by the poll).
+    A job at a YC company listed on another board (Ashby, Greenhouse...) finds the YC source by the employer's
+    name, so its founders show too."""
+    from urllib.parse import urlencode
+
+    from sqlalchemy import func, select
+
+    from app.models import Company
+
+    yc = job.company if job.company.ats == "yc" else None
+    if yc is None:
+        names = {n.lower() for n in (job.company_name or "", short_company(job.company_name or "")) if n}
+        if names:
+            yc = session.scalar(select(Company).where(Company.ats == "yc", func.lower(Company.name).in_(names),
+                                                      Company.people.isnot(None)).limit(1))
+    m = _MANAGER.search(job.description or "") if job.company.ats == "yc" else None
+    founders = list((yc.people if yc else None) or [])
+    if not founders and not m:
+        return None
+    co = short_company(job.company_name or (yc.name if yc else ""))
+    manager = None
+    if m:
+        name = m.group(1).strip()
+        manager = {"name": name, "search": "https://www.linkedin.com/search/results/people/?"
+                   + urlencode({"keywords": f'"{name}" {co}'})}
+    return {"company_url": f"https://www.ycombinator.com/companies/{yc.slug}" if yc else None,
+            "hiring_manager": manager, "founders": founders}
 
 
 def _role_words(title: str) -> list[str]:

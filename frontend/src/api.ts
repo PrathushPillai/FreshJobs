@@ -774,6 +774,11 @@ export interface LivePost {
 
 export interface LivePosts {
   hn: { handle: string | null; profile_url: string | null; comment_url: string; emails: string[] } | null
+  team: {
+    company_url: string | null
+    hiring_manager: { name: string; search: string } | null
+    founders: { name: string; role: string; linkedin: string | null; twitter: string | null }[]
+  } | null
   bluesky: LivePost[]
 }
 

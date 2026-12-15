@@ -46,6 +46,8 @@ class Company(Base):
     last_status: Mapped[str | None] = mapped_column(String(300))  # "ok (42 jobs)" or the error
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # last successful fetch
     poll_count: Mapped[int] = mapped_column(Integer, default=0)
+    # People the source names as hiring (YC founders: name, role, linkedin, twitter), from NormalizedJob.people.
+    people: Mapped[list | None] = mapped_column(JSON, nullable=True)
     fail_streak: Mapped[int] = mapped_column(Integer, default=0)  # failed polls in a row (poller.DEAD_BOARD_FAILS)
 
     jobs: Mapped[list["Job"]] = relationship(back_populates="company")

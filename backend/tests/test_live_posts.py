@@ -82,3 +82,48 @@ def test_a_failed_bluesky_search_is_empty_and_not_remembered():
     assert live_posts.bluesky_posts("Acme", "Data Engineer") == []
     assert live_posts.bluesky_posts("Acme", "Data Engineer") == []
     assert route.call_count == 2
+
+
+FOUNDERS = [
+    {"user_id": 1, "is_active": True, "founder_bio": "Founder, CEO @ CircuitHub", "full_name": "Ada Lovelace",
+     "linkedin_url": "https://www.linkedin.com/in/ada", "twitter_url": "https://x.com/ada"},
+    {"user_id": 2, "is_active": True, "founder_bio": "CTO", "full_name": "Alan Turing",
+     "linkedin_url": "https://evil.example/in/alan", "twitter_url": None},
+    {"user_id": 3, "is_active": False, "founder_bio": "Founder", "full_name": "Left Early"},
+]
+
+
+def test_yc_founders_are_read_with_safe_links_only():
+    from app.sources.yc import founders
+
+    got = founders({"founders": FOUNDERS})
+    assert got == [
+        {"name": "Ada Lovelace", "role": "Founder, CEO", "linkedin": "https://www.linkedin.com/in/ada", "twitter": "https://x.com/ada"},
+        {"name": "Alan Turing", "role": "CTO", "linkedin": None, "twitter": None},
+    ]
+
+
+def test_the_yc_poll_saves_founders_and_any_board_of_that_startup_shows_them(session):
+    from app.pipeline.poller import process_company
+    from app.prefs import get_prefs
+    from app.sources.base import NormalizedJob
+    from app.sources.yc import founders
+
+    team = founders({"founders": FOUNDERS})
+    yc = Company(name="CircuitHub", ats="yc", slug="circuithub")
+    ashby = Company(name="CircuitHub", ats="ashby", slug="circuithub")
+    session.add_all([yc, ashby])
+    session.flush()
+    nj = NormalizedJob(external_id="81917", title="Computer Vision Engineer", url="https://www.ycombinator.com/companies/circuithub/jobs/x",
+                       description="Hiring manager: Andrew S.\n\nWe build robots.", people=team)
+    [job] = process_company(session, yc, [nj], get_prefs(session), NOW)
+    other = Job(company_id=ashby.id, external_id="a1", title="Backend Engineer", company_name="CircuitHub",
+                url="https://jobs.ashbyhq.com/circuithub/a1", fingerprint="ash-a1")
+    session.add(other)
+    session.commit()
+    assert yc.people == team
+    t = live_posts.startup_team(session, job)
+    assert t["hiring_manager"]["name"] == "Andrew S" and "CircuitHub" in t["hiring_manager"]["search"]
+    assert t["founders"] == team and t["company_url"] == "https://www.ycombinator.com/companies/circuithub"
+    t2 = live_posts.startup_team(session, other)
+    assert t2["founders"] == team and t2["hiring_manager"] is None

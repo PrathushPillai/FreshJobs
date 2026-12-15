@@ -78,7 +78,8 @@ def get_live_posts(job_id: int, session: Session = Depends(get_session), user: U
     hn = None
     if job.company.ats == "hackernews":
         hn = live_posts.hn_poster(job.external_id, job.description or "")
-    return {"hn": hn, "bluesky": live_posts.bluesky_posts(company, job.title)}
+    return {"hn": hn, "team": live_posts.startup_team(session, job),
+            "bluesky": live_posts.bluesky_posts(company, job.title)}
 
 
 @router.post("/api/jobs/{job_id}/outreach/drafts")

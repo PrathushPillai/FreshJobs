@@ -30,6 +30,9 @@ class NormalizedJob:
     pay_max: float | None = None
     pay_period: str | None = None
     pay_currency: str | None = None
+    # Named people at the employer who hire, as the source publishes them (YC: the founders, with their
+    # LinkedIn/X links). Saved on the source (Company.people) and shown in the Reach out tab.
+    people: list[dict] | None = None
 
     @property
     def location(self) -> str:
