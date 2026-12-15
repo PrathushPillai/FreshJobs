@@ -68,6 +68,10 @@ async def fetch_description(client: httpx.AsyncClient, url: str, pay: dict | Non
             if text.strip():
                 pay.update(ld_pay(posting))
                 return text
+        if ".applytojob.com/" in url:  # JazzHR pages without JSON-LD (2026-12-15)
+            from app.sources.base import NormalizedJob
+            from app.sources.jazzhr import page_details
+            return page_details(NormalizedJob(external_id="", title="", url=url), r.text).description or None
         if phenom.PAGE_MARKER.search(r.text):
             job = ((phenom.ddo(r.text).get("jobDetail") or {}).get("data") or {}).get("job") or {}
             return html_to_text(job.get("description") or "") or None
