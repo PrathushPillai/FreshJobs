@@ -705,7 +705,8 @@ FTS_FIRST_MAX = 20_000
 # A state or city with more jobs than this is walked in the sort index instead of looked up job by job: lookups read
 # each job's row past its description (it_role is stored after it), so California took 54 s (2026-11-19).
 PLACE_WALK_MIN = 3_000
-NARROW_SORTS = ("newest", "posted", "sponsor")  # the sorts ix_jobs_id_feed covers (a narrowed search's page)
+ID_FEED_SORTS = ("newest", "posted", "sponsor", "match")  # ix_jobs_id_feed has their columns (match: + scores)
+NARROW_SORTS = ("newest", "posted", "sponsor", "match", "company")  # sorts a narrowed search's page is taken in
 
 
 def split_repeats_wanted(show_reposts: bool, repeat_kinds: list[str]) -> bool:
@@ -1081,7 +1082,7 @@ def list_jobs(
         """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
         (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
         rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan."""
-        return indexed_by(stmt, "ix_jobs_id_feed") if from_matches and sort in ("newest", "posted", "sponsor") else stmt
+        return indexed_by(stmt, "ix_jobs_id_feed") if from_matches and sort in ID_FEED_SORTS else stmt
 
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping

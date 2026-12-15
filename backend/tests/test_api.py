@@ -813,3 +813,18 @@ def test_broad_search_in_a_state_reads_its_matches_once(client, session, monkeyp
     assert after["total"] == before["total"]
     assert len(before["items"]) >= 2 and before["related_terms"]
     assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]
+
+
+@pytest.mark.parametrize("sort", ["match", "company", "newest"])
+def test_narrowed_search_keeps_results_in_every_sort(client, session, monkeypatch, sort):
+    """Best match and Company A-Z searches in a state are narrowed too (Best match + "tableau developer" in CA:
+    97 s cold, 22 s, 2026-12-15): the same jobs in the same order as the plain plan."""
+    import app.main as m
+
+    params = {"q": "data analyst", "alert_roles_only": False, "countries": "United States", "states": "TX",
+              "sort": sort, "it_only": False}
+    before = client.get("/api/jobs", params=params).json()
+    monkeypatch.setattr(m, "FTS_FIRST_MAX", 0)
+    after = client.get("/api/jobs", params={**params, "limit": 49}).json()
+    assert before["items"] and after["total"] == before["total"]
+    assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]
