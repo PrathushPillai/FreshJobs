@@ -69,6 +69,8 @@ def founders(company: dict) -> list[dict]:
             continue
         bio = (f.get("founder_bio") or f.get("title") or "").strip()
         role = bio.split("@")[0].strip(" ,") if "@" in bio else bio
+        if len(role) > 40:  # a bio sentence ("Co-founder of X. Built first house at 16..."), not a role
+            role = "Co-founder" if re.search(r"co-?founder", role, re.I) else "Founder"
         li = f.get("linkedin_url") or ""
         tw = f.get("twitter_url") or ""
         out.append({

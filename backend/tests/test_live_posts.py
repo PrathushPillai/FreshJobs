@@ -90,6 +90,8 @@ FOUNDERS = [
     {"user_id": 2, "is_active": True, "founder_bio": "CTO", "full_name": "Alan Turing",
      "linkedin_url": "https://evil.example/in/alan", "twitter_url": None},
     {"user_id": 3, "is_active": False, "founder_bio": "Founder", "full_name": "Left Early"},
+    {"user_id": 4, "is_active": True, "full_name": "Grace Hopper",
+     "founder_bio": "Co-founder of CircuitHub. Graduated at 19 and built compilers before anyone else did."},
 ]
 
 
@@ -100,6 +102,7 @@ def test_yc_founders_are_read_with_safe_links_only():
     assert got == [
         {"name": "Ada Lovelace", "role": "Founder, CEO", "linkedin": "https://www.linkedin.com/in/ada", "twitter": "https://x.com/ada"},
         {"name": "Alan Turing", "role": "CTO", "linkedin": None, "twitter": None},
+        {"name": "Grace Hopper", "role": "Co-founder", "linkedin": None, "twitter": None},
     ]
 
 
