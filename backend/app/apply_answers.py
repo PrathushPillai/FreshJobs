@@ -84,7 +84,8 @@ def defaults(profile=None, resume: dict | None = None, email: str = "") -> dict:
         c["links"] = re.findall(r"(?:https?://)?(?:www\.)?(?:linkedin\.com/in|github\.com)/[\w-]+", head)
         if m := re.search(r"([A-Z][a-z]+(?: [A-Z][a-z]+)?), ([A-Z]{2})\b", head):
             c["location"] = f"{m.group(1)}, {m.group(2)}"
-    name = (c.get("name") or "").split()
+    # A run-together PDF gives "PrathushPillai": split it where a capital follows a small letter.
+    name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", (c.get("name") or "").strip()).split()
     if name:
         out["first_name"], out["last_name"] = name[0], " ".join(name[1:])
     out["email"] = c.get("email") or email

@@ -265,6 +265,30 @@ def test_a_model_at_its_per_minute_limit_hands_over_to_the_next(monkeypatch):
     assert out == {"ok": "yes"} and tokens == 7 and seen == list(resume_ats.FALLBACK_MODELS)
 
 
+def test_a_daily_limit_on_one_model_waits_out_the_others_per_minute_limit(monkeypatch):
+    """gpt-oss-120b out for the day (a 14-minute Retry-After) and gpt-oss-20b out for this minute: wait the
+    seconds and use 20b again, instead of giving up on the long wait (2026-12-15, live)."""
+    import httpx
+
+    seen, slept = [], []
+    monkeypatch.setattr(resume_ats.time, "sleep", lambda s: slept.append(s))
+    first, second = resume_ats.FALLBACK_MODELS[0], resume_ats.FALLBACK_MODELS[1]
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        seen.append(model)
+        if model == second:
+            return httpx.Response(429, headers={"retry-after": "864"}, json={"error": "rate per day"})
+        if model == first and len(seen) == 1:
+            return httpx.Response(429, headers={"retry-after": "12"}, json={"error": "rate per minute"})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": "yes"}'}}],
+                                         "usage": {"total_tokens": 7}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        out, _ = resume_ats._groq([{"role": "user", "content": "x"}], {"type": "object"}, "t", http=http, )
+    assert out == {"ok": "yes"} and seen == [first, second, first] and slept == [12.5]
+
+
 def test_a_rewrite_never_claims_shared_work_alone():
     orig = "Helped the team with writing unit tests, coverage went from 52% to 81%"
     assert resume_ats.new_claims("Wrote unit tests, increasing coverage from 52% to 81%", orig)[0].startswith("ownership")

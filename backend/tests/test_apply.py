@@ -87,6 +87,8 @@ def test_defaults_from_resume_and_profile_and_what_is_missing():
     assert (d["authorized_us"], d["sponsorship_now"], d["sponsorship_future"]) == ("yes", "no", "yes")
     assert d["visa_status"] == "F-1 STEM OPT" and d["opt_end"] == "2027-06-30" and d["gender"] == aa.DECLINE
     assert d["linkedin"].startswith("https://") and d["school"].startswith("Northeastern")
+    glued = aa.clean(aa.defaults(None, {"contact": {"name": "JordanLee"}}, ""))
+    assert (glued["first_name"], glued["last_name"]) == ("Jordan", "Lee")
     assert aa.missing(aa.clean({"first_name": "J"})) == ["Last name", "Email", "Phone",
                                                          "Are you legally authorized to work in the US?",
                                                          "Will you need sponsorship in the future (e.g. H-1B)?"]
