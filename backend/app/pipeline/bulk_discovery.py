@@ -466,9 +466,9 @@ async def _workday_for(client: httpx.AsyncClient, names: list[str]) -> int:
 
 
 async def _with_us_jobs(client: httpx.AsyncClient, links: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """The (name, board URL) links whose board lists at least one US job. Lists cover companies worldwide (an AI
-    startup in Paris, a biotech in Basel), and a board with no US job would only cost polls. Boards of platforms
-    the check can't read in one request (board_lists.SUPPORTED) are kept."""
+    """The (name, board URL) links whose board lists at least one US clearly-IT job (the feed is IT-only). Lists
+    cover companies worldwide (an AI startup in Paris, a biotech in Basel), and a board with no US IT job would
+    only cost polls. Boards of platforms the check can't read in one request (board_lists.SUPPORTED) are kept."""
     from app.pipeline.board_lists import SUPPORTED, vet
 
     sem = asyncio.Semaphore(8)
@@ -479,12 +479,12 @@ async def _with_us_jobs(client: httpx.AsyncClient, links: list[tuple[str, str]])
             return True
         async with sem:
             result = await vet(client, *board)
-        return bool(result and result[1])
+        return bool(result and result[2])
 
     verdicts = await asyncio.gather(*(keep(link) for link in links))
     kept = [link for link, ok in zip(links, verdicts) if ok]
     if len(kept) < len(links):
-        log.info("%d of %d boards found have no US job (or can't be read): not added", len(links) - len(kept), len(links))
+        log.info("%d of %d boards found have no US IT job (or can't be read): not added", len(links) - len(kept), len(links))
     return kept
 
 

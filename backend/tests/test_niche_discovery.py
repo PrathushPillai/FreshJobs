@@ -62,7 +62,7 @@ async def test_niche_reads_allowed_lists_and_adds_boards_behind_their_websites(s
     from app.pipeline import board_lists
 
     async def fake_vet(client, ats, slug):
-        return (4, 2)  # every board found lists US jobs
+        return (4, 2, 1)  # every board found lists US IT jobs
 
     monkeypatch.setattr(board_lists, "vet", fake_vet)
     async with httpx.AsyncClient(headers={"User-Agent": "FreshJobs test"}) as client:
@@ -100,17 +100,18 @@ async def test_workday_probe_skips_names_tracked_or_already_probed(session, monk
 
 
 @pytest.mark.asyncio
-async def test_boards_with_no_us_job_are_not_added(monkeypatch):
+async def test_boards_with_no_us_it_job_are_not_added(monkeypatch):
     from app.pipeline import board_lists
 
-    verdicts = {"usco": (5, 1), "euco": (6, 0), "dead": None}
+    verdicts = {"usco": (5, 1, 1), "euco": (6, 0, 0), "usnoit": (4, 4, 0), "dead": None}
 
     async def fake_vet(client, ats, slug):
         return verdicts[slug]
 
     monkeypatch.setattr(board_lists, "vet", fake_vet)
     links = [("US Co", "https://boards.greenhouse.io/usco"), ("EU Co", "https://jobs.lever.co/euco"),
-             ("Dead", "https://jobs.ashbyhq.com/dead"), ("Site", "https://acme.applytojob.com/apply")]
+             ("Dead", "https://jobs.ashbyhq.com/dead"),
+             ("US no IT", "https://boards.greenhouse.io/usnoit"), ("Site", "https://acme.applytojob.com/apply")]
     async with httpx.AsyncClient() as client:
         kept = await bd._with_us_jobs(client, links)
     # The JazzHR link isn't a platform the check reads, so it's kept as before.
