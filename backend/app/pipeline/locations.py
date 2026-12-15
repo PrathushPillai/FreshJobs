@@ -380,10 +380,16 @@ def region_then_country(location: str) -> str:
         country = COUNTRY_CODES.get(m.group("cc"))
         if not country or country == "United States":
             continue
-        if m.group("cc") in US_STATES and m.group("region") in US_STATES:
-            continue
+        if m.group("region") in ("US", "USA") or (m.group("cc") in US_STATES and m.group("region") in US_STATES):
+            continue  # "India, US, UK" lists three countries
         parts[i] = f"{m.group('city').strip()}, {country}"
     return "".join(parts)
+
+
+# A language tag after a US state ("Sherman Oaks, CA (ES)": the posting is in Spanish) is no country: it made the job
+# Spain (2026-12-15). Only language codes; "Perth, WA (AU)" keeps its country.
+_LANGUAGE_TAG = re.compile(r"(,\s*(?:%s))\s*\((?:EN|ES|FR|DE|PT|IT|NL|JA|ZH|KO)\)(?=\s*(?:$|[|;]))"
+                           % "|".join(sorted(US_STATES)))
 
 
 def bracket_codes(location: str) -> str:
@@ -391,6 +397,7 @@ def bracket_codes(location: str) -> str:
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
     location = region_then_country(country_first(location or ""))
+    location = _LANGUAGE_TAG.sub(r"\1", location)
     return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location)
 
 

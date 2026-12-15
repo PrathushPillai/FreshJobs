@@ -40,7 +40,8 @@ def _write(fn) -> None:
             time.sleep(2 * (attempt + 1))
 
 
-def main(dry_run: bool) -> None:
+def main(dry_run: bool, list_to: str | None = None) -> None:
+    listing = open(list_to, "w", encoding="utf-8") if list_to else None  # every job found abroad, for a look
     with SessionLocal() as session:
         top = session.execute(text("SELECT max(id) FROM jobs")).scalar() or 0
     abroad: list[int] = []
@@ -55,6 +56,8 @@ def main(dry_run: bool) -> None:
         for jid, location, remote in rows:
             if not is_us_location(location or "", bool(remote)):
                 abroad.append(jid)
+                if listing is not None:
+                    listing.write(f"{jid}\t{location}\n")
                 if len(abroad) % 400 == 1:  # a sample spread over the whole table, not just its start
                     examples.append(location)
             elif location and REPARSE.search(location):
@@ -79,4 +82,4 @@ def main(dry_run: bool) -> None:
 
 
 if __name__ == "__main__":
-    main("--dry-run" in sys.argv)
+    main("--dry-run" in sys.argv, sys.argv[sys.argv.index("--list") + 1] if "--list" in sys.argv else None)

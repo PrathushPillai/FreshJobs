@@ -266,3 +266,12 @@ def test_city_region_code_country_code_is_that_country():
                  "Los Angeles, CA, US, 90001", "Denver, USA-CO, USA, 12421"):
         assert is_us_location(text, False), text
     assert is_us_location("Austin, TX | Pune, MH, IN", False)
+    assert is_us_location("India, US,UK", False)
+
+
+def test_a_language_tag_after_a_us_state_is_not_a_country():
+    from app.pipeline.filters import is_us_location
+    assert is_us_location("Sherman Oaks, CA (ES)", False)
+    assert is_us_location("Austin, TX (FR) | Boston, MA", False)
+    assert not is_us_location("Munich (DE)", False)
+    assert not is_us_location("Perth, WA (AU)", False)
