@@ -368,6 +368,16 @@ class JobVector(Base):
     described: Mapped[bool] = mapped_column(Boolean, default=False)  # embedded with a description, not just the title
 
 
+class UnseenJob(Base):
+    """An open IT job its board hasn't listed for UNSEEN_DAYS (14)+ days (pipeline/unseen.py, refreshed hourly):
+    mostly Workday jobs since Workday refuses us. Best match lists them last. A table, so the feed's index walk can
+    look a job up by its key instead of reading the job row (last_seen_at sits past the description)."""
+
+    __tablename__ = "unseen_jobs"
+
+    job_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
 class JobMatch(Base):
     """How well one user's profile fits a job (app/matching.py score), for one profile version.
 

@@ -30,7 +30,7 @@ from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
 from app import employer_signals
 from app.h1b import role_history, sponsor_index
-from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, User, UserProfile
+from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, UnseenJob, User, UserProfile
 from app.notify.email import email_configured, email_mode, send_test
 from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
@@ -99,6 +99,12 @@ def _after_poll(lane: str, summary: dict) -> None:
 # Counting stops here ("2,000+"): counting further meant reading up to 10,000 matching jobs (42 s cold).
 COUNT_CAP = 2_000
 MATCH_RECENT_DAYS = 30  # Best match lists jobs listed within this many days first
+
+
+def _unseen():
+    """An open IT job its board hasn't listed for 14+ days (table unseen_jobs, pipeline/unseen.py): Best match lists
+    these last, after older jobs we've seen recently (2026-12-15: 31% of open IT jobs, nearly all Workday's)."""
+    return exists().where(UnseenJob.job_id == Job.id)
 
 
 def _match_recent():
@@ -1089,8 +1095,8 @@ def list_jobs(
         "company": (Job.company_name, Job.first_seen_at.desc()),
         # Plain DESC so ix_jobs_by_sponsor can serve it; SQLite sorts NULL (no filings) last in DESC order.
         "sponsor": (Job.h1b_filings.desc(), Job.first_seen_at.desc()),
-        "match": (case((_match_recent(), 0), else_=1), JobMatch.score.desc().nulls_last(), Job.listed_at.desc(),
-                  Job.id.desc()),
+        "match": (case((_unseen(), 2), (_match_recent(), 0), else_=1), JobMatch.score.desc().nulls_last(),
+                  Job.listed_at.desc(), Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
     def by_id(stmt, from_matches: bool):
@@ -1109,8 +1115,8 @@ def list_jobs(
                   .join(JobMatch, and_(JobMatch.user_id == user.id, JobMatch.job_id == Job.id,
                                        JobMatch.profile_version == profile_version))
                   .order_by(JobMatch.score.desc(), JobMatch.job_id.desc()))
-        recent = _match_recent()
-        parts = [scored.where(recent), scored.where(~recent),
+        recent, unseen = _match_recent(), _unseen()
+        parts = [scored.where(recent, ~unseen), scored.where(~recent, ~unseen), scored.where(unseen),
                  ids.where(JobMatch.job_id.is_(None)).order_by(Job.listed_at.desc(), Job.id.desc())]
         page_ids, skip = [], offset
         for part in parts:

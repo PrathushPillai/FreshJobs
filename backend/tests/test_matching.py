@@ -225,3 +225,32 @@ def test_best_match_lists_recent_jobs_before_older_better_matches(client, sessio
     paged = [j["title"] for o in range(3) for j in client.get(
         "/api/jobs", params={**params, "limit": 1, "offset": o}).json()["items"]]
     assert paged == after
+
+
+def test_best_match_lists_jobs_their_board_stopped_listing_last(client, session, monkeypatch):
+    # 2026-12-15: 31% of open IT jobs were Workday jobs unseen for 14+ days (Workday refuses us); Best match lists
+    # them after every job seen recently, whatever their score. Nothing is hidden.
+    from datetime import datetime, timedelta, timezone
+    from app.models import Job, UnseenJob
+    from app.pipeline import unseen
+    monkeypatch.setattr(scoring, "refresh_in_background", scoring.refresh)
+    data = base64.b64encode(RESUME.encode()).decode()
+    client.post("/api/profile/resume", json={"filename": "resume.txt", "data_base64": data})
+    today = datetime.now(timezone.utc)
+    for job in session.query(Job):
+        job.listed_at = job.first_seen_at = today - timedelta(days=1)
+        job.last_seen_at = today - (timedelta(days=20) if job.title == "Data Engineer" else timedelta(hours=1))
+    session.commit()
+    assert unseen.refresh(session) == {"unseen": 1, "added": 1, "removed": 0}
+    assert [u.job_id for u in session.query(UnseenJob)] == [session.query(Job).filter_by(title="Data Engineer").one().id]
+    params = {"sort": "match", "alert_roles_only": True, "hide_no_sponsor": False, "countries": "United States",
+              "limit": 50}
+    titles = [j["title"] for j in client.get("/api/jobs", params=params).json()["items"]]
+    assert titles[-1] == "Data Engineer" and len(titles) == 3
+    # Seen again: it leaves the table at the next refresh and ranks by score again.
+    best = session.query(Job).filter_by(title="Data Engineer").one()
+    best.last_seen_at = today
+    session.commit()
+    assert unseen.refresh(session) == {"unseen": 0, "added": 0, "removed": 1}
+    params["limit"] = 49  # another query string: the response cache keeps pages for 60 s
+    assert client.get("/api/jobs", params=params).json()["items"][0]["title"] == "Data Engineer"
