@@ -5,7 +5,8 @@ poll, newest first. Pages without JobPosting JSON-LD never filled (jazzhr.page_d
 asked again every poll, so the queue stood still: 5,915 open IT jobs had no description (no skills for the match
 score, no sponsorship or experience check). This reads those jobs' pages (IT-labelled only: non-IT descriptions are
 dropped anyway), 2 at a time and SPACING apart, and saves the description, place and date and re-derives the flags.
-A page that is gone (404/410) is left to the hourly sweep (liveness.sweep_step), which closes it.
+A page that is gone (404/410) closes its job, as the hourly sweep (liveness.sweep_step) would: in a 40-job trial
+36 of the newest were gone, still named by JazzHR's sitemaps.
 
 Run on the server: PYTHONPATH=. .venv/bin/python scripts/fill_jazzhr_descriptions.py [--dry-run] [--limit N]
 """
@@ -22,6 +23,7 @@ from app.db import SessionLocal
 from app.models import Company, Job, JobLocation
 from app.pipeline.locations import parse_locations
 from app.pipeline.poller import USER_AGENT, apply_flags
+from app.pipeline.liveness import close
 from app.prefs import get_prefs
 from app.sources.base import NormalizedJob
 from app.sources.jazzhr import _with_details
@@ -43,11 +45,16 @@ def job_ids(limit: int | None) -> list[int]:
     return ids[:limit] if limit else ids
 
 
-def save(results: list[tuple[int, NormalizedJob]]) -> int:
+def save(results: list[tuple[int, NormalizedJob]], gone: list[tuple[int, int]]) -> int:
+    from datetime import datetime, timezone
     for attempt in range(10):
         try:
             with SessionLocal() as s:
-                prefs, n = get_prefs(s), 0
+                prefs, n, now = get_prefs(s), 0, datetime.now(timezone.utc)
+                for jid, status in gone:
+                    job = s.get(Job, jid)
+                    if job is not None and job.closed_at is None:
+                        close(s, job, f"apply page is gone (HTTP {status})", now)
                 for jid, page in results:
                     job = s.get(Job, jid)
                     if job is None or job.closed_at is not None or len((page.description or "").strip()) < 100:
@@ -80,6 +87,7 @@ async def main(dry_run: bool, limit: int | None) -> None:
     with SessionLocal() as s:
         urls = dict(s.execute(select(Job.id, Job.url).where(Job.id.in_(ids))).all()) if ids else {}
     counts = {"filled": 0, "no text": 0, "gone": 0, "error": 0}
+    gone: list[tuple[int, int]] = []
     sem = asyncio.Semaphore(2)
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         async def read(jid: int) -> tuple[int, NormalizedJob | None]:
@@ -92,6 +100,7 @@ async def main(dry_run: bool, limit: int | None) -> None:
                     return jid, None
             if r.status_code in (404, 410):
                 counts["gone"] += 1
+                gone.append((jid, r.status_code))
                 return jid, None
             if r.status_code == 429:
                 raise RuntimeError("HTTP 429: stopping")
@@ -105,8 +114,9 @@ async def main(dry_run: bool, limit: int | None) -> None:
             return jid, page
 
         for i in range(0, len(ids), BATCH):
+            gone: list[tuple[int, int]] = []
             got = [x for x in await asyncio.gather(*(read(j) for j in ids[i:i + BATCH])) if x[1] is not None]
-            counts["filled"] += len(got) if dry_run else save(got)
+            counts["filled"] += len(got) if dry_run else save(got, gone)
             print(f"{i + BATCH:,} read: {counts}", flush=True)
     print(("dry run: nothing saved " if dry_run else "done ") + str(counts))
 
