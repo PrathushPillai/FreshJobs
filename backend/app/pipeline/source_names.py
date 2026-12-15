@@ -56,7 +56,9 @@ def needs_name(company: Company) -> bool:
     """A single employer's board still named after its slug."""
     if getattr(ADAPTERS.get(company.ats), "aggregator", False) or company.ats in ("yc", "website"):
         return False
-    return company.name in (name_from_slug(company.slug), legacy_name_from_slug(company.slug))
+    # Boards added before 2026-12-15 may still carry the portal's words ("External Careers Friedkin").
+    return company.name in (name_from_slug(company.slug), name_from_slug(company.slug, keep_portal_words=True),
+                            legacy_name_from_slug(company.slug))
 
 
 def _compact(s: str) -> str:

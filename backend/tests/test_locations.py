@@ -248,3 +248,21 @@ def test_us_towns_named_like_countries_stay_us():
                   "Australia, WA, Perth", "Brazil, MA, São Luis", "Brazil, PA, Juruti", "Azerbaijan, AZ", "Macau, MO",
                   "Germany, Hamburg", "Poland, , Georgia", "Cyprus, Georgia"):
         assert not is_us_location(place, False), place
+
+
+def test_city_region_code_country_code_is_that_country():
+    # 2026-12-15: "City, region, ISO country" read the country as a US state (576 German jobs in Delaware).
+    from app.pipeline.filters import is_us_location
+    from app.pipeline.locations import parse_locations
+    abroad = {
+        "Maulburg, BW, DE, 79689": "Germany", "Pune, MH, IN": "India", "Hyderabad, TG, IN": "India",
+        "Perth, WA, AU": "Australia", "Welshpool, WA, AU, 6106": "Australia", "Madrid, MD, ES": "Spain",
+        "Krakow, MA, PL, 30-701": "Poland",
+    }
+    for text, country in abroad.items():
+        assert not is_us_location(text, False), text
+        assert {p.country for p in parse_locations(text)} == {country}, text
+    for text in ("Wilmington, DE, 19801", "Portland, OR, US", "Carmel, IN, IN", "Ontario, CA",
+                 "Los Angeles, CA, US, 90001", "Denver, USA-CO, USA, 12421"):
+        assert is_us_location(text, False), text
+    assert is_us_location("Austin, TX | Pune, MH, IN", False)

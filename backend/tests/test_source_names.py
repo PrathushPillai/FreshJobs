@@ -176,3 +176,15 @@ def test_slug_names_drop_a_web_address_ending_and_old_names_still_count_as_code_
     assert needs_name(Company(ats="gem", slug="atg-intelligence-com", name="Atg Intelligence Com"))
     assert needs_name(Company(ats="gem", slug="atg-intelligence-com", name="Atg Intelligence"))
     assert not needs_name(Company(ats="gem", slug="atg-intelligence-com", name="ATG"))
+
+
+def test_slug_names_drop_a_portal_address_prefix_and_old_names_still_count_as_code_names():
+    from app.models import Company
+    from app.pipeline.harvest import name_from_slug
+    from app.pipeline.source_names import needs_name
+    assert name_from_slug("external-careers-friedkin.icims.com") == "Friedkin"
+    assert name_from_slug("us-careers-acme") == "Acme"
+    assert name_from_slug("careers") == "Careers"            # nothing left: kept
+    assert name_from_slug("careersource") == "Careersource"  # a word, not a prefix
+    old = Company(ats="icims", slug="external-careers-friedkin.icims.com", name="External Careers Friedkin")
+    assert needs_name(old)

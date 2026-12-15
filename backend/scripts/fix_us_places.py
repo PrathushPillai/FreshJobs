@@ -22,7 +22,9 @@ from app.models import Job, JobLocation
 from app.pipeline.filters import is_us_location
 from app.pipeline.locations import parse_locations
 
-REPARSE = re.compile(r"\b(in|within|across) (usa|us|united states)\b|^\(USA\) [A-Z]{2} |Ontario, (CA|California)\b", re.I)
+REPARSE = re.compile(r"(?i:\b(in|within|across) (usa|us|united states)\b|^\(USA\) [A-Z]{2} |Ontario, (CA|California)\b)"
+                     # 2026-12-15: "City, region, country code" ("Pune, MH, IN"), re-placed even when the job stays US
+                     r"|, [A-Z]{2,3}, (?!US\b|USA\b)[A-Z]{2,3}\s*(?:,|\||$)")
 
 
 def _write(fn) -> None:

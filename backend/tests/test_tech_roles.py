@@ -211,3 +211,13 @@ def test_ai_trainer_gigs_are_not_it_unless_the_work_is_code():
     assert classify("AI Tutor - Chemistry") == "other"
     assert classify("Python Developer - AI Trainer") == "tech"
     assert classify("AI Engineer") == "tech"
+
+
+def test_plant_engineering_managers_and_course_writers_are_not_it():
+    # 2026-12-15 feed audit.
+    for t in ("Manufacturing Engineering Manager", "Process Engineering Manager", "Training Developer / Instructor",
+              "Instructional Developer", "Senior Technical Lead, Program Design, Agriculture"):
+        assert classify(t) == "other", t
+    for t in ("Software Engineering Manager", "Engineering Manager, Data Platform", "Data Engineering Manager",
+              "Full Stack Developer", "Salesforce Developer"):
+        assert classify(t) != "other", t

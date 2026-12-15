@@ -359,11 +359,38 @@ def country_first(location: str) -> str:
     return "".join(out)
 
 
+_REGION_THEN_COUNTRY = re.compile(
+    r"^(?P<city>[^,|;]*[^\W\d_][^,|;]*?)\s*,\s*(?P<region>[A-Z]{2,3})\s*,\s*(?P<cc>[A-Z]{2,3})"
+    r"(?:\s*,\s*[A-Z0-9][A-Z0-9 -]{2,9})?\s*$")
+
+
+def region_then_country(location: str) -> str:
+    """"City, region code, country code[, postal code]" (SAP SuccessFactors and others: "Maulburg, BW, DE, 79689",
+    "Pune, MH, IN", "Perth, WA, AU", "Madrid, MD, ES", "Krakow, MA, PL, 30-701") names the country last, which was read
+    as a US state: 576 German jobs sat in Delaware, Indian ones in Indiana (2026-12-15). Such a part becomes "City,
+    Country". A country code that is also a US state code (IN, DE, CA...) counts only when the region before it is not
+    a US state ("Carmel, IN, IN" stays alone); "City, ST, US" is the US form and is left as it is."""
+    if not location or location.count(",") < 2:
+        return location or ""
+    parts = re.split(r"(\s*[|;]\s*)", location)
+    for i, part in enumerate(parts):
+        m = _REGION_THEN_COUNTRY.match(part.strip())
+        if not m:
+            continue
+        country = COUNTRY_CODES.get(m.group("cc"))
+        if not country or country == "United States":
+            continue
+        if m.group("cc") in US_STATES and m.group("region") in US_STATES:
+            continue
+        parts[i] = f"{m.group('city').strip()}, {country}"
+    return "".join(parts)
+
+
 def bracket_codes(location: str) -> str:
     """"Tel Aviv (IL)" -> "Tel Aviv, IL", so the code is read the way "City, XX" is (a city abroad whose country code is
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
-    location = country_first(location or "")
+    location = region_then_country(country_first(location or ""))
     return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location)
 
 
