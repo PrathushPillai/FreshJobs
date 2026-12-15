@@ -4,7 +4,7 @@ JazzHR's first scan (2026-11-05) saved ~110k jobs from its sitemaps without thei
 poll, newest first. Pages without JobPosting JSON-LD never filled (jazzhr.page_details now reads them), and were
 asked again every poll, so the queue stood still: 5,915 open IT jobs had no description (no skills for the match
 score, no sponsorship or experience check). This reads those jobs' pages (IT-labelled only: non-IT descriptions are
-dropped anyway), 2 at a time and SPACING apart, and saves the description, place and date and re-derives the flags.
+dropped anyway), one at a time, SPACING apart (pausing on HTTP 429), and saves the description, place and date and re-derives the flags.
 A page that is gone (404/410) closes its job, as the hourly sweep (liveness.sweep_step) would: in a 40-job trial
 36 of the newest were gone, still named by JazzHR's sitemaps.
 
@@ -28,7 +28,8 @@ from app.prefs import get_prefs
 from app.sources.base import NormalizedJob
 from app.sources.jazzhr import _with_details
 
-SPACING = 0.5
+SPACING = 1.5  # 0.5 s, 2 at a time, drew HTTP 429 after 200 pages (2026-12-15)
+PAUSE_AFTER_429 = 120
 BATCH = 100
 
 
@@ -88,22 +89,27 @@ async def main(dry_run: bool, limit: int | None) -> None:
         urls = dict(s.execute(select(Job.id, Job.url).where(Job.id.in_(ids))).all()) if ids else {}
     counts = {"filled": 0, "no text": 0, "gone": 0, "error": 0}
     gone: list[tuple[int, int]] = []
-    sem = asyncio.Semaphore(2)
+    sem = asyncio.Semaphore(1)
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         async def read(jid: int) -> tuple[int, NormalizedJob | None]:
             async with sem:
-                await asyncio.sleep(SPACING)
-                try:
-                    r = await client.get(urls[jid])
-                except httpx.HTTPError:
-                    counts["error"] += 1
-                    return jid, None
+                for tries in range(4):
+                    await asyncio.sleep(SPACING)
+                    try:
+                        r = await client.get(urls[jid])
+                    except httpx.HTTPError:
+                        counts["error"] += 1
+                        return jid, None
+                    if r.status_code != 429:
+                        break
+                    print(f"HTTP 429: pausing {PAUSE_AFTER_429} s", flush=True)
+                    await asyncio.sleep(PAUSE_AFTER_429 * (tries + 1))
             if r.status_code in (404, 410):
                 counts["gone"] += 1
                 gone.append((jid, r.status_code))
                 return jid, None
             if r.status_code == 429:
-                raise RuntimeError("HTTP 429: stopping")
+                raise RuntimeError("HTTP 429 four times in a row: stopping")
             if r.status_code != 200:
                 counts["error"] += 1
                 return jid, None
