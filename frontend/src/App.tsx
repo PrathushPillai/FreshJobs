@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
-import { AccountCard, AlertsCard, VerifyEmailBanner } from './components/AccountSettings'
+import { AccountCard, AlertsCard, PhoneNotificationsCard, VerifyEmailBanner } from './components/AccountSettings'
 import AuthScreen from './components/AuthScreen'
 import DownScreen from './components/DownScreen'
 import Feed from './components/Feed'
@@ -18,6 +18,16 @@ const Tracker = lazy(() => import('./components/Tracker'))
 const ALL_TABS = ['Feed', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
 type Tab = (typeof ALL_TABS)[number]
 const ADMIN_TABS: Tab[] = ['Sources', 'Admin']
+/** The phone's bottom tab bar: an icon and a short name per tab. */
+const PHONE_TABS: Record<Tab, [string, string]> = {
+  Feed: ['🔎', 'Jobs'],
+  'My profile': ['👤', 'Profile'],
+  'LinkedIn & more': ['🔗', 'LinkedIn'],
+  Tracker: ['📋', 'Tracker'],
+  Sources: ['🗂️', 'Sources'],
+  Settings: ['⚙️', 'Settings'],
+  Admin: ['🛡️', 'Admin'],
+}
 
 /** Links in emails: ?verify=… (confirm the email), ?reset=… (new password), ?tab=profile (alert settings). */
 function readLink() {
@@ -231,7 +241,7 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-white/10 bg-ink/90 text-white shadow-xl shadow-brand-950/20 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <Logo />
-          <nav className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-white/5 p-1 ring-1 ring-white/10">
+          <nav className="no-scrollbar hidden max-w-full gap-1 overflow-x-auto rounded-full sm:flex bg-white/5 p-1 ring-1 ring-white/10">
             {tabs.map((t) => (
               <button
                 key={t}
@@ -301,6 +311,7 @@ export default function App() {
           {tab === 'My profile' && (
             <div className="space-y-5">
               <Profile onSeeMatches={() => goTo('Feed')} />
+              <PhoneNotificationsCard />
               <AlertsCard />
               <AccountCard user={user} />
             </div>
@@ -312,7 +323,27 @@ export default function App() {
           {tab === 'Admin' && user.is_admin && <Admin />}
         </Suspense>
       </main>
-      <footer className="mx-auto max-w-7xl px-4 pb-8 pt-2 text-center text-xs text-slate-400">
+      <nav
+        aria-label="Tabs"
+        className="no-scrollbar fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-white/10 bg-ink/95 pb-[env(safe-area-inset-bottom)] text-white backdrop-blur-xl sm:hidden"
+      >
+        {tabs.map((t) => (
+          <button
+            key={t}
+            onClick={() => goTo(t)}
+            aria-current={tab === t ? 'page' : undefined}
+            className={`relative flex min-w-[4.5rem] flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-2 text-[11px] font-semibold ${tab === t ? 'text-white' : 'text-slate-400'}`}
+          >
+            {tab === t && <span className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-gradient-to-r from-brand-400 to-fuchsia-400" />}
+            <span className="text-lg leading-none" aria-hidden>{PHONE_TABS[t][0]}</span>
+            {PHONE_TABS[t][1]}
+            {t === 'Tracker' && s?.tracked ? (
+              <span className="absolute right-3 top-1 rounded-full bg-gradient-to-r from-brand-500 to-fuchsia-500 px-1.5 text-[10px] font-bold text-white">{s.tracked}</span>
+            ) : null}
+          </button>
+        ))}
+      </nav>
+      <footer className="mx-auto max-w-7xl px-4 pb-24 pt-2 text-center text-xs text-slate-400 sm:pb-8">
         <div className="mb-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm">
           <button onClick={() => setDialog('support')} className="font-semibold text-brand-700 hover:underline">🛟 Contact & support</button>
           <button onClick={() => setDialog('privacy')} className="font-semibold text-slate-500 hover:text-slate-700 hover:underline">Privacy</button>

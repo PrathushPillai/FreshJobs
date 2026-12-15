@@ -46,6 +46,7 @@ from app.admin import router as admin_router
 from app.support import router as support_router
 from app.resume_api import router as resume_router
 from app.ask import router as ask_router
+from app.push_api import router as push_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -127,6 +128,9 @@ def run_poll(lane: str) -> dict:
             scoring.refresh_in_background()  # score this poll's new jobs against the resume
             deliver_alerts()  # each user's due alerts (opt-in, per their frequency and daily cap)
             deliver_reminders()  # tracker follow-ups due today (once a morning)
+            from app.pipeline.push import deliver_push
+
+            deliver_push()  # phone notifications: new jobs within minutes
         return summary
     except Exception:
         log.exception("Poll of %s lane failed", lane)
@@ -240,6 +244,7 @@ app.include_router(admin_router)
 app.include_router(support_router)
 app.include_router(resume_router)
 app.include_router(ask_router)
+app.include_router(push_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its

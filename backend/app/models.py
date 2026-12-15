@@ -242,8 +242,42 @@ class UserPrefs(Base):
     tracker_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
     reminders_sent_on: Mapped[date | None] = mapped_column(Date)
     alerts_sent_today: Mapped[int] = mapped_column(Integer, default=0)
+    # Phone notifications (pipeline/push.py): on once a phone subscribes; jobs found after push_watermark are new.
+    push_alerts: Mapped[bool] = mapped_column(Boolean, default=False)
+    push_quiet_nights: Mapped[bool] = mapped_column(Boolean, default=True)  # none 11 PM-7 AM Eastern (sent at 7)
+    push_watermark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    push_sent_on: Mapped[date | None] = mapped_column(Date)
+    push_sent_today: Mapped[int] = mapped_column(Integer, default=0)
     hide_no_sponsor: Mapped[bool] = mapped_column(Boolean, default=True)
     exclude_senior: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class PushSubscription(Base):
+    """One browser or phone that agreed to notifications (the Push API subscription; pipeline/push.py)."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    endpoint: Mapped[str] = mapped_column(String(1000), unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200), default="")  # kept for an encrypted payload, unused today
+    auth: Mapped[str] = mapped_column(String(100), default="")
+    device: Mapped[str] = mapped_column(String(120), default="")  # "Android phone", from the browser, to list it
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PushNote(Base):
+    """What the next notification says: the phone is woken by an empty push and asks for the newest note."""
+
+    __tablename__ = "push_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(500), default="")
+    url: Mapped[str] = mapped_column(String(300), default="/")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class UserProfile(Base):

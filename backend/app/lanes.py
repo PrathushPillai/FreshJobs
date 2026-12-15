@@ -120,6 +120,9 @@ def poll_lane(lane: str) -> dict:
         from app.pipeline.reminders import deliver_reminders
 
         deliver_reminders()  # tracker follow-ups due today (once a morning)
+        from app.pipeline.push import deliver_push
+
+        deliver_push()  # phone notifications: new jobs within minutes (pipeline/push.py)
     return summary
 
 

@@ -587,6 +587,15 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   useEffect(() => {
     setOpenedOutside(false)
   }, [listKey])
+  // A phone notification (or any link) can open one job: /?job=123. It opens like a job from the top-matches
+  // strip, and the address is cleaned so a reload shows the feed.
+  useEffect(() => {
+    const id = Number(new URLSearchParams(window.location.search).get('job'))
+    if (!Number.isInteger(id) || id <= 0) return
+    setSelected(id)
+    setOpenedOutside(true)
+    window.history.replaceState(null, '', window.location.pathname)
+  }, [])
   useEffect(() => {
     if (wide && items?.length && !openedOutside && !items.some((j) => j.id === selected)) setSelected(items[0].id)
     // An empty result leaves nothing to show: not the job picked before the filter changed (walkthrough 2026-12-13).

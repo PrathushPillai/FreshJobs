@@ -50,8 +50,10 @@ def under_cap(prefs: UserPrefs, now: datetime) -> bool:
     return sent < max(1, prefs.alert_daily_cap or 10)
 
 
-def jobs_for(session, user: User, prefs: UserPrefs, now: datetime) -> list[Job]:
-    since = prefs.alert_watermark or now
+def jobs_for(session, user: User, prefs: UserPrefs, now: datetime, since: datetime | None = None) -> list[Job]:
+    """New jobs for a user's alert: found after `since` (default their email watermark; phone notifications pass
+    their own)."""
+    since = since or prefs.alert_watermark or now
     if since.tzinfo is None:
         since = since.replace(tzinfo=timezone.utc)
     candidates = session.scalars(

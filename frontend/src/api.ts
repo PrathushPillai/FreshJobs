@@ -724,6 +724,29 @@ export const api = {
     request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   ask: (text: string) => request<AskResult>('/api/ask', { method: 'POST', body: JSON.stringify({ text }) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
+  pushKey: () => request<{ public_key: string }>('/api/push/key'),
+  pushStatus: () => request<PushStatus>('/api/push/status'),
+  pushSubscribe: (sub: PushSubscriptionJSON, device: string) =>
+    request<PushStatus>('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint, keys: sub.keys ?? {}, device }) }),
+  pushUnsubscribe: (endpoint: string) => request<PushStatus>('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) }),
+  pushForget: (id: number) => request<PushStatus>(`/api/push/devices/${id}`, { method: 'DELETE' }),
+  pushSettings: (patch: { push_alerts?: boolean; quiet_nights?: boolean }) =>
+    request<PushStatus>('/api/push/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  pushTest: () => request<{ sent: number }>('/api/push/test', { method: 'POST' }),
+}
+
+export interface PushDevice {
+  id: number
+  device: string
+  created_at: string
+  last_ok_at: string | null
+  endpoint_host: string | null
+}
+
+export interface PushStatus {
+  push_alerts: boolean
+  quiet_nights: boolean
+  devices: PushDevice[]
 }
 
 export function timeAgo(iso: string): string {
