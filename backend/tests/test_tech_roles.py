@@ -219,5 +219,6 @@ def test_plant_engineering_managers_and_course_writers_are_not_it():
               "Instructional Developer", "Senior Technical Lead, Program Design, Agriculture"):
         assert classify(t) == "other", t
     for t in ("Software Engineering Manager", "Engineering Manager, Data Platform", "Data Engineering Manager",
+              "Quality Engineering Manager",
               "Full Stack Developer", "Salesforce Developer"):
         assert classify(t) != "other", t

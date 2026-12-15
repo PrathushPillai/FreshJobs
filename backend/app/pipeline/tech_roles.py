@@ -54,7 +54,7 @@ _EDGE_FIRST = _words(r"operations research", r"production support", r"hardware t
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
     # 2026-12-15 feed audit: the engineering manager of a plant, a trainer who writes courses, an aid program's lead.
-    r"(?:manufacturing|process|quality|mechanical|civil|industrial|chemical|plant|production|facilities|"
+    r"(?:manufacturing|process|mechanical|civil|industrial|chemical|plant|production|facilities|"
     r"maintenance|construction) engineering manager", r"(?:training|instructional|course) developer",
     r"program design",
     r"data entry", r"data collect(?:or|ion) (?:driver|specialist|associate|technician)", r"data collector",
