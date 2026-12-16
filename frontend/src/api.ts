@@ -648,6 +648,25 @@ function toParams(query: object): URLSearchParams {
   return params
 }
 
+export type SourceLink = { label: string; url: string }
+export type WarnNoticeOut = {
+  state: string; state_name: string; employer: string; notice_date: string | null; effective_date: string | null
+  employees: number; sites: string[]; kind: string; source_url: string
+}
+export type CompanyReport = {
+  employer: string
+  layoffs: { notices: WarnNoticeOut[]; states: { state: string; name: string; url: string; notices: number }[]; note: string }
+  h1b: {
+    filings: number; employers: string[]; sources: SourceLink[]
+    role: { title: string; filings: number; median_wage: number | null; low_wage: number | null; high_wage: number | null } | null
+    uscis_years: { fiscal_year: number; new_approvals: number; new_denials: number; approvals: number; denials: number }[]
+  }
+  everify: { status: 'yes' | 'ended' | 'not_found'; since: string | null; ended: string | null; name: string | null; source: SourceLink }
+  reviews: SourceLink[]
+  flags: { level: 'warn' | 'info' | 'ok'; text: string; source: SourceLink | null }[]
+  questions: string[]
+}
+
 export const api = {
   /** Scores for jobs a list showed without one (scored on the server now). */
   matches: (ids: number[]) => request<Record<string, MatchBrief>>(`/api/matches?${toParams({ ids })}`),
@@ -731,6 +750,7 @@ export const api = {
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
   outreach: (id: number) => request<OutreachInfo>(`/api/jobs/${id}/outreach`),
   livePosts: (id: number) => request<LivePosts>(`/api/jobs/${id}/outreach/live`),
+  companyReport: (id: number) => request<CompanyReport>(`/api/jobs/${id}/company-report`),
   outreachDrafts: (id: number) => request<{ drafts: OutreachDrafts; drafts_left: number | null }>(`/api/jobs/${id}/outreach/drafts`, { method: 'POST' }),
   reachedOut: (id: number, how: string, contact: string) =>
     request<{ reached_out_on: string; follow_up_on: string; application_id: number }>(`/api/jobs/${id}/outreach/reached`, {

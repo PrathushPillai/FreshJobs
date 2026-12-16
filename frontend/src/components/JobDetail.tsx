@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { CompanyReport } from './CompanyReport'
 import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
 
@@ -437,6 +438,8 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
 
       {tab === 'company' && (
         <div className="space-y-5">
+          <CompanyReport jobId={j.id} />
+          <h3 className="font-display text-base font-semibold text-slate-900">This posting</h3>
           {(j.momentum?.surge || j.employer_kind) && (
             <div className="flex flex-wrap items-center gap-1.5">
               <MomentumBadge m={j.momentum} />

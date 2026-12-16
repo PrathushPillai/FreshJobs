@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 def run() -> dict:
     from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
+    from app import warn
 
     out: dict = {}
     # The AI visa reader first (about 6 minutes at most), naming last: a naming run asks each Workday board for
@@ -55,6 +56,7 @@ def run() -> dict:
                     ("store_boards", lambda s: store_boards.step(s)),
                     ("staffing_review", lambda s: staffing_review.step(s)),
                     # once a night, last: non-IT jobs closed 60+ days ago are deleted (pipeline/prune)
+                    ("warn_notices", lambda s: warn.step(s)),
                     ("prune_closed_non_it", lambda s: prune.step(s))):
         try:
             with SessionLocal() as session:

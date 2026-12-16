@@ -588,6 +588,27 @@ class RecruiterCache(Base):
     data: Mapped[dict] = mapped_column(JSON)
 
 
+class WarnNotice(Base):
+    """One WARN Act layoff or closure notice an employer filed with a state (app/warn.py). Replaced per state on
+    each weekly refresh; the report links each notice to the state's own list it came from."""
+
+    __tablename__ = "warn_notices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    state: Mapped[str] = mapped_column(String(2), index=True)
+    first_token: Mapped[str] = mapped_column(String(100), index=True)  # name_key's first word, for lookups
+    name_key: Mapped[str] = mapped_column(String(300))  # h1b.name_tokens of the employer (site suffix cut off)
+    alt_first: Mapped[str] = mapped_column(String(100), default="", index=True)  # the "dba" name's, if any
+    alt_key: Mapped[str] = mapped_column(String(300), default="")
+    company: Mapped[str] = mapped_column(String(300))  # as the state wrote it
+    place: Mapped[str] = mapped_column(String(300), default="")  # city, county or address
+    notice_date: Mapped[date | None] = mapped_column(Date)
+    effective_date: Mapped[date | None] = mapped_column(Date)
+    employees: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(80), default="")  # "Layoff Permanent", "Closure Temporary"...
+    source_url: Mapped[str] = mapped_column(String(500))  # the state's file or dataset it came from
+
+
 class ProbeCache(Base):
     """Company names we've already tried to find ATS boards for (auto-discovery)."""
 

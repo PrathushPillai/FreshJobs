@@ -1,0 +1,242 @@
+"""WARN layoff notices (app/warn.py) and the job panel's company report (app/company_report.py)."""
+
+import asyncio
+import io
+from datetime import date, datetime, timezone
+
+import httpx
+import respx
+
+from tests.test_api import client  # noqa: F401  (a fixture)
+
+from app import warn
+from app.company_report import flags_and_questions, review_links
+from app.models import ProbeCache, WarnNotice
+
+TODAY = date(2026, 12, 15)
+
+
+def test_names_cut_a_site_suffix_and_keep_a_dba_name():
+    assert warn.names_of("Blue Shield of California - Oakland") == (("blue", "shield", "of", "california"), ())
+    assert warn.names_of("Save Mart Supermarkets LLC dba Roseville Distribution") == (
+        ("save", "mart", "supermarkets"), ("roseville", "distribution"))
+    assert warn.names_of("CareFusion Resources, LLC, a subsidiary of Becton, Dickinson")[0] == ("carefusion", "resources")
+    assert warn.names_of("David&rsquo;s Bridal, LLC")[0] == ("davids", "bridal")
+
+
+def test_california_pdf_lines_including_a_wrapped_company_name():
+    text = ("Notice Date Processed Date Effective Date Company County No. Of Employees Layoff/Closure Type Address\n"
+            "07/15/2025 07/15/2025 09/15/2025 Gatan, Inc. Alameda County 96 Closure Temporary 5794 W. Las Positas Blvd.  "
+            "Pleasanton CA 94588\n"
+            "11/14/2024 11/14/2024 02/15/2025 Advance Stores Company, Incorporated and its subsidiary, \n"
+            "Carquest Los Angeles County 12 Layoff Permanent 100 Main St  Los Angeles CA 90001\n"
+            "Page 3 of 22\n")
+    rows = warn.ca_pdf_rows(text, "https://edd.ca.gov/x.pdf")
+    assert [(r["company"], r["employees"], r["kind"]) for r in rows] == [
+        ("Gatan, Inc.", 96, "Closure Temporary"),
+        ("Advance Stores Company, Incorporated and its subsidiary, Carquest", 12, "Layoff Permanent")]
+    assert rows[0]["notice_date"] == date(2025, 7, 15) and rows[0]["place"].endswith("94588")
+
+
+def test_california_spreadsheet_reads_the_detailed_sheet():
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "Index"
+    ws = wb.create_sheet("Detailed WARN Report ")
+    ws.append(["WARN REPORT - 07/01/26 to 12/14/2026"])
+    ws.append(["County/Parish", "Notice\nDate", "Processed\nDate", "Effective \nDate", "Company", "Layoff/\nClosure",
+               "No. Of\nEmployees", "Address", "Related Industry"])
+    ws.append(["San Mateo County", datetime(2026, 6, 26), datetime(2026, 7, 1), datetime(2026, 7, 29), "Genentech, Inc.",
+               "Layoff Permanent", 103, "1 DNA Way  South San Francisco CA 94080", "54 Professional"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    rows = warn.ca_xlsx_rows(buf.getvalue(), "https://edd.ca.gov/warn_report1.xlsx")
+    assert rows == [{"company": "Genentech, Inc.", "place": "1 DNA Way  South San Francisco CA 94080",
+                     "notice_date": date(2026, 6, 26), "effective_date": date(2026, 7, 29), "employees": 103,
+                     "kind": "Layoff Permanent", "source_url": "https://edd.ca.gov/warn_report1.xlsx"}]
+
+
+@respx.mock
+def test_texas_dataset_rows():
+    respx.get(url__startswith=warn.TX_API).mock(return_value=httpx.Response(200, json=[
+        {"notice_date": "2026-01-28T00:00:00.000", "job_site_name": "Amentum", "county_name": "Bowie",
+         "total_layoff_number": "178", "layoff_date": "2026-03-27T00:00:00.000", "city_name": "New Boston"}]))
+
+    async def go():
+        async with httpx.AsyncClient() as c:
+            return await warn.read_texas(c, TODAY)
+
+    rows = asyncio.run(go())
+    assert rows == [{"company": "Amentum", "place": "New Boston, Bowie County", "notice_date": date(2026, 1, 28),
+                     "effective_date": date(2026, 3, 27), "employees": 178, "kind": "", "source_url": warn.TX_DATASET}]
+
+
+def _row(company, notice, employees=10, place="Oakland", url="https://edd.ca.gov/x.pdf"):
+    return {"company": company, "place": place, "notice_date": notice, "effective_date": None,
+            "employees": employees, "kind": "Layoff Permanent", "source_url": url}
+
+
+def test_lookup_groups_sites_matches_names_and_keeps_two_years(session):
+    warn.save_state(session, "CA", [
+        _row("Blue Shield of California - Oakland", date(2026, 7, 14), 70, "Oakland"),
+        _row("Blue Shield of California - Long Beach", date(2026, 7, 14), 11, "Long Beach"),
+        _row("Blue Shield of California", date(2023, 1, 5), 5),  # older than KEEP_DAYS: not even saved
+        _row("Blue Shield of California", date(2024, 9, 1), 8),  # kept, but older than the two years shown
+        _row("Metamorph Labs", date(2026, 5, 1)),
+        _row("Save Mart Supermarkets LLC dba Roseville Distribution", date(2026, 2, 1), 40),
+    ], TODAY)
+    assert session.query(WarnNotice).count() == 5
+    got = warn.notices_for(session, "Blue Shield of California", today=TODAY)
+    assert len(got) == 1 and got[0]["employees"] == 81 and got[0]["sites"] == ["Oakland", "Long Beach"]
+    assert got[0]["state_name"] == "California" and got[0]["source_url"].startswith("https://edd.ca.gov")
+    assert len(warn.notices_for(session, "Blue Shield of California", today=TODAY, days=3 * 365)) == 2
+    assert warn.notices_for(session, "Meta", today=TODAY) == []  # one word takes only generic suffixes
+    assert warn.notices_for(session, "Roseville Distribution", today=TODAY)[0]["employees"] == 40  # the dba name
+    assert warn.states_checked(session)[0]["state"] == "CA"
+
+
+def test_a_failed_or_empty_read_keeps_a_states_old_rows(session, monkeypatch):
+    warn.save_state(session, "TX", [_row("Amentum", date(2026, 1, 28))], TODAY)
+
+    async def fake(states=None, today=None):
+        return {"TX": "HTTPStatusError: 503", "CA": []}
+
+    monkeypatch.setattr(warn, "read_all", fake)
+    out = warn.step(session, now=datetime(2026, 12, 15, 7, tzinfo=timezone.utc))
+    assert out["TX"].startswith("HTTPStatusError") and out["CA"].startswith("read nothing")
+    assert session.query(WarnNotice).filter_by(state="TX").count() == 1
+    assert session.get(ProbeCache, "warn:2026-W51") is not None
+    assert warn.step(session, now=datetime(2026, 12, 16, 7, tzinfo=timezone.utc)) == "done this week"
+    assert warn.step(session, now=datetime(2026, 12, 21, 15, tzinfo=timezone.utc)) == "not the hour"
+
+
+class _Job:
+    url = "https://jobs.example.com/1"
+    no_sponsor = False
+    sponsors_text = False
+    employer_kind = ""
+    listing_flag = None
+    is_repost = False
+
+
+def _facts(**kw):
+    base = {"employer": "Acme", "layoffs": [], "h1b": {"filings": 0}, "uscis": None, "everify": None,
+            "freshness": {"verdict": "active"}, "momentum": None}
+    return {**base, **kw}
+
+
+def test_flags_and_questions_come_from_the_facts_with_sources():
+    layoff = {"state_name": "California", "notice_date": date(2026, 7, 14), "employees": 81,
+              "source_url": "https://edd.ca.gov/x.pdf"}
+    flags, questions = flags_and_questions(_Job(), _facts(layoffs=[layoff], h1b={"filings": 120},
+                                                          everify={"status": "yes"}), TODAY)
+    texts = [f["text"] for f in flags]
+    assert texts[0].startswith("1 WARN layoff notice in the last 12 months (81 employees)")
+    assert flags[0]["source"]["url"] == "https://edd.ca.gov/x.pdf"
+    assert "120 certified H-1B filings" in texts and not any("E-Verify" in t for t in texts)
+    assert len(questions) == 3 and "July 2026" in questions[0] and "sponsored H-1B" in questions[1]
+
+    job = _Job()
+    job.no_sponsor, job.employer_kind = True, "staffing"
+    flags, questions = flags_and_questions(job, _facts(), TODAY)
+    texts = [f["text"] for f in flags]
+    assert "The posting rules out visa sponsorship (you need it)" in texts
+    assert any("staffing firm" in t for t in texts) and any("Not found in E-Verify" in t for t in texts)
+    assert "sponsorship isn't available" in questions[0] and "direct hire" in questions[1]
+    assert all(f["source"] is None or f["source"]["url"].startswith("https://") for f in flags)
+
+
+def test_review_links_are_searches_never_fetched():
+    links = review_links("Acme & Co")
+    assert [l["label"] for l in links][:3] == ["Glassdoor reviews", "Indeed company reviews", "Blind posts"]
+    assert all(l["url"].startswith("https://") for l in links) and "Acme+%26+Co" in links[0]["url"]
+
+
+def test_company_report_route(client, session):  # noqa: F811
+    assert client.get("/api/jobs/999999/company-report").status_code == 404
+    jid = client.get("/api/jobs", params={"q": "mainframe", "related": False, "hide_no_sponsor": False}).json()["items"][0]["id"]
+    company = client.get(f"/api/jobs/{jid}").json()["company"]
+    warn.save_state(session, "TX", [_row(f"{company} - Austin", date.today(), 55, "Austin, Travis County",
+                                         warn.TX_DATASET)], date.today())
+    got = client.get(f"/api/jobs/{jid}/company-report").json()
+    assert got["layoffs"]["notices"][0]["employees"] == 55
+    assert got["layoffs"]["states"] == [{"state": "TX", "name": "Texas", "url": warn.TX_DATASET, "notices": 1}]
+    assert got["everify"]["status"] in ("not_found", "yes", "ended") and got["everify"]["source"]["url"]
+    assert len(got["questions"]) == 3 and got["reviews"] and got["h1b"]["sources"]
+    assert got["flags"][0]["text"].startswith("1 WARN layoff notice")
+
+
+def test_numbers_dates_and_html_tables_of_the_state_pages():
+    assert warn._int("1 (Remote worker in MD)") == 1 and warn._int("1,204") == 1204 and warn._int(55.0) == 55
+    assert warn._date("02/01/2027 - 06/01/2027") == date(2027, 2, 1)
+    assert warn._date("December 2, 2026") == date(2026, 12, 2) and warn._date("10/30/26") == date(2026, 10, 30)
+    assert warn._date("2022-01-28T00:00:00.000") == date(2022, 1, 28) and warn._date("01/07//09") is None
+    page = ("<table><tr><th>Notice Date</th><th>Company</th><th>Total Employees</th></tr>"
+            "<tr><td>12/03/2026</td><td>Enterprise Community<br>Partners, Inc.</td><td>292</td></tr></table>"
+            "<table><tr><td>other</td></tr></table>")
+    rows = warn.table_rows(page, "company")
+    assert rows == [{"notice date": "12/03/2026", "company": "Enterprise Community Partners, Inc.", "total employees": "292"}]
+    assert warn._pick(rows[0], "total employees", "employees") == "292"
+
+
+def test_robots_read_by_the_standard_longest_rule_wins():
+    wordpress = "User-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n\nUser-agent: *\nCrawl-Delay: 3\n"
+    assert warn.rfc_allows(wordpress, "/wp-admin/admin-ajax.php")
+    assert not warn.rfc_allows(wordpress, "/wp-admin/options.php")
+    assert not warn.rfc_allows("User-agent: FreshJobsBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n", "/x")
+    assert warn.rfc_allows("User-agent: GPTBot\nDisallow: /\n", "/x")
+
+
+def test_new_jersey_archive_dates_notices_by_month_posted():
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "2026 WARN Notices"
+    wb.active.append(["Company", "City", "Month Posted", "Effective Date", "Workforce Affected"])
+    wb.active.append(["The Fresh Market", "Montvale", "January", datetime(2026, 4, 12), 55])
+    old = wb.create_sheet("2019 WARN Notices")
+    old.append(["Company", "City", "Month Posted", "Effective Date", "Workforce Affected"])
+    old.append(["Gone Co", "Newark", "May", datetime(2019, 6, 1), 9])
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert warn.nj_xlsx_rows(buf.getvalue(), TODAY) == [
+        {"company": "The Fresh Market", "place": "Montvale", "notice_date": date(2026, 1, 1),
+         "effective_date": date(2026, 4, 12), "employees": 55, "kind": "", "source_url": warn.NJ_XLSX}]
+
+
+def test_georgia_form_comes_from_the_tables_own_settings():
+    page = ('<script>var x={"ajax":{"url":"https:\\/\\/www.tcsg.edu\\/wp-admin\\/admin-ajax.php","type":"POST","data":'
+            '{"action":"gv_datatables_data","view_id":77460,"post_id":77462,"embed":"523d5378892e","nonce":"391efa83e1",'
+            '"getData":true}}};var s={"embed_state":"eyJ2IjoxLCJzaXRlIjox"};</script>')
+    form = warn.ga_form(page)
+    assert form["nonce"] == "391efa83e1" and form["view_id"] == "77460" and form["post_id"] == "77462"
+    assert form["shortcode_atts[embed_state]"] == "eyJ2IjoxLCJzaXRlIjox" and form["embed"] == "523d5378892e"
+
+
+def test_notices_without_a_date_are_not_saved(session):
+    assert warn.save_state(session, "IN", [_row("Acme Widgets", None)], TODAY) == 0
+
+
+@respx.mock
+def test_geographic_solutions_list_newest_first_then_each_notices_headcount(monkeypatch):
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(warn.asyncio, "sleep", no_wait)
+    listing = ('<table><tr><th>Employer</th><th>City</th><th>ZIP</th><th>LWIB Area</th><th>Notice Date</th><th>WARN Type</th></tr>'
+               '<tr><td><a href="/search/warn_lookups/1018">Tejo, Inc.</a></td><td>Phoenix</td><td>85034</td><td>5</td>'
+               '<td>Dec 02, 2026</td><td>WARN</td></tr>'
+               '<tr><td><a href="/search/warn_lookups/3">Old Co</a></td><td></td><td></td><td>8</td><td>Jan 24, 2012</td>'
+               '<td>WARN</td></tr></table>')
+    respx.get(url__regex=r".*/search/warn_lookups\?.*").mock(return_value=httpx.Response(200, text=listing))
+    respx.get("https://az.example/search/warn_lookups/1018").mock(return_value=httpx.Response(
+        200, text="<dt>Notice Date</dt><dd>Dec 02, 2026</dd><dt>Number of Employees Affected</dt><dd>76</dd>"))
+
+    async def go():
+        async with httpx.AsyncClient() as c:
+            return await warn.read_gsi(c, TODAY, "az.example")
+
+    assert asyncio.run(go()) == [{"company": "Tejo, Inc.", "place": "Phoenix, 85034", "notice_date": date(2026, 12, 2),
+                                  "effective_date": None, "employees": 76, "kind": "WARN",
+                                  "source_url": "https://az.example/search/warn_lookups/1018"}]

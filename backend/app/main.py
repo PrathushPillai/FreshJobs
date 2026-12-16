@@ -50,6 +50,7 @@ from app.push_api import router as push_router
 from app.outreach_api import router as outreach_router
 from app.apply_api import router as apply_router
 from app.hidden_api import router as hidden_router
+from app.company_report import router as company_report_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -273,6 +274,7 @@ app.include_router(push_router)
 app.include_router(outreach_router)
 app.include_router(apply_router)
 app.include_router(hidden_router)
+app.include_router(company_report_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
