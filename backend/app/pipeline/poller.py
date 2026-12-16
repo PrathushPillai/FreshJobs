@@ -65,6 +65,17 @@ def _ai_rescued(session: Session, title: str) -> bool:
         return False
 
 
+def _ai_rejected(session: Session, title: str) -> bool:
+    """Whether the nightly AI review called this "could be IT" title clearly not IT (cached; never fails a save)."""
+    from app.pipeline import ai_titles
+
+    try:
+        with session.no_autoflush:
+            return ai_titles.rejected(session, title)
+    except Exception:
+        return False
+
+
 def _board_setting(session: Session, which: str, company_id: int | None):
     """A nightly step's per-board verdict (cached in each process; never fails a save): "staffing" gives
     staffing_review.label_for, "store" store_boards.is_store_board."""
@@ -111,6 +122,8 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
             job.it_role = "edge"
         elif job.it_role == "edge" and _board_setting(session, "store", job.company_id):
             job.it_role = "other"  # a vague title on a store/plant chain's board (pipeline/store_boards)
+        elif job.it_role == "edge" and _ai_rejected(session, job.title):
+            job.it_role = "other"  # the nightly AI review called this title clearly not IT
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
     if job.pay_source != "ats" and job.description:  # the ATS's own pay field wins over the text
         if found := stated_pay(job.description):

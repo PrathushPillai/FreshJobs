@@ -35,8 +35,8 @@ class FakeGroq:
                                             for i, t in enumerate(titles)]})
 
 
-def _jobs(session, titles, *, found=NIGHT - timedelta(hours=3), role="other"):
-    c = Company(name="Acme", ats="lever", slug="acme", enabled=True)
+def _jobs(session, titles, *, found=NIGHT - timedelta(hours=3), role="other", slug="acme"):
+    c = Company(name="Acme", ats="lever", slug=slug, enabled=True)
     session.add(c)
     session.flush()
     out = []
@@ -59,7 +59,8 @@ def test_step_keeps_titles_the_ai_calls_it_and_remembers_every_answer(session, m
     out = ai_titles.step(session, NIGHT, http=fake, sleep=lambda s: None)
     # Line Cook has no IT-looking word, and a rule names Security Officer as not IT: neither is asked.
     assert sorted(fake.asked) == ["Pantry Analyst", "Workday Analyst II"]
-    assert out == {"candidates": 2, "asked": 2, "called_it": 1, "jobs_kept": 2}
+    assert out == {"candidates": 2, "asked": 2, "called_it": 1, "jobs_kept": 2, "edge_candidates": 0, "edge_asked": 0,
+                   "edge_not_it": 0, "edge_jobs_hidden": 0}
     session.expire_all()
     roles = {j.id: session.get(Job, j.id).it_role for j in jobs}
     assert [roles[j.id] for j in jobs] == ["edge", "edge", "other", "other", "other"]
@@ -115,3 +116,65 @@ def test_apply_flags_keeps_a_title_the_ai_called_it(session):
     apply_flags(session, j, prefs)
     assert j.it_role == "edge"
     ai_titles._reset_cache()
+
+
+class FakeEdgeGroq(FakeGroq):
+    """Answers the "could be IT" review: not_it for titles with any of `no_words`, unclear for `unclear_words`, else it.
+    The rescue review (other titles) gets it=False for everything."""
+
+    def __init__(self, no_words=(), unclear_words=()):
+        super().__init__()
+        self.no_words, self.unclear_words = no_words, unclear_words
+
+    def post(self, url, json=None, timeout=None, headers=None):
+        lines = json["messages"][1]["content"].splitlines()
+        titles = [line.split(". ", 1)[1] for line in lines]
+        self.asked += titles
+        if "label" not in str(json["response_format"]):
+            return FakeResponse(200, {"items": [{"i": i, "it": False} for i in range(len(titles))]})
+
+        def label(t):
+            t = t.lower()
+            return "not_it" if any(w in t for w in self.no_words) else "unclear" if any(w in t for w in self.unclear_words) else "it"
+        return FakeResponse(200, {"items": [{"i": i, "label": label(t)} for i, t in enumerate(titles)]})
+
+
+def test_could_be_it_titles_called_clearly_not_it_are_hidden_and_later_ones_too(session, monkeypatch):
+    from app.pipeline import poller
+
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    ai_titles._reset_cache()
+    jobs = _jobs(session, ["Product Designer", "Product Designer", "Consultant", "Senior FPGA Engineer", "Production Planner"],
+                 role="edge")
+    kept_by_person = _jobs(session, ["Production Planner"], role="kept", slug="acme2")[0]
+    fake = FakeEdgeGroq(no_words=("designer", "planner"), unclear_words=("consultant",))
+    out = ai_titles.step(session, NIGHT, http=fake, sleep=lambda s: None)
+    assert out["edge_asked"] == 4 and out["edge_not_it"] == 2 and out["edge_jobs_hidden"] == 3
+    session.expire_all()
+    roles = {j.title + str(j.id): session.get(Job, j.id).it_role for j in jobs}
+    assert sorted(roles.values()) == ["edge", "edge", "other", "other", "other"]
+    assert session.get(Job, kept_by_person.id).it_role == "kept"  # a person's "This is an IT job" wins
+    assert session.get(ProbeCache, "aie:product designer").found == "no"
+    assert session.get(ProbeCache, "aie:consultant").found == "unclear"
+    # asked once: tomorrow's run asks nothing again
+    fake2 = FakeEdgeGroq(no_words=("designer",))
+    session.delete(session.get(ProbeCache, f"ait-run:{NIGHT.date().isoformat()}"))
+    session.commit()
+    assert ai_titles.step(session, NIGHT, http=fake2, sleep=lambda s: None)["edge_asked"] == 0
+    # a new job with a title called not IT is hidden as it's saved
+    ai_titles._reset_cache()
+    assert poller._ai_rejected(session, "product designer") and not poller._ai_rejected(session, "Consultant")
+
+
+def test_the_model_can_never_hide_titles_with_an_it_word_or_a_bare_generic_role():
+    from app.pipeline.ai_titles import never_hide
+
+    # Called "not IT" by gpt-oss-20b in a dry run on real titles (2026-12-15): all must stay.
+    for t in ("Post Silicon Validation Engineer", "HRIS Analyst", "Disaster Recovery Analyst", "USA_Engineer",
+              "Lead Business Analyst*", "Electrical Engineer", "RF Requirements and Standards Engineer",
+              "UI/UX Design Consultant", "Camera Systems Engineering Intern", "Controls Engineer", "Design Engineer",
+              "Technician III", "Architect, Federal", "Technical Services Consultant - Healthcare"):
+        assert never_hide(t), t
+    for t in ("Senior Product Designer", "Production Planner", "Construction Senior Project Manager",
+              "Senior Financial Analyst", "Landscape Architect", "Relief Licensed Clinical Social Worker"):
+        assert not never_hide(t), t
