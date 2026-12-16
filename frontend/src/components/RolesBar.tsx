@@ -17,6 +17,9 @@ export default function RolesBar() {
   const [showAll, setShowAll] = useState(false)
   const [showSuggestions, setShowSuggestions] = useState(false)
   const save = useMutation({
+    // Saves run one after another (each sends the whole list), so two quick changes can't land out of order.
+    scope: { id: 'save-roles' },
+    mutationKey: ['save-roles'],
     mutationFn: (include_keywords: string[]) => api.savePrefs({ ...prefs.data!, include_keywords }),
     // Show the change at once; the server rechecks just the jobs that mention the role (a second or two).
     onMutate: (include_keywords) => {
@@ -26,7 +29,8 @@ export default function RolesBar() {
     },
     onError: (_err, _roles, ctx) => ctx?.before && queryClient.setQueryData(['prefs'], ctx.before),
     onSuccess: (saved) => {
-      queryClient.setQueryData(['prefs'], saved)
+      // Another change still waiting: keep showing the newest list, not this older reply.
+      if (queryClient.isMutating({ mutationKey: ['save-roles'] }) <= 1) queryClient.setQueryData(['prefs'], saved)
       queryClient.invalidateQueries({ queryKey: ['role-suggestions'] })
       // The feed is up to date as soon as the save returns: reload it now.
       ;['jobs', 'fresh-counts'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
@@ -38,6 +42,7 @@ export default function RolesBar() {
   const extra = (suggestions.data ?? []).length
 
   if (!prefs.data) return null
+  const saveError = save.isError ? `Couldn't save your roles: ${(save.error as Error).message}` : ''
   return (
     <div className="rounded-2xl bg-gradient-to-r from-brand-50/80 to-fuchsia-50/40 p-3 ring-1 ring-brand-100">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -107,6 +112,7 @@ export default function RolesBar() {
           ))}
         </div>
       )}
+      {saveError && <p className="mt-2 text-xs text-rose-700">{saveError}</p>}
     </div>
   )
 }

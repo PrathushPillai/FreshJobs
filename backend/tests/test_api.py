@@ -856,3 +856,17 @@ def test_narrowed_search_keeps_results_in_every_sort(client, session, monkeypatc
     after = client.get("/api/jobs", params={**params, "limit": 49}).json()
     assert before["items"] and after["total"] == before["total"]
     assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]
+
+
+def test_role_suggestions_are_warmed_for_each_users_own_roles(client, session):
+    """The Roles bar asks with the person's own roles; warming only the combined list left each person's first
+    load after a restart counting from scratch (10 s)."""
+    from app import main
+    from app.models import UserPrefs
+
+    session.add(UserPrefs(user_id=None, include_keywords=["Data Analyst", "qa engineer"], exclude_keywords=[]))
+    session.commit()
+    main._suggestion_cache.clear()
+    main._warm_suggestions()
+    assert ("data analyst", "qa engineer") in main._suggestion_cache
+    assert not main._suggestions_refreshing

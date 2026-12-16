@@ -50,6 +50,7 @@ export function AlertsCard() {
   const queryClient = useQueryClient()
   const settings = useQuery({ queryKey: ['alert-settings'], queryFn: api.alertSettings })
   const [preview, setPreview] = useState(false)
+  const [dragScore, setDragScore] = useState<number | null>(null) // the slider while it moves (saved on release)
   const save = useMutation({
     mutationFn: api.saveAlertSettings,
     onSuccess: (data) => queryClient.setQueryData(['alert-settings'], data),
@@ -114,17 +115,18 @@ export function AlertsCard() {
           <div>
             <p className="mb-1 flex items-baseline justify-between text-sm font-semibold text-slate-700">
               Only strong resume matches
-              <span className="font-display text-brand-700">{s.alert_min_score ? `${s.alert_min_score}%+` : 'Any'}</span>
+              <span className="font-display text-brand-700">{(dragScore ?? s.alert_min_score) ? `${dragScore ?? s.alert_min_score}%+` : 'Any'}</span>
             </p>
             <input
               type="range"
               min={0}
               max={90}
               step={5}
-              defaultValue={s.alert_min_score ?? 0}
-              onMouseUp={(e) => set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null })}
-              onKeyUp={(e) => set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null })}
-              onTouchEnd={(e) => set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null })}
+              value={dragScore ?? s.alert_min_score ?? 0}
+              onChange={(e) => setDragScore(Number(e.target.value))}
+              onMouseUp={(e) => { set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null }); setDragScore(null) }}
+              onKeyUp={(e) => { if (e.key.startsWith('Arrow') || ['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) { set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null }); setDragScore(null) } }}
+              onTouchEnd={(e) => { set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null }); setDragScore(null) }}
               className="w-full accent-brand-600"
               aria-label="Minimum resume match"
             />
@@ -214,6 +216,13 @@ export function PhoneNotificationsCard() {
   const queryClient = useQueryClient()
   const status = useQuery({ queryKey: ['push-status'], queryFn: api.pushStatus })
   const [endpoint, setEndpoint] = useState<string | null>(null)
+  const [endpointKey, setEndpointKey] = useState<string | null>(null)
+  useEffect(() => {
+    // the same short hash the server lists per device, so "On for this device" means this browser
+    if (!endpoint || !crypto?.subtle) return setEndpointKey(null)
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)).then((b) =>
+      setEndpointKey([...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 16)))
+  }, [endpoint])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
@@ -283,7 +292,7 @@ export function PhoneNotificationsCard() {
   }
 
   if (!s) return <Card icon="📱" title="Phone notifications"><div className="skeleton h-20" /></Card>
-  const here = !!endpoint && s.devices.length > 0
+  const here = !!endpointKey && s.devices.some((d) => d.endpoint_key === endpointKey)
   const on = s.push_alerts && s.devices.length > 0
 
   return (
@@ -432,6 +441,7 @@ function DeleteAccount() {
 const REASON_LABELS: Record<string, string> = {
   not_interested: 'Not interested',
   not_a_fit: 'Not a fit',
+  not_it: 'Not an IT job',
   location: 'Wrong location',
   seniority: 'Wrong level',
   applied: 'Applied elsewhere',

@@ -289,7 +289,12 @@ export function TailorPanel({ jobId }: { jobId: number }) {
     const msg = (fit.error as Error).message
     return msg.includes('Upload a resume') ? (
       <Box><p className="text-sm text-slate-600">Upload your resume in <span className="font-semibold">My profile</span> to see how it fits this job and tailor it.</p></Box>
-    ) : null
+    ) : (
+      <Box>
+        <p className="text-sm text-rose-700">Couldn't check your resume against this job: {msg}</p>
+        <button onClick={() => void fit.refetch()} className="mt-2 rounded-full px-3 py-1 text-xs font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50">Try again</button>
+      </Box>
+    )
   }
   const f = fit.data
   const result = tailor.data ?? f.tailored
@@ -321,7 +326,7 @@ export function TailorPanel({ jobId }: { jobId: number }) {
         </div>
       )}
       {tailor.isError && <p className="text-sm text-rose-700">{(tailor.error as Error).message}</p>}
-      {result && <TailorResult t={result} onRedo={left === 0 ? undefined : () => tailor.mutate()} redoing={tailor.isPending} />}
+      {result && <TailorResult key={result.at} t={result} onRedo={left === 0 ? undefined : () => tailor.mutate()} redoing={tailor.isPending} />}
     </Box>
   )
 }

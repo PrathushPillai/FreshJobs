@@ -152,18 +152,21 @@ def _clean_resume(r: dict) -> dict:
     def strs(v) -> list[str]:
         return [s(x) for x in (v or []) if str(x or "").strip()][:60] if isinstance(v, list) else []
 
-    c = r.get("contact") or {}
+    def rows(v, n: int) -> list[dict]:  # a list of sections; anything else (a number, a string, an object) is none
+        return [x for x in v[:n] if isinstance(x, dict)] if isinstance(v, list) else []
+
+    c = r.get("contact") if isinstance(r.get("contact"), dict) else {}
     return {
         "contact": {"name": s(c.get("name")), "email": s(c.get("email")), "phone": s(c.get("phone")),
                     "location": s(c.get("location")), "links": strs(c.get("links"))},
         "summary": s(r.get("summary")),
         "experience": [{k: s(e.get(k)) for k in ("title", "company", "location", "start", "end")} | {"bullets": strs(e.get("bullets"))}
-                       for e in (r.get("experience") or [])[:30] if isinstance(e, dict)],
+                       for e in rows(r.get("experience"), 30)],
         "projects": [{k: s(p.get(k)) for k in ("name", "detail")} | {"bullets": strs(p.get("bullets"))}
-                     for p in (r.get("projects") or [])[:30] if isinstance(p, dict)],
+                     for p in rows(r.get("projects"), 30)],
         "education": [{k: s(e.get(k)) for k in ("degree", "school", "location", "start", "end", "detail")}
-                      for e in (r.get("education") or [])[:10] if isinstance(e, dict)],
-        "skills": [{"group": s(g.get("group")), "items": strs(g.get("items"))} for g in (r.get("skills") or [])[:20] if isinstance(g, dict)],
+                      for e in rows(r.get("education"), 10)],
+        "skills": [{"group": s(g.get("group")), "items": strs(g.get("items"))} for g in rows(r.get("skills"), 20)],
         "certifications": strs(r.get("certifications")),
     }
 

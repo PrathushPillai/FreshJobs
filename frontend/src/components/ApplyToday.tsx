@@ -105,6 +105,8 @@ function PickCard({ pick }: { pick: ApplyPick }) {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['apply-today'] })
     void queryClient.invalidateQueries({ queryKey: ['applications'] })
+    void queryClient.invalidateQueries({ queryKey: ['jobs'] })  // an applied job leaves the Feed
+    void queryClient.invalidateQueries({ queryKey: ['status'] })
   }
   const done = useMutation({ mutationFn: () => api.applyDone(pick.id), onSuccess: refresh })
   const skip = useMutation({ mutationFn: (r: string) => api.applySkip(pick.id, r), onSuccess: refresh })
@@ -160,8 +162,8 @@ function PickCard({ pick }: { pick: ApplyPick }) {
           </a>
           {pick.status === 'ready' && (
             <span className="inline-flex overflow-hidden rounded-xl text-sm font-medium text-brand-700 ring-1 ring-brand-200">
-              <a href={`/api/apply/picks/${pick.id}/resume?format=pdf`} className="px-3 py-1.5 hover:bg-brand-50">⬇ Resume for this job (PDF)</a>
-              <a href={`/api/apply/picks/${pick.id}/resume`} className="border-l border-brand-200 px-2.5 py-1.5 hover:bg-brand-50" title="Word file">.docx</a>
+              <a href={`/api/apply/picks/${pick.id}/resume?format=pdf`} download className="px-3 py-1.5 hover:bg-brand-50">⬇ Resume for this job (PDF)</a>
+              <a href={`/api/apply/picks/${pick.id}/resume`} download className="border-l border-brand-200 px-2.5 py-1.5 hover:bg-brand-50" title="Word file">.docx</a>
             </span>
           )}
           <button onClick={() => done.mutate()} disabled={done.isPending} className="rounded-xl px-3 py-1.5 text-sm font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50">

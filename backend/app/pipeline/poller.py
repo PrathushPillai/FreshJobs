@@ -65,6 +65,17 @@ def _ai_rescued(session: Session, title: str) -> bool:
         return False
 
 
+def _reported_not_it(session: Session, title: str) -> bool:
+    """Whether the admin reported this title "Not an IT job" (cached; never fails a save)."""
+    from app.pipeline import ai_titles
+
+    try:
+        with session.no_autoflush:
+            return ai_titles.reported(session, title)
+    except Exception:
+        return False
+
+
 def _ai_rejected(session: Session, title: str) -> bool:
     """Whether the nightly AI review called this "could be IT" title clearly not IT (cached; never fails a save)."""
     from app.pipeline import ai_titles
@@ -124,6 +135,8 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
             job.it_role = "other"  # a vague title on a store/plant chain's board (pipeline/store_boards)
         elif job.it_role == "edge" and _ai_rejected(session, job.title):
             job.it_role = "other"  # the nightly AI review called this title clearly not IT
+        if job.it_role != "other" and _reported_not_it(session, job.title):
+            job.it_role = "other"  # the admin reported this title "Not an IT job" in the Feed
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
     if job.pay_source != "ats" and job.description:  # the ATS's own pay field wins over the text
         if found := stated_pay(job.description):

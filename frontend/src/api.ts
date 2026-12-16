@@ -325,6 +325,7 @@ export interface AdminOverview {
   recruiter_lookups_24h: number
   last_poll: { finished_at: string | null; sources: number | null; errors: number | null; new_jobs: number | null } | null
   problems: AdminEvent[]
+  reports?: AdminEvent[]
 }
 
 export interface AdminUser {
@@ -737,7 +738,7 @@ export const api = {
       body: JSON.stringify({ how, contact }),
     }),
   hideJob: (id: number, reason: string, employer = false) =>
-    request<{ job_id: number; reason: string; employer: boolean; company: string; tracked: boolean; suggest: FeedRuleSuggestion | null }>(`/api/jobs/${id}/hide`, {
+    request<{ job_id: number; reason: string; employer: boolean; company: string; tracked: boolean; hidden_same_title?: number; suggest: FeedRuleSuggestion | null }>(`/api/jobs/${id}/hide`, {
       method: 'POST',
       body: JSON.stringify({ reason, employer }),
     }),
@@ -959,6 +960,7 @@ export interface PushDevice {
   created_at: string
   last_ok_at: string | null
   endpoint_host: string | null
+  endpoint_key?: string
 }
 
 export interface PushStatus {

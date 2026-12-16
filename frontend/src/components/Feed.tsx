@@ -230,6 +230,9 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
   return (
     <li
       onClick={onSelect}
+      tabIndex={0}
+      aria-current={selected || undefined}
+      onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onSelect() } }}
       style={{ animationDelay: `${Math.min(index, 10) * 30}ms` }}
       className={`group relative animate-rise cursor-pointer overflow-hidden rounded-2xl bg-white p-4 transition duration-200 ${
         selected
@@ -430,7 +433,8 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const filters = views[views.view]
   const setFilters = (update: Filters | ((f: Filters) => Filters)) =>
     setViews((v) => ({ ...v, [v.view]: { ...(typeof update === 'function' ? update(v[v.view]) : update), for_you: v.view === 'forYou' } }))
-  const setView = (forYouView: boolean) => setViews((v) => ({ ...v, view: forYouView ? 'forYou' : 'all' }))
+  // Switching views drops an Ask's Undo: it holds the other view's filters.
+  const setView = (forYouView: boolean) => { setAsked(null); setViews((v) => ({ ...v, view: forYouView ? 'forYou' : 'all' })) }
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<number | null>(null)
   // The two-pane view's detail panel starts from its top for every job it shows.

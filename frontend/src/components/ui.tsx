@@ -261,6 +261,7 @@ export function Toaster() {
 const REMOVE_REASONS: [string, string][] = [
   ['not_interested', 'Not interested'],
   ['not_a_fit', "Not a fit for me"],
+  ['not_it', 'Not an IT job'],
   ['location', 'Wrong location'],
   ['seniority', 'Wrong level'],
   ['applied', 'Already applied elsewhere'],
@@ -272,7 +273,7 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   // Where the menu floats: fixed to the screen, so a card's rounded clipping can't cut it off.
-  const [at, setAt] = useState<{ bottom: number; left: number } | null>(null)
+  const [at, setAt] = useState<{ bottom?: number; top?: number; left: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -282,9 +283,12 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
       if (!ref.current?.contains(t) && !menu.current?.contains(t)) setOpen(false)
     }
     const away = () => setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('keydown', esc)
     document.addEventListener('mousedown', close)
     window.addEventListener('scroll', away, true)
     return () => {
+      document.removeEventListener('keydown', esc)
       document.removeEventListener('mousedown', close)
       window.removeEventListener('scroll', away, true)
     }
@@ -292,7 +296,9 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
   const toggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect()
     // right-aligned to the button, kept inside the screen (the menu is 256 px wide)
-    setAt({ bottom: window.innerHeight - r.top + 8, left: Math.min(Math.max(8, r.right - 256), window.innerWidth - 264) })
+    const left = Math.min(Math.max(8, r.right - 256), window.innerWidth - 264)
+    // above the button when there's room for the ~330 px menu, else below it (the job panel's header sits high)
+    setAt(r.top > 340 ? { bottom: window.innerHeight - r.top + 8, left } : { top: r.bottom + 8, left })
     setOpen(!open)
   }
   const refresh = () => {
@@ -300,6 +306,7 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
     void queryClient.invalidateQueries({ queryKey: ['job', job.id] })
     void queryClient.invalidateQueries({ queryKey: ['hidden'] })
     void queryClient.invalidateQueries({ queryKey: ['apply-today'] })
+    void queryClient.invalidateQueries({ queryKey: ['applications'] })
   }
   const hide = useMutation({
     mutationFn: ({ reason, employer }: { reason: string; employer: boolean }) => api.hideJob(job.id, reason, employer),
@@ -309,7 +316,11 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
       const s = r.suggest
       const text = r.employer
         ? `Removed every ${r.company} job from your feed.`
-        : r.tracked
+        : r.reason === 'not_it'
+          ? r.hidden_same_title
+            ? `Thanks. Hidden for everyone: ${r.hidden_same_title} open job${r.hidden_same_title === 1 ? '' : 's'} with this title, and later ones.`
+            : "Thanks, reported. It's gone from your feed, and we'll fix jobs like it."
+          : r.tracked
           ? 'Removed, and added to your tracker as applied.'
           : s
             ? `Removed. ${s.text}`
@@ -336,6 +347,7 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
     <div ref={ref} className="relative" onClick={(e) => e.stopPropagation()}>
       <button
         onClick={toggle}
+        aria-expanded={open}
         title="Remove from my feed"
         aria-label="Remove from my feed"
         className={
@@ -348,7 +360,7 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
       </button>
       {open && at && createPortal(
         // On the page itself: a card's animation (a transform) would make "fixed" relative to the card.
-        <div ref={menu} onClick={(e) => e.stopPropagation()} style={{ bottom: at.bottom, left: at.left }} className="fixed z-50 w-64 rounded-2xl bg-white p-1.5 text-sm shadow-2xl ring-1 ring-slate-200">
+        <div ref={menu} onClick={(e) => e.stopPropagation()} style={{ bottom: at.bottom, top: at.top, left: at.left }} className="fixed z-50 max-h-[80vh] w-64 overflow-y-auto rounded-2xl bg-white p-1.5 text-sm shadow-2xl ring-1 ring-slate-200">
           <p className="px-2.5 py-1.5 text-xs font-semibold text-slate-500">Remove from my feed because…</p>
           {REMOVE_REASONS.map(([k, label]) => (
             <button
@@ -512,7 +524,7 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
               : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:ring-slate-300'
         }`}
       >
-        <button onClick={toggle} className={`flex items-center gap-1.5 py-1.5 pl-3.5 ${clearable ? 'pr-1.5' : 'pr-3'} ${active ? 'hover:bg-white/10' : 'hover:bg-slate-50'}`}>
+        <button onClick={toggle} aria-expanded={open} className={`flex items-center gap-1.5 py-1.5 pl-3.5 ${clearable ? 'pr-1.5' : 'pr-3'} ${active ? 'hover:bg-white/10' : 'hover:bg-slate-50'}`}>
           {label}
           {!clearable && (
             <svg viewBox="0 0 20 20" className={`h-3.5 w-3.5 opacity-60 transition ${open ? 'rotate-180' : ''}`} fill="currentColor" aria-hidden>

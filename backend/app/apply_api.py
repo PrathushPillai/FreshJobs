@@ -26,7 +26,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 from app import apply_answers, apply_queue, resume_ats
 from app.activity import record
 from app.auth import current_user, viewing_as
-from app.db import get_session
+from app.db import INT64_MAX, get_session
 from app.models import (Activity, ApplyAnswers, ApplyPick, Application, Company, ExtensionToken, Job,
                         ResumeTailoring, User)
 from app.pipeline.alerts import EASTERN
@@ -126,7 +126,7 @@ def apply_prepare(request: Request, session: Session = Depends(get_session), use
 
 
 class PickIn(BaseModel):
-    job_id: int
+    job_id: int = Field(ge=1, le=INT64_MAX)
 
 
 @router.post("/api/apply/picks")
@@ -424,7 +424,7 @@ class ExtQuestion(BaseModel):
 
 class ExtAnswersIn(BaseModel):
     url: str = Field(default="", max_length=2000)
-    job_id: int | None = None
+    job_id: int | None = Field(None, ge=1, le=INT64_MAX)
     questions: list[ExtQuestion] = Field(default_factory=list, max_length=150)
 
 
@@ -454,7 +454,7 @@ def ext_answers(body: ExtAnswersIn, session: Session = Depends(get_session), use
 
 
 @router.get("/api/ext/resume")
-def ext_resume(job_id: int | None = None, format: Literal["docx", "pdf"] = "docx",
+def ext_resume(job_id: int | None = Query(None, ge=1, le=INT64_MAX), format: Literal["docx", "pdf"] = "docx",
                session: Session = Depends(get_session), user: User = Depends(ext_user)):
     got = _resume_file(session, user, job_id, format)
     if not got:
@@ -465,7 +465,7 @@ def ext_resume(job_id: int | None = None, format: Literal["docx", "pdf"] = "docx
 
 class ExtResultIn(BaseModel):
     url: str = Field(default="", max_length=2000)
-    job_id: int | None = None
+    job_id: int | None = Field(None, ge=1, le=INT64_MAX)
     filled: int = 0
     missing: list[str] = Field(default_factory=list, max_length=100)
     submitted: bool = False

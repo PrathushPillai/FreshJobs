@@ -441,12 +441,13 @@ async function pickFromCombobox(el, value) {
     say('Everything is answered. Sending in 10 seconds… (close this tab to stop)')
     await sleep(10000)
     reported = true // the submit listener must not report this one as yours
+    await send({ type: 'pendingSubmit', result: { url: location.href, job_id: jobId, filled, missing: [], auto: true, stopped: '' } })
     submit.click()
     for (let i = 0; i < 40; i++) {
       await sleep(500)
       const c = challengeShowing()
       if (c) return finish(auto, { filled, submitted: false, stopped: `${c} appeared after Submit; it's yours to finish` })
-      if (CONFIRMED.test(document.body.innerText.slice(0, 20000)) || /confirmation|thank|success/i.test(location.pathname)) {
+      if (confirmedHere()) {
         return finish(auto, { filled, submitted: true, confirmed: true })
       }
     }
@@ -461,8 +462,13 @@ async function pickFromCombobox(el, value) {
     )
   }
 
+  function confirmedHere() {
+    return CONFIRMED.test(document.body.innerText.slice(0, 20000)) || /confirmation|thank|success/i.test(location.pathname)
+  }
+
   async function finish(auto, result) {
     const body = { url: location.href, job_id: jobId, filled: 0, missing: [], submitted: false, confirmed: false, auto, stopped: '', ...result }
+    await send({ type: 'clearPending' })
     if (auto) {
       reported = true
       await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
@@ -475,19 +481,50 @@ async function pickFromCombobox(el, value) {
 
   // When you press Submit yourself: tell FreshJobs (the job goes in your tracker as applied) and, if you ticked
   // "remember", send the answers you typed where FreshJobs had none. Visa answers are never learned.
+  let watching = false
   async function onUserSubmit() {
-    if (reported || !questions.length) return
-    reported = true
+    if (reported || watching || !questions.length) return
+    watching = true // the click and the form's submit event both arrive: watch once
     const learned = rememberBox?.checked
       ? leftBlank
           .filter((q) => q.filled())
           .map((q) => ({ label: q.label, value: currentValue(q) }))
           .filter((x) => x.value && !/sponsor|visa|authori[sz]ed|citizen/i.test(x.label))
       : []
-    await send({
-      type: 'api', path: '/api/ext/result', method: 'POST',
-      body: { url: location.href, job_id: jobId, filled: questions.length - leftBlank.length, missing: [], submitted: true, confirmed: false, auto: false, stopped: '', learned },
-    })
+    const body = { url: location.href, job_id: jobId, filled: questions.length - leftBlank.length, missing: [], submitted: true, confirmed: true, auto: false, stopped: '', learned }
+    // If the confirmation is a new page (Lever's /thanks), the next page reports it from the background's note.
+    await send({ type: 'pendingSubmit', result: body })
+    for (let i = 0; i < 40 && !reported; i++) {
+      await sleep(500)
+      if (reported) break
+      if (confirmedHere()) {
+        reported = true
+        await send({ type: 'clearPending' })
+        await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+        return
+      }
+    }
+    watching = false // not confirmed here (a field error?): a second Submit is watched again
+  }
+
+  // A page that loaded after a Submit (a confirmation page, or the form again with an error).
+  async function afterSubmit() {
+    const p = await send({ type: 'takePending' })
+    if (!p) return false
+    for (let i = 0; i < 10 && !confirmedHere(); i++) await sleep(500)
+    if (confirmedHere()) {
+      const body = { ...p, url: location.href, submitted: true, confirmed: true }
+      await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+      if (p.auto) await send({ type: 'trialDone', result: body })
+      return true
+    }
+    if (p.auto) {
+      const body = { ...p, url: location.href, submitted: false, stopped: 'no confirmation from the employer after Submit; check the tab' }
+      await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+      await send({ type: 'trialDone', result: body })
+      return true
+    }
+    return false
   }
 
   function currentValue(q) {
@@ -516,7 +553,9 @@ async function pickFromCombobox(el, value) {
   // --- start --------------------------------------------------------------------------------------------------
 
   async function start() {
-    for (let i = 0; i < 30 && !isApplicationPage(); i++) await sleep(500) // single-page apps draw the form late
+    if (await afterSubmit()) return
+    // single-page apps draw the form late, and Ashby opens it from a tab without loading a page: keep watching
+    for (let i = 0; i < 1800 && !isApplicationPage(); i++) await sleep(i < 30 ? 500 : 2000)
     if (!isApplicationPage()) return
     for (let i = 0; i < 20 && !document.querySelector('form input, form textarea'); i++) await sleep(500)
     const me = await send({ type: 'whoami' })

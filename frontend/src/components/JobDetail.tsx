@@ -154,7 +154,11 @@ function NotItNote({ id }: { id: number }) {
 }
 
 export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawer?: boolean }) {
-  const job = useQuery({ queryKey: ['job', id], queryFn: () => api.job(id) })
+  const job = useQuery({
+    queryKey: ['job', id],
+    queryFn: () => api.job(id),
+    retry: (n, e) => n < 2 && !/not found|404/i.test(e instanceof Error ? e.message : ''),  // a deleted job: say so at once
+  })
   const [tab, setTab] = useState<Tab>('job')
   const [tabFor, setTabFor] = useState(id)
   if (tabFor !== id) {
@@ -185,7 +189,10 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
     queryKey: ['describe', id],
     queryFn: async () => {
       const got = await api.describe(id)
-      if (got.description) queryClient.setQueryData(['job', id], (old: JobDetailType | undefined) => (old ? { ...old, description: got.description! } : old))
+      if (got.description) {
+        queryClient.setQueryData(['job', id], (old: JobDetailType | undefined) => (old ? { ...old, description: got.description! } : old))
+        void queryClient.invalidateQueries({ queryKey: ['outreach', id] })  // its "description hasn't loaded" note
+      }
       return got
     },
     enabled: needsDescription,
@@ -209,7 +216,21 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
       </div>
     )
   }
-  if (!j) return null
+  if (!j) {
+    // A link to a job since deleted, a 404, or the server busy: say so rather than an empty panel.
+    const gone = job.error instanceof Error && /not found|404/i.test(job.error.message)
+    return (
+      <div className={`rounded-2xl bg-slate-50 p-6 text-center text-sm text-slate-600 ring-1 ring-slate-200 ${inDrawer ? "mt-12" : ""}`}>
+        <p className="font-semibold text-slate-800">{gone ? 'This job is no longer here.' : "Couldn't load this job."}</p>
+        <p className="mt-1">{gone ? 'It was closed and removed. Pick another job from the list.' : (job.error as Error | null)?.message ?? 'Try again in a moment.'}</p>
+        {!gone && (
+          <button onClick={() => void job.refetch()} className="mt-3 rounded-full bg-brand-600 px-4 py-1.5 font-semibold text-white hover:bg-brand-700">
+            Try again
+          </button>
+        )}
+      </div>
+    )
+  }
   const closed = !!j.closed_at || closedNow
   const role = j.h1b_roles?.match
   const vsH1b = payVsH1b(j, role)

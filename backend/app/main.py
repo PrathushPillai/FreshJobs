@@ -24,7 +24,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app.config import settings
-from app.db import SessionLocal, engine, get_session, indexed_by, init_db, is_sqlite
+from app.db import INT64_MAX, SessionLocal, engine, get_session, indexed_by, init_db, is_sqlite
 from app.everify import lookup as everify_lookup
 from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
@@ -250,7 +250,16 @@ async def lifespan(app: FastAPI):
         lanes.stop_workers()
 
 
-app = FastAPI(title="Job Portal", lifespan=lifespan, dependencies=[Depends(require_login)],
+def ids_in_range(request: Request) -> None:
+    """App-wide: a numeric path id too big for the database names nothing (404). Binding it raised
+    OverflowError, a 500, on every route with an id ({job_id}, {app_id}, {user_id}, ...)."""
+    for value in request.path_params.values():
+        digits = str(value).strip().lstrip("+-")
+        if digits.isdigit() and (len(digits) > 19 or int(digits) > INT64_MAX):
+            raise HTTPException(404, "not found")
+
+
+app = FastAPI(title="Job Portal", lifespan=lifespan, dependencies=[Depends(ids_in_range), Depends(require_login)],
               # The automatic API pages (/docs, /openapi.json) show every route: off unless API_DOCS=true.
               docs_url="/docs" if settings.api_docs else None, redoc_url=None,
               openapi_url="/openapi.json" if settings.api_docs else None)
@@ -590,7 +599,7 @@ class ApplicationOut(BaseModel):
 
 
 class ApplicationIn(BaseModel):
-    job_id: int | None = None
+    job_id: int | None = Field(None, ge=1, le=INT64_MAX)
     company: str | None = None
     title: str | None = None
     url: str = ""
@@ -861,7 +870,7 @@ def list_jobs(
     cities: list[str] = Query([]),
     include_unplaced_remote: bool = True,
     exp_levels: list[str] = Query([]),
-    max_years: int | None = None,
+    max_years: int | None = Query(None, ge=0, le=100),
     remote_only: bool = False,
     sponsors_only: bool = False,
     sponsor_likely: str | None = None,  # "likely": likely only; "possible": likely or possible (sponsor_likelihood)
@@ -882,11 +891,12 @@ def list_jobs(
     hide_removed: bool = True,
     pay_stated: bool = False,  # only jobs whose posting states pay
     min_pay: int | None = Query(None, ge=0, le=2_000_000),  # ... reaching at least this a year (top of the range)
-    since_hours: float | None = None,
-    posted_within_hours: float | None = None,
-    company_id: int | None = None,
+    # Bounded: NaN, infinity or a 30-digit number used to fail converting to a time span or binding (500).
+    since_hours: float | None = Query(None, ge=0, le=24 * 366 * 30),
+    posted_within_hours: float | None = Query(None, ge=0, le=24 * 366 * 30),
+    company_id: int | None = Query(None, ge=0, le=INT64_MAX),
     limit: int = Query(50, le=200),
-    offset: int = 0,
+    offset: int = Query(0, ge=0, le=1_000_000),
     fresh_counts: bool = False,  # instead of a page: how many matches were posted in the last 1, 6, 24 hours
 ):
     if q.strip() and not re.search(r"\w", q):
@@ -1559,7 +1569,9 @@ def update_application(app_id: int, body: ApplicationPatch, session: Session = D
     if app_ is None or app_.user_id != user.id:
         raise HTTPException(404, "application not found")
     _check_status(body.status)
-    changes = body.model_dump(exclude_unset=True)
+    # Status, notes and contact can't be null in the table: a null there means "leave as is".
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items()
+               if v is not None or k in ("applied_at", "follow_up_on")}
     if changes.get("status") not in (None, "saved") and app_.applied_at is None and "applied_at" not in changes:
         changes["applied_at"] = datetime.now(timezone.utc)
     if "status" in changes and "follow_up_on" not in changes:
@@ -1662,6 +1674,12 @@ async def add_company_from_url(body: CareersUrlIn, session: Session = Depends(ge
     url = body.url.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    try:
+        host = httpx.URL(url).host
+    except (httpx.InvalidURL, ValueError):
+        host = ""
+    if not host or "." not in host:
+        raise HTTPException(400, "That doesn't look like a web address.")
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         try:
             found = await detect_from_page(client, url)
@@ -1672,7 +1690,7 @@ async def add_company_from_url(body: CareersUrlIn, session: Session = Depends(ge
                         found = ("website", url)
                 except (httpx.HTTPError, ValueError):
                     pass
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:  # ValueError: a redirect to a junk address
             raise HTTPException(400, f"Couldn't open that page ({type(e).__name__}).")
     if found is None:
         raise HTTPException(
@@ -1775,11 +1793,18 @@ def _refresh_suggestions(roles: list[str]) -> None:
 
 
 def _warm_suggestions() -> None:
-    """Count the suggestions for the user's own roles ahead of time (startup, after each fast poll)."""
+    """Count the suggestions ahead of time (startup, after each fast poll) for every user's own role list: the
+    Roles bar asks with the person's own roles, so warming only everyone's roles combined left each person's
+    first load after a restart counting from scratch (10-11 s, 2026-12-15)."""
+    from app.models import UserPrefs
+
     with SessionLocal() as s:
-        roles = [r.strip().lower() for r in get_prefs(s).include_keywords if r.strip()]
-    if roles:
-        _refresh_suggestions(roles)
+        lists = {tuple(sorted({r.strip().lower() for r in (p or []) if r.strip()}))
+                 for p in s.scalars(select(UserPrefs.include_keywords))}
+    for roles in sorted(lists, key=len):
+        if roles and roles not in _suggestions_refreshing:
+            _suggestions_refreshing.add(roles)
+            _refresh_suggestions(list(roles))
 
 
 def _compute_suggestions(session: Session, picked: set[str]) -> list[dict]:
@@ -1810,14 +1835,19 @@ class ResumeIn(BaseModel):
 
 
 class ProfileIn(BaseModel):
-    skills: list[str] | None = None
-    years: float | None = None
-    degree: str | None = None
-    target_roles: list[str] | None = None
+    # Bounded like the form (years 0-60, short labels): an infinite or NaN years value was saved and then broke
+    # every later answer ("Out of range float values are not JSON compliant").
+    skills: list[str] | None = Field(None, max_length=500)
+    years: float | None = Field(None, ge=0, le=60)
+    degree: str | None = Field(None, max_length=20)
+    target_roles: list[str] | None = Field(None, max_length=100)
     needs_sponsorship: bool | None = None
-    visa_status: str | None = None
+    visa_status: str | None = Field(None, max_length=30)
     opt_end: date | None = None
-    locations: list[str] | None = None
+    locations: list[str] | None = Field(None, max_length=100)
+
+
+_PROFILE_NULLABLE = ("years", "opt_end")  # null clears these; for the rest null means "leave as is"
 
 
 _SITUATION = ("needs_sponsorship", "visa_status", "opt_end", "locations")  # profile fields that need no resume
@@ -1899,7 +1929,7 @@ def upload_resume(body: ResumeIn, session: Session = Depends(get_session), user:
 def update_profile(body: ProfileIn, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Correct what was read from the resume, or set visa status and places; the feed is rescored."""
     profile = get_profile(session, user.id)
-    changes = body.model_dump(exclude_unset=True)
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None or k in _PROFILE_NULLABLE}
     if not profile or not profile.resume_text:
         # Visa status, sponsorship need, OPT end and places don't need a resume (a student may have none yet);
         # what's read from a resume does.

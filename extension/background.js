@@ -124,6 +124,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       return reply({ auto: !!mine, pick: mine ? trial.picks[trial.index] : null })
     }
     if (msg.type === 'trialDone') return reply(await trialDone(sender.tab?.id, msg.result))
+    // A Submit waiting for the employer's confirmation, per tab, for 3 minutes: the confirmation may be a new page.
+    if (msg.type === 'pendingSubmit' && sender.tab) {
+      const { pending = {} } = await chrome.storage.local.get('pending')
+      pending[sender.tab.id] = { ...msg.result, at: Date.now() }
+      await chrome.storage.local.set({ pending })
+      return reply(true)
+    }
+    if ((msg.type === 'takePending' || msg.type === 'clearPending') && sender.tab) {
+      const { pending = {} } = await chrome.storage.local.get('pending')
+      const p = pending[sender.tab.id]
+      delete pending[sender.tab.id]
+      await chrome.storage.local.set({ pending })
+      return reply(msg.type === 'takePending' && p && Date.now() - p.at < 180_000 ? p : null)
+    }
     if (msg.type === 'startTrial') return reply(await startTrial())
     if (msg.type === 'stopTrial') return reply(await stopTrial(msg.reason))
     if (msg.type === 'trialState') return reply(await trialState())

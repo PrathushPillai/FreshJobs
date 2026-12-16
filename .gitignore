@@ -17,3 +17,6 @@ CLAUDE.md
 deploy/README.md
 backend/data/visa_eval_groq_*.json
 cloudflare-verified-bot-application.md
+
+# web-push signing key (private; made by app/webpush.py next to the database)
+vapid.json

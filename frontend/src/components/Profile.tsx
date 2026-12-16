@@ -185,7 +185,7 @@ export default function Profile({ onSeeMatches }: { onSeeMatches: () => void }) 
   const refreshAll = (data: ProfileData) => {
     setWatchUntil(Date.now() + WATCH_MS)
     queryClient.setQueryData(['profile'], data)
-    ;['jobs', 'fresh-counts', 'job', 'top-matches', 'resumeAts', 'resumeFit'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
+    ;['jobs', 'fresh-counts', 'job', 'top-matches', 'resumeAts', 'resumeFit', 'matches', 'apply-today'].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }))
   }
   const upload = useMutation({
     mutationFn: async (file: File) => api.uploadResume(file.name, await toBase64(file)),

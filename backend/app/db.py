@@ -7,6 +7,9 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from app.config import settings
 
 is_sqlite = settings.database_url.startswith("sqlite")
+# The biggest integer SQLite (and Postgres bigint) stores: a bigger id or number in a request can't match
+# anything, and binding it raised OverflowError (a 500), so request fields that reach a query are bounded by it.
+INT64_MAX = 2**63 - 1
 # 40 connections: three polling lanes, background refreshes and the API's worker threads all hold one at
 # once. With the default 15, slow requests used them all up and the rest of the site waited for one.
 engine = create_engine(

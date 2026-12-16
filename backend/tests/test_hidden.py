@@ -169,6 +169,9 @@ def test_already_applied_elsewhere_goes_in_the_tracker(client, session, now):  #
     assert got["tracked"] is True
     app_ = session.query(Application).filter(Application.job_id == jid).one()
     assert app_.status == "applied" and app_.applied_at is not None and app_.follow_up_on is not None
+    client.delete(f"/api/jobs/{jid}/hide")  # Undo takes the tracker row back out too
+    session.expire_all()
+    assert session.query(Application).filter(Application.job_id == jid).count() == 0
 
 
 def test_a_title_rule_is_never_a_single_word_or_part_of_the_users_own_role(client, session, now):  # noqa: F811
@@ -182,3 +185,58 @@ def test_a_title_rule_is_never_a_single_word_or_part_of_the_users_own_role(clien
     client.post(f"/api/jobs/{ids['Senior Engineer II']}/hide", json={"reason": "not_a_fit"})
     assert client.post(f"/api/jobs/{ids['Engineer III - Data']}/hide", json={"reason": "not_a_fit"}).json()["suggest"] is None
     assert client.post("/api/feed-rules", json={"kind": "title", "value": "engineer"}).status_code == 400
+
+
+def test_not_an_it_job_report_from_the_admin_hides_the_title_for_everyone_and_undo_restores(client, session, now):  # noqa: F811
+    from app.models import Job
+    from app.pipeline import ai_titles
+
+    beta = Company(name="Beta", ats="lever", slug="beta")
+    session.add(beta)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, beta, [], prefs, now - timedelta(hours=1))
+    process_company(session, beta, [nj("b1", "Production Planner", "Austin, TX"),
+                                    nj("b2", "production  planner", "Denver, CO"),
+                                    nj("b3", "Senior Production Planner", "Boston, MA")], prefs, now)
+    session.commit()
+    ai_titles._reset_cache()
+    jid = session.query(Job).filter_by(external_id="b1").one().id
+    session.query(Job).filter_by(external_id="b1").update({"it_role": "edge"})
+    session.query(Job).filter_by(external_id="b2").update({"it_role": "edge"})
+    session.query(Job).filter_by(external_id="b3").update({"it_role": "edge"})
+    session.commit()
+    got = client.post(f"/api/jobs/{jid}/hide", json={"reason": "not_it"}).json()  # the first account is the admin
+    assert got["reason"] == "not_it" and got["hidden_same_title"] == 2 and got["suggest"] is None
+    session.expire_all()
+    roles = {j.external_id: j.it_role for j in session.query(Job).filter(Job.company_id == beta.id)}
+    assert roles["b1"] == roles["b2"] == "other" and roles["b3"] == "edge"  # exactly that title, any case/spacing
+    act = session.query(Activity).filter_by(kind="it_role_reported").one()
+    assert "Production Planner" in act.detail and "hid 2" in act.detail
+    assert any(r["kind"] == "it_role_reported" for r in client.get("/api/admin/overview").json()["reports"])
+    # a later job with the title is hidden as it is saved
+    process_company(session, beta, [nj("b1", "Production Planner", "Austin, TX"),
+                                    nj("b2", "production  planner", "Denver, CO"),
+                                    nj("b3", "Senior Production Planner", "Boston, MA"),
+                                    nj("b4", "Production Planner", "Reno, NV")], prefs, now + timedelta(minutes=5))
+    session.commit()
+    assert session.query(Job).filter_by(external_id="b4").one().it_role == "other"
+    client.delete(f"/api/jobs/{jid}/hide")  # undo: the rules label them again
+    session.expire_all()
+    assert session.query(ai_titles.ProbeCache).filter(
+        ai_titles.ProbeCache.company_key.like("aip:%")).count() == 0
+
+
+def test_not_an_it_job_report_from_a_user_hides_it_for_them_and_reaches_the_admin(client, session):  # noqa: F811
+    from app.models import Job
+
+    jid = _id(client, "mainframe")
+    role = session.get(Job, jid).it_role
+    other = TestClient(app)
+    sign_up(other, "someone@example.com")
+    got = other.post(f"/api/jobs/{jid}/hide", json={"reason": "not_it"}).json()
+    assert got["hidden_same_title"] == 0
+    session.expire_all()
+    assert session.get(Job, jid).it_role == role  # nobody else's feed changes
+    assert session.query(Activity).filter_by(kind="it_role_reported").count() == 1
+    assert titles(client.get("/api/jobs", params={"q": "mainframe"})) == ["Mainframe Programmer"]

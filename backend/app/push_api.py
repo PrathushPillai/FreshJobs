@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -53,7 +54,9 @@ def _status(session: Session, user: User) -> dict:
                            .order_by(PushSubscription.created_at)).all()
     return {"push_alerts": bool(prefs.push_alerts), "quiet_nights": bool(prefs.push_quiet_nights),
             "devices": [{"id": s.id, "device": s.device or "A browser", "created_at": s.created_at,
-                         "last_ok_at": s.last_ok_at, "endpoint_host": urlsplit(s.endpoint).hostname} for s in subs]}
+                         "last_ok_at": s.last_ok_at, "endpoint_host": urlsplit(s.endpoint).hostname,
+                         # lets the page tell whether *this* browser is one of them (never the address itself)
+                         "endpoint_key": hashlib.sha256(s.endpoint.encode()).hexdigest()[:16]} for s in subs]}
 
 
 @router.get("/api/push/key")

@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 from app.activity import record
 from app.auth import admin_user, delete_account_data, make_token, VERIFY_HOURS
 from app.config import settings
-from app.db import get_session
+from app.db import INT64_MAX, get_session
 from app.models import Activity, Application, AuthSession, JobMatch, User, UserPrefs, UserProfile
 
 router = APIRouter(prefix="/api/admin")
 PROBLEMS = ("email_failed", "alert_failed", "login_locked")
+REPORTS = ("it_role_reported", "it_role_flagged", "job_reported")  # users telling us a job is labelled wrong or fake
 
 
 def _since(hours: int) -> datetime:
@@ -56,6 +57,8 @@ def overview(db: Session = Depends(get_session), _: User = Depends(admin_user)):
         Activity.at >= _since(24), Activity.user_id.is_not(None),
         Activity.kind.in_(("login", "signup", "resume_uploaded", "alerts_on", "password_changed")))) or 0
     problems = list(db.scalars(select(Activity).where(Activity.kind.in_(PROBLEMS)).order_by(Activity.id.desc()).limit(8)))
+    reports = list(db.scalars(select(Activity).where(Activity.kind.in_(REPORTS), Activity.at >= _since(24 * 14))
+                              .order_by(Activity.id.desc()).limit(10)))
     poll = _last_poll.get("fast") or {}
     return {
         "users": users,
@@ -76,6 +79,7 @@ def overview(db: Session = Depends(get_session), _: User = Depends(admin_user)):
         "last_poll": {"finished_at": poll.get("finished_at"), "sources": poll.get("sources"), "errors": poll.get("errors"),
                       "new_jobs": poll.get("new_jobs")} if poll else None,
         "problems": [_event(a, _emails(db, [p.user_id for p in problems])) for a in problems],
+        "reports": [_event(a, _emails(db, [r.user_id for r in reports])) for a in reports],
     }
 
 
@@ -120,8 +124,8 @@ def list_users(q: str = "", limit: int = Query(200, ge=1, le=1000), db: Session 
 
 
 @router.get("/activity")
-def activity(user_id: int | None = None, kind: str = "", problems: bool = False, limit: int = Query(100, ge=1, le=500),
-             before_id: int | None = None, db: Session = Depends(get_session), _: User = Depends(admin_user)):
+def activity(user_id: int | None = Query(None, ge=0, le=INT64_MAX), kind: str = "", problems: bool = False, limit: int = Query(100, ge=1, le=500),
+             before_id: int | None = Query(None, ge=0, le=INT64_MAX), db: Session = Depends(get_session), _: User = Depends(admin_user)):
     """The activity log, newest first: everything, one user's, one kind, or only problems."""
     stmt = select(Activity).order_by(Activity.id.desc()).limit(limit)
     if user_id is not None:

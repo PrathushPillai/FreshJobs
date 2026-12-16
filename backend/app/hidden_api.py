@@ -114,6 +114,9 @@ def suggest(session: Session, user: User, job: Job, reason: str) -> dict | None:
     return None
 
 
+APPLIED_NOTE = "Applied elsewhere (from Remove from my feed)"
+
+
 def _applied_elsewhere(session: Session, user: User, job: Job) -> None:
     from app.main import follow_up_after
 
@@ -122,14 +125,14 @@ def _applied_elsewhere(session: Session, user: User, job: Job) -> None:
     if app_ is None:
         session.add(Application(user_id=user.id, job_id=job.id, company=job.company_name or "", title=job.title,
                                 url=job.url or "", location=job.location or "", status="applied", applied_at=now,
-                                notes="Applied elsewhere (from Remove from my feed)", contact="",
+                                notes=APPLIED_NOTE, contact="",
                                 follow_up_on=follow_up_after("applied", None, now)))
     elif app_.status == "saved":
         app_.status, app_.applied_at = "applied", now
         app_.follow_up_on = follow_up_after("applied", app_.follow_up_on, now)
 
 
-REASONS = ("not_interested", "not_a_fit", "location", "seniority", "applied", "closed", "spam", "employer")
+REASONS = ("not_interested", "not_a_fit", "not_it", "location", "seniority", "applied", "closed", "spam", "employer")
 
 
 class HideIn(BaseModel):
@@ -166,11 +169,21 @@ def hide_job(job_id: int, body: HideIn, request: Request, session: Session = Dep
         p.status, p.skip_reason, p.updated_at = "skipped", "not_for_me", now
     if reason == "applied":
         _applied_elsewhere(session, user, job)
+    hidden_same_title = 0
+    if reason == "not_it" and user.is_admin:  # the admin's report fixes it for everyone: this title, now and later
+        from app.pipeline.ai_titles import report_title
+        hidden_same_title = report_title(session, job.title, now)
     session.commit()
-    record("job_reported" if reason == "spam" else "job_removed", user.id,
-           f"job {job.id} ({job.company_name}: {job.title[:80]}): {reason}")
+    if reason == "not_it":  # everyone else's report reaches the admin (activity log) to decide on
+        record("it_role_reported", user.id,
+               f"job {job.id} ({job.it_role}): {job.title[:150]} | {(job.company_name or '')[:60]}"
+               + (f" | hid {hidden_same_title} open jobs with this title" if user.is_admin else ""))
+    else:
+        record("job_reported" if reason == "spam" else "job_removed", user.id,
+               f"job {job.id} ({job.company_name}: {job.title[:80]}): {reason}")
     return {"job_id": job.id, "reason": reason, "employer": body.employer, "company": job.company_name,
-            "tracked": reason == "applied", "suggest": suggest(session, user, job, reason)}
+            "tracked": reason == "applied", "hidden_same_title": hidden_same_title,
+            "suggest": None if reason == "not_it" else suggest(session, user, job, reason)}
 
 
 @router.delete("/api/jobs/{job_id}/hide")
@@ -179,6 +192,18 @@ def unhide_job(job_id: int, request: Request, session: Session = Depends(get_ses
         raise HTTPException(403, "You're viewing the portal as this user: it's read-only.")
     job = _job(session, job_id)
     row = session.get(HiddenJob, (user.id, job.id))
+    if row is not None and row.reason == "not_it" and user.is_admin:  # undo the report for everyone
+        from app.pipeline.ai_titles import unreport_title
+        unreport_title(session, job.title)  # (any non-GET request clears the page cache)
+    if row is not None and row.reason == "applied":  # undo "Already applied elsewhere": the tracker row it made goes
+        for a in session.scalars(select(Application).where(Application.user_id == user.id, Application.job_id == job.id,
+                                                           Application.notes == APPLIED_NOTE)):
+            session.delete(a)
+    if row is not None:  # back in today's Apply today queue (it was skipped by the removal)
+        for p in session.scalars(select(ApplyPick).where(ApplyPick.user_id == user.id, ApplyPick.job_id == job.id,
+                                                         ApplyPick.status == "skipped",
+                                                         ApplyPick.skip_reason == "not_for_me")):
+            p.status, p.skip_reason = "new", ""
     if row is not None:
         if row.reason == "employer" and job.company_key:
             emp = session.get(HiddenEmployer, (user.id, job.company_key))

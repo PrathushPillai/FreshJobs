@@ -31,11 +31,11 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import ProbeCache
+from app.models import Job, ProbeCache
 
 log = logging.getLogger(__name__)
 
@@ -95,7 +95,8 @@ _NEVER_HIDE = re.compile(
     r"network|cyber|security analyst|devops|sre|platform|database|it|information|systems? engineer|automation engineer|"
     r"technical writer|qa|test engineer|quality engineer|developer|programmer|computer|digital|tech(nology)? |"
     r"ai|ml|machine learning|analytics|electrical|electronics?|rf|hardware|controls|camera|ui|ux|robotics?|"
-    r"technical services|technical consultant|systems specialist|architect|solutions?|"
+    r"technical services|technical consultant|systems specialist|architect|solutions?|healthshare|epic|cerner|"
+    r"interface|integration|applied scientist|operations research|communications? systems|cfd|agents?|"
     r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation)\b", re.I)
 _LEVEL = r"(?:(?:senior|sr\.?|junior|jr\.?|lead|principal|staff|associate|entry[- ]level|usa_?)\s*)*"
 _GENERIC = re.compile(rf"^{_LEVEL}(?:design |project |product |research |field |test )?(?:engineer|analyst|technician|"
@@ -152,9 +153,73 @@ def rejected(session: Session, title: str) -> bool:
     return norm(title) in _rejected
 
 
+PERSON_KEY = "aip:"  # a title the admin reported "Not an IT job" in the Feed (found = "no"): hidden whatever its label
+_reported: set[str] | None = None
+_reported_at = 0.0
+
+
+def reported(session: Session, title: str) -> bool:
+    """Whether the admin reported this title as not IT (cached in the process, reloaded every 10 minutes)."""
+    global _reported, _reported_at
+    if _reported is None or time.monotonic() - _reported_at > 600:
+        rows = session.execute(text("SELECT company_key FROM probe_cache WHERE company_key >= :lo AND "
+                                    "company_key < :hi AND found = 'no'"),
+                               {"lo": PERSON_KEY, "hi": PERSON_KEY[:-1] + ";"}).all()
+        _reported, _reported_at = {r[0][len(PERSON_KEY):] for r in rows}, time.monotonic()
+    return norm(title) in _reported
+
+
+def _same_title_open(session: Session, title: str) -> list:
+    """Open jobs with exactly this title (any case or spacing): full-text phrase match on the title, then compared."""
+    words = re.findall(r"\w+", title.lower())
+    if not words:
+        return []
+    phrase = 'title : "' + " ".join(words) + '"'
+    ids = [r[0] for r in session.execute(text("SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m"), {"m": phrase})]
+    want, found = norm(title), []
+    for i in range(0, len(ids), 500):
+        found += [r for r in session.execute(
+            select(Job.id, Job.title, Job.it_role).where(Job.id.in_(ids[i:i + 500]), Job.closed_at.is_(None)))
+            if norm(r.title) == want]
+    return found
+
+
+def report_title(session: Session, title: str, now: datetime) -> int:
+    """The admin's "Not an IT job": remember the title and hide its open IT-labelled jobs (later ones too, via
+    apply_flags). Jobs a person marked IT ("kept") stay. Returns how many jobs were hidden."""
+    session.merge(ProbeCache(company_key=PERSON_KEY + norm(title), probed_at=now, found="no"))
+    ids = [r.id for r in _same_title_open(session, title) if r.it_role in ("tech", "edge", None)]
+    for i in range(0, len(ids), 500):
+        session.execute(update(Job).where(Job.id.in_(ids[i:i + 500])).values(it_role="other"))
+    _reset_cache()
+    return len(ids)
+
+
+def unreport_title(session: Session, title: str) -> int:
+    """Undo report_title: forget the title and label its open hidden jobs again by the rules."""
+    from app.pipeline.tech_roles import classify_job
+
+    row = session.get(ProbeCache, PERSON_KEY + norm(title))
+    if row is None:
+        return 0
+    session.delete(row)
+    _reset_cache()
+    n = 0
+    for r in _same_title_open(session, title):
+        if r.it_role != "other":
+            continue
+        job = session.get(Job, r.id)
+        role = classify_job(job.title, job.description)
+        if role == "other" and rescued(session, job.title):
+            role = "edge"
+        if role != "other":
+            job.it_role, n = role, n + 1
+    return n
+
+
 def _reset_cache() -> None:
-    global _rescued, _rejected
-    _rescued = _rejected = None
+    global _rescued, _rejected, _reported
+    _rescued = _rejected = _reported = None
 
 
 def candidates(session: Session, now: datetime, limit: int = DAILY_TITLES) -> dict[str, list[int]]:
