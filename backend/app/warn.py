@@ -23,7 +23,7 @@ import csv
 import re
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 
 import httpx
 from sqlalchemy import delete, or_, select
@@ -65,11 +65,13 @@ def _date(value) -> date | None:
         return value.date()
     if isinstance(value, date):
         return value
+    if isinstance(value, (int, float)) and 20000 < value < 80000:  # an Excel serial day number
+        return date(1899, 12, 30) + timedelta(days=int(value))
     text = str(value).strip()
-    m = re.match(r"\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d\d-\d\d|[A-Z][a-z]+\.? \d{1,2}, \d{4}", text)
+    m = re.match(r"\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d\d-\d\d|\d\d-\d\d-\d\d(?!\d)|[A-Z][a-z]+\.? \d{1,2}, \d{4}", text)
     if m:
         text = m.group(0).replace(".", "")
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%B %d, %Y", "%b %d, %Y"):
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%m-%d-%y", "%B %d, %Y", "%b %d, %Y"):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
@@ -542,7 +544,10 @@ async def read_gsi(client: httpx.AsyncClient, today: date, host: str) -> list[di
     base = f"https://{host}/search/warn_lookups"
     rows, page_no = [], 1
     while page_no <= 60:
-        url = f"{base}?commit=Search&q%5Bnotice_eq%5D=true&q%5Bs%5D=notice_on+desc&page={page_no}"
+        # Every search key must be sent, even empty (Delaware, Kansas and Maine answer 400 otherwise).
+        url = (f"{base}?utf8=%E2%9C%93&q%5Bemployer_name_cont%5D=&q%5Bmain_contact_contact_info_addresses_full_location_city_matches%5D="
+               f"&q%5Bzipcode_code_start%5D=&q%5Bservice_delivery_area_id_eq%5D=&q%5Bnotice_on_gteq%5D={_cutoff(today).isoformat()}"
+               f"&q%5Bnotice_on_lteq%5D=&q%5Bnotice_eq%5D=&q%5Bs%5D=notice_on+desc&commit=Search&page={page_no}")
         page = (await _get(client, url)).text
         found, older = 0, False
         for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S | re.I):
@@ -574,8 +579,474 @@ async def read_gsi(client: httpx.AsyncClient, today: date, host: str) -> list[di
     return rows
 
 
-async def read_arizona(client: httpx.AsyncClient, today: date) -> list[dict]:
-    return await read_gsi(client, today, "www.azjobconnection.gov")
+def _gsi(host: str):
+    async def read(client: httpx.AsyncClient, today: date) -> list[dict]:
+        return await read_gsi(client, today, host)
+    return read
+
+
+def xlsx_rows(data: bytes, header_has: str, sheets=None) -> list[tuple[str, dict]]:
+    """(sheet title, {lower-cased header: value}) for the rows under each sheet's first row that has a cell
+    starting with `header_has` (title blocks above it are skipped)."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    out = []
+    for ws in wb.worksheets:
+        if sheets and not sheets(ws.title):
+            continue
+        header = None
+        for row in ws.iter_rows(values_only=True):
+            cells = [re.sub(r"\s+", " ", str(c or "")).strip().lower() for c in row]
+            if header is None:
+                if any(c.startswith(header_has) for c in cells):
+                    header = cells
+                continue
+            if any(v not in (None, "") for v in row):
+                out.append((ws.title, {h: v for h, v in zip(header, row) if h}))
+    return out
+
+
+def _v(row: dict, *starts: str):
+    for st in starts:
+        for k, v in row.items():
+            if k.startswith(st) and v not in (None, ""):
+                return v
+    return None
+
+
+def _s(value) -> str:
+    return html.unescape(str(value or "")).strip()
+
+
+AL_PAGE = "https://workforce.alabama.gov/warn-list/"
+AK_PAGE = "https://jobs.alaska.gov/RR/WARN_notices.htm"
+NE_PAGE = "https://dol.nebraska.gov/ReemploymentServices/LayoffServices/LayoffsAndDownsizingWARN"
+
+
+async def read_alabama(client: httpx.AsyncClient, today: date) -> list[dict]:
+    page = (await _get(client, AL_PAGE)).text
+    return [{"company": _pick(r, "company"), "place": _pick(r, "city"), "notice_date": _date(_pick(r, "initial report")),
+             "effective_date": _date(_pick(r, "planned starting")), "employees": _int(_pick(r, "planned #", "planned")),
+             "kind": _pick(r, "closing or layoff").rstrip(" *"), "source_url": AL_PAGE} for r in table_rows(page, "company")]
+
+
+async def read_alaska(client: httpx.AsyncClient, today: date) -> list[dict]:
+    page = (await _get(client, AK_PAGE)).text
+    return [{"company": _pick(r, "company"), "place": _pick(r, "location"), "notice_date": _date(_pick(r, "notice date")),
+             "effective_date": _date(_pick(r, "layoff date")), "employees": _int(_pick(r, "employees")), "kind": "",
+             "source_url": AK_PAGE} for r in table_rows(page, "company")]
+
+
+async def read_nebraska(client: httpx.AsyncClient, today: date) -> list[dict]:
+    page = (await _get(client, NE_PAGE)).text
+    return [{"company": _pick(r, "company"), "place": _pick(r, "location"), "notice_date": _date(_pick(r, "date")),
+             "effective_date": None, "employees": _int(_pick(r, "jobs affected")), "kind": "", "source_url": NE_PAGE}
+            for r in table_rows(page, "company")]
+
+
+IA_PAGE = "https://workforce.iowa.gov/employers/resources/warn/notices"
+IA_XLSX = "https://workforce.iowa.gov/media/3276/download?inline"
+
+
+async def read_iowa(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Iowa Workforce Development's WARN log spreadsheet (since October 2021)."""
+    return [{"company": _s(_v(r, "company")), "place": ", ".join(_s(x) for x in (_v(r, "city"), _v(r, "state")) if x),
+             "notice_date": _date(_v(r, "notice date")), "effective_date": _date(_v(r, "layoff date")),
+             "employees": _int(_v(r, "number of employees")), "kind": _s(_v(r, "notice type")), "source_url": IA_PAGE}
+            for _, r in xlsx_rows((await _get(client, IA_XLSX)).content, "company")]
+
+
+KY_PAGE = "https://kcc.ky.gov/Pages/News.aspx"
+
+
+async def read_kentucky(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """The Kentucky Career Center's current CSV and its prior-years workbook (a sheet per year), both linked from
+    its news page (the CSV's name carries its date)."""
+    page = (await _get(client, KY_PAGE)).text
+    links = [urljoin(KY_PAGE, h) for h in re.findall(r'href="([^"]*WARN%20Notices%20\d{4}/[^"]+)"', page, re.I)]
+    csvs = sorted((u for u in links if u.lower().endswith(".csv")), reverse=True)
+    prior = next((u for u in links if "prior" in u.lower() and u.lower().endswith(".xlsx")), None)
+    rows = []
+    if csvs:
+        await asyncio.sleep(1)
+        text = (await _get(client, csvs[0])).content.decode("utf-8-sig", errors="replace")
+        for r in csv.DictReader(io.StringIO(text)):
+            r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+            rows.append({"company": _v(r, "company: company name", "company") or "", "place": _v(r, "county") or "",
+                         "notice_date": _date(_v(r, "date received")), "effective_date": _date(_v(r, "projected date")),
+                         "employees": _int(_v(r, "number of employees")), "kind": _v(r, "closure or layoff") or "",
+                         "source_url": KY_PAGE})
+    if prior:
+        await asyncio.sleep(1)
+        keep_from = _cutoff(today).year
+        for _, r in xlsx_rows((await _get(client, prior)).content, "date received",
+                              sheets=lambda t: t.strip().isdigit() and int(t.strip()) >= keep_from):
+            rows.append({"company": _s(_v(r, "company")), "place": _s(_v(r, "region")),
+                         "notice_date": _date(_v(r, "date received")), "effective_date": _date(_v(r, "projected")),
+                         "employees": _int(_v(r, "employees", "number of employees")), "kind": _s(_v(r, "closure")),
+                         "source_url": KY_PAGE})
+    if not csvs and not prior:
+        raise ValueError("no WARN files linked on the Kentucky page")
+    return rows
+
+
+MT_PAGE = "https://wsd.dli.mt.gov/wioa/related-links/warn-notice-page"
+
+
+async def read_montana(client: httpx.AsyncClient, today: date) -> list[dict]:
+    page = (await _get(client, MT_PAGE)).text
+    link = re.search(r'href="([^"]*warn[^"]*\.xlsx)"', page, re.I)
+    if not link:
+        raise ValueError("no spreadsheet linked on the Montana page")
+    await asyncio.sleep(1)
+    return [{"company": _s(_v(r, "name of company", "company")), "place": _s(_v(r, "county")),
+             "notice_date": _date(_v(r, "date of notice")), "effective_date": _date(_v(r, "date of impact")),
+             "employees": _int(_v(r, "number of employees")), "kind": "", "source_url": MT_PAGE}
+            for _, r in xlsx_rows((await _get(client, urljoin(MT_PAGE, link.group(1)))).content, "name of company")]
+
+
+HI_PAGE = "https://labor.hawaii.gov/wdc/{year}-warn-notices/"
+_HI_NOTICE = re.compile(r"<p>\s*([A-Z][a-z]+\.? \d{1,2}, \d{4})\s*(?:&#8211;|\u2013|-|&ndash;)\s*<a href=\"([^\"]+)\"[^>]*>(.*?)</a>", re.S)
+
+
+async def read_hawaii(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Hawaii's Workforce Development Council: a page per year listing each notice's date and its letter (the
+    headcount is only in the letter, not read)."""
+    rows = []
+    for year in range(today.year, _cutoff(today).year - 1, -1):
+        url = HI_PAGE.format(year=year)
+        try:
+            page = (await _get(client, url)).text
+        except httpx.HTTPStatusError:
+            continue
+        for when, link, company in _HI_NOTICE.findall(page):
+            rows.append({"company": _s(re.sub(r"<[^>]+>", "", company)), "place": "", "notice_date": _date(when),
+                         "effective_date": None, "employees": None, "kind": "", "source_url": link})
+        await asyncio.sleep(1)
+    return rows
+
+
+ID_PAGE = "https://www.labor.idaho.gov/businesses/layoff-assistance/"
+_ID_ROW = re.compile(r"^(\d{1,2}/\d{1,2}/\d{4})(?:\s+(?:received|revised|updated)\s+\d{1,2}/\d{1,2}/\d{4})*\s+(.+?)\s+(\d+\s.*?)"
+                     r"\s+([A-Z]{2})\s+(\d{5})\s+(?:(\d[\d,]*)\s*)?(?:\([^)]*\)\s*)?(\d{1,2}/\d{1,2}/\d{2,4})?", re.I)
+
+
+def idaho_rows(text: str, source_url: str) -> list[dict]:
+    """Idaho's WARN PDF: date, company, street address, city, state, ZIP, headcount, effective date on a line;
+    the company is what comes before the street number."""
+    rows = []
+    for line in text.splitlines():
+        m = _ID_ROW.match(line.strip())
+        if not m:
+            continue
+        notice, company, address, _st, _zip, employees, effective = m.groups()
+        rows.append({"company": company.strip(), "place": address.strip(), "notice_date": _date(notice),
+                     "effective_date": _date(effective), "employees": _int(employees), "kind": "", "source_url": source_url})
+    return rows
+
+
+async def read_idaho(client: httpx.AsyncClient, today: date) -> list[dict]:
+    import pypdf
+
+    page = (await _get(client, ID_PAGE)).text
+    link = re.search(r'href="([^"]*idaho[^"]*WARN[^"]*\.pdf)"', page, re.I)  # not DOL's employer guide
+    if not link:
+        raise ValueError("no WARN PDF linked on the Idaho page")
+    url = urljoin(ID_PAGE, link.group(1))
+    await asyncio.sleep(1)
+    reader = pypdf.PdfReader(io.BytesIO((await _get(client, url)).content))
+    return idaho_rows("\n".join(p.extract_text() or "" for p in reader.pages), url)
+
+
+DC_PAGE = "https://does.dc.gov/page/industry-closings-and-layoffs-warn-notifications-{year}"
+
+
+async def read_dc(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """DC's Department of Employment Services: a table per year ("Code Type" 1 = layoff, 2 = closure)."""
+    rows = []
+    for year in range(today.year, _cutoff(today).year - 1, -1):
+        url = DC_PAGE.format(year=year)
+        try:
+            page = (await _get(client, url)).text
+        except httpx.HTTPStatusError:
+            continue
+        for r in table_rows(page, "organization"):
+            rows.append({"company": _pick(r, "organization"), "place": "Washington, DC",
+                         "notice_date": _date(_pick(r, "notice date")), "effective_date": _date(_pick(r, "effective")),
+                         "employees": _int(_pick(r, "number")), "kind": {"1": "Layoff", "2": "Closure"}.get(_pick(r, "code"), ""),
+                         "source_url": url})
+        await asyncio.sleep(1)
+    return rows
+
+
+RI_PAGE = "https://dlt.ri.gov/employers/worker-adjustment-and-retraining-notification-warn"
+
+
+async def read_rhode_island(client: httpx.AsyncClient, today: date) -> list[dict]:
+    page = (await _get(client, RI_PAGE)).text
+    link = re.search(r'href="([^"]+\.xlsx)"', page, re.I)
+    if not link:
+        raise ValueError("no spreadsheet linked on the Rhode Island page")
+    await asyncio.sleep(1)
+    return [{"company": _s(_v(r, "company")), "place": _s(_v(r, "location")),
+             "notice_date": _date(_v(r, "warn date", "date received")), "effective_date": _date(_v(r, "effective")),
+             "employees": _int(_v(r, "number affected")), "kind": "Closure" if str(_v(r, "closing") or "").lower().startswith("yes") else "",
+             "source_url": RI_PAGE}
+            for _, r in xlsx_rows((await _get(client, urljoin(RI_PAGE, link.group(1)))).content, "company")]
+
+
+SD_PAGE = "https://dlr.sd.gov/workforce_services/businesses/warn_notices.aspx"
+
+
+async def read_south_dakota(client: httpx.AsyncClient, today: date) -> list[dict]:
+    page = (await _get(client, SD_PAGE)).text
+    return [{"company": _pick(r, "company"), "place": _pick(r, "location"), "notice_date": _date(_pick(r, "date received")),
+             "effective_date": None, "employees": _int(_pick(r, "employees")), "kind": "", "source_url": SD_PAGE}
+            for r in table_rows(page, "company")]
+
+
+WI_PAGE = "https://dwd.wisconsin.gov/dislocatedworker/layoff-notices"
+
+
+async def read_wisconsin(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Wisconsin DWD: this year's page and one per past year (/2025...), a table per month."""
+    rows = []
+    for i, year in enumerate(range(today.year, _cutoff(today).year - 1, -1)):
+        url = WI_PAGE if i == 0 else f"{WI_PAGE}/{year}"
+        try:
+            page = (await _get(client, url)).text
+        except httpx.HTTPStatusError:
+            continue
+        for r in table_rows(page, "company"):
+            kind = _pick(r, "original notice type")
+            rows.append({"company": _pick(r, "company"), "place": _pick(r, "city"), "notice_date": _date(_pick(r, "notice received")),
+                         "effective_date": _date(_pick(r, "layoff begin")), "employees": _int(_pick(r, "affected")),
+                         "kind": {"CL": "Closure", "ML": "Mass layoff", "WR": "WARN update"}.get(kind[:2].upper(), kind),
+                         "source_url": url})
+        await asyncio.sleep(1)
+    return rows
+
+
+WV_PAGE = "https://workforcewv.org/businesses/layoffs-downsizing/warn-listing/"
+_WV_LINK = re.compile(r'<a [^>]*href="([^"]+\.pdf)"[^>]*>\s*([^<]+?)\s+WARN\s+(\d{1,2})-(?:(\d{1,2})-)?(\d{2,4})\s*</a>', re.I)
+
+
+async def read_west_virginia(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """WorkForce West Virginia lists each notice as a link "Company WARN 12-1-26" to its letter (the headcount is
+    only in the scanned letter, not read)."""
+    page = (await _get(client, WV_PAGE)).text
+    rows = []
+    for link, company, month, day, year in _WV_LINK.findall(page):
+        y = int(year) + (2000 if len(year) == 2 else 0)
+        try:
+            when = date(y, int(month), int(day or 1))
+        except ValueError:
+            continue
+        rows.append({"company": _s(company), "place": "", "notice_date": when, "effective_date": None, "employees": None,
+                     "kind": "", "source_url": urljoin(WV_PAGE, link)})
+    return rows
+
+
+ND_PAGE = "https://www.jobsnd.com/sites/www/files/documents/jsnd-documents/WARN%20Notices%202015%20to%20present.pdf"
+_ND_ROW = re.compile(r"^(.+?) ((?:[A-Z][a-z.'-]+ City|[A-Z][a-z.'-]+), ND|Statewide|Multiple(?: Locations)?) "
+                     r"(\d{1,2}/\d{1,2}/\d{4})\s+(?:[A-Za-z]+\s+)?(\d{1,2}/\d{1,2}/\d{4})?\s*(\d[\d,]*)?")
+
+
+def north_dakota_rows(text: str, source_url: str) -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        m = _ND_ROW.match(line.strip())
+        if m:
+            company, place, notice, effective, employees = m.groups()
+            rows.append({"company": company.strip(), "place": place, "notice_date": _date(notice),
+                         "effective_date": _date(effective), "employees": _int(employees), "kind": "", "source_url": source_url})
+    return rows
+
+
+async def read_north_dakota(client: httpx.AsyncClient, today: date) -> list[dict]:
+    import pypdf
+
+    reader = pypdf.PdfReader(io.BytesIO((await _get(client, ND_PAGE)).content))
+    return north_dakota_rows("\n".join(p.extract_text() or "" for p in reader.pages), ND_PAGE)
+
+
+SC_PAGE = "https://scworks.org/employer/employer-programs/worker-adjustment-and-retraining-notification-warn-act"
+SC_COUNTIES = ("Abbeville|Aiken|Allendale|Anderson|Bamberg|Barnwell|Beaufort|Berkeley|Calhoun|Charleston|Cherokee|Chester|"
+               "Chesterfield|Clarendon|Colleton|Darlington|Dillon|Dorchester|Edgefield|Fairfield|Florence|Georgetown|"
+               "Greenville|Greenwood|Hampton|Horry|Jasper|Kershaw|Lancaster|Laurens|Lee|Lexington|McCormick|Marion|"
+               "Marlboro|Newberry|Oconee|Orangeburg|Pickens|Richland|Saluda|Spartanburg|Sumter|Union|Williamsburg|York")
+_SC_ROW = re.compile(rf"^(.+?) ?((?:{SC_COUNTIES})(?:,? (?:{SC_COUNTIES}))*|Statewide[^\d]*?)\s*(\d{{1,2}}/\d{{1,2}}/\d{{4}}) "
+                     r"(\d{1,2}/\d{1,2}/\d{4})? ?(\d[\d,]*)? ?(.*?(?:Layoff|Closure|Closing))? ?(.*)$")
+
+
+def south_carolina_rows(text: str, source_url: str) -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        m = _SC_ROW.match(line.strip())
+        if m:
+            company, county, notice, effective, employees, kind, address = m.groups()
+            rows.append({"company": company.strip(), "place": (address or county or "").strip(), "notice_date": _date(notice),
+                         "effective_date": _date(effective), "employees": _int(employees), "kind": (kind or "").strip(),
+                         "source_url": source_url})
+    return rows
+
+
+async def read_south_carolina(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """SC Works' "Latest South Carolina WARN report", a year-to-date PDF (earlier years aren't linked)."""
+    import pypdf
+
+    page = (await _get(client, SC_PAGE)).text
+    link = re.search(r'href="([^"]+\.pdf)"[^>]*>\s*Latest South Carolina WARN', page, re.I) or \
+        re.search(r'href="([^"]*WARN[^"]*\.pdf)"', page, re.I)
+    if not link:
+        raise ValueError("no WARN report linked on the South Carolina page")
+    url = urljoin(SC_PAGE, link.group(1))
+    await asyncio.sleep(1)
+    reader = pypdf.PdfReader(io.BytesIO((await _get(client, url)).content))
+    return south_carolina_rows("\n".join(p.extract_text() or "" for p in reader.pages), url)
+
+
+IL_PAGE = "https://www.illinoisworknet.com/LayoffRecovery/Pages/ArchivedWARNReports.aspx"
+
+
+async def read_illinois(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Illinois workNet's monthly WARN reports: a spreadsheet a month since 2022, linked from its archive page."""
+    page = (await _get(client, IL_PAGE)).text
+    links = list(dict.fromkeys(urljoin(IL_PAGE, h) for h in re.findall(r'href="([^"]+\.xlsx)"', page, re.I)))
+    keep = []
+    for url in links:
+        m = re.search(r"(20\d\d)", unquote(url).rsplit("/", 1)[-1])  # "Dec%202025": not 2020
+        if not m or int(m.group(1)) >= _cutoff(today).year:
+            keep.append(url)
+    rows = []
+    for url in keep[:48]:
+        await asyncio.sleep(1)
+        try:
+            data = (await _get(client, url)).content
+        except httpx.HTTPError:
+            continue
+        for _, r in xlsx_rows(data, "company name"):
+            rows.append({"company": _s(_v(r, "company name")), "place": _s(_v(r, "city, state")),
+                         "notice_date": _date(_v(r, "warn received")), "effective_date": _date(_v(r, "first layoff")),
+                         "employees": _int(_v(r, "workers affected")), "kind": _s(_v(r, "type of event")), "source_url": url})
+    if not keep:
+        raise ValueError("no monthly reports linked on the Illinois page")
+    return rows
+
+
+FL_PAGE = "https://reactwarn.floridajobs.org/WarnList/Records?year={year}"
+_FL_ROW = re.compile(r"<tr>\s*<td><b>(.*?)</b>(.*?)</td>\s*<td>(.*?)</td>\s*<td>(.*?)</td>\s*<td>(.*?)</td>", re.S)
+
+
+async def read_florida(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """FloridaCommerce's WARN list, a table per year (100 rows a page); older years are PDFs, not read."""
+    rows = []
+    for year in range(today.year, _cutoff(today).year - 1, -1):
+        for page_no in range(1, 30):
+            url = FL_PAGE.format(year=year) + (f"&page={page_no}" if page_no > 1 else "")
+            try:
+                page = (await _get(client, url)).text
+            except httpx.HTTPStatusError:
+                break
+            found = _FL_ROW.findall(page)
+            for company, address, notice, layoff, employees in found:
+                place = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", address))).strip()
+                rows.append({"company": _s(re.sub(r"<[^>]+>", "", company)), "place": place, "notice_date": _date(notice.strip()),
+                             "effective_date": _date(re.sub(r"<[^>]+>", " ", layoff).strip()), "employees": _int(employees),
+                             "kind": "", "source_url": FL_PAGE.format(year=year)})
+            await asyncio.sleep(1)
+            if len(found) < 100 or f"page={page_no + 1}" not in page:
+                break
+    return rows
+
+
+CT_PAGE = "https://portal.ct.gov/dol/knowledge-base/articles/employment-and-training/rapid-response/warn-notices"
+CT_API = ("https://dolpublicdocumentlibrary.ct.gov/CsblrCategory/GetSpecializedData?pageSize=5000&pageIndex=1"
+          "&prefix=%2Frapid_response%2Fwarn_documents%2F{year}&sortedCol=warn_document_date&module=WARN")
+
+
+async def read_connecticut(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Connecticut DOL's public document library: a JSON list per year, one entry per notice letter."""
+    rows = []
+    for year in range(today.year, _cutoff(today).year - 1, -1):
+        try:
+            items = (await _get(client, CT_API.format(year=year))).json().get("blobItems") or []
+        except (httpx.HTTPError, ValueError):
+            continue
+        for b in items:
+            p = b.get("blobProperties") or {}
+            rows.append({"company": _s(p.get("affected_company")), "place": _s(p.get("layoff_locations__")),
+                         "notice_date": _date(p.get("warn_document_date") or p.get("warn_document_received_date")),
+                         "effective_date": _date(p.get("layoff_dates") or p.get("closing_dates_")),
+                         "employees": _int(p.get("number_of_impacted_workers")),
+                         "kind": "Closure" if p.get("closing_dates_") else "", "source_url": CT_PAGE})
+        await asyncio.sleep(1)
+    return rows
+
+
+OR_PAGE = "https://ccwd.hecc.oregon.gov/Layoff/WARN"
+OR_DOWNLOAD = "https://ccwd.hecc.oregon.gov/Layoff/WARN/Download"
+
+
+async def read_oregon(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Oregon HECC's WARN list as a spreadsheet: its download form (anti-forgery token and session cookie from the
+    form page) answers with a page linking the freshly made file."""
+    form_page = await _get(client, OR_DOWNLOAD)
+    token = re.search(r'name="__RequestVerificationToken"[^>]*value="([^"]+)"', form_page.text)
+    if not token:
+        raise ValueError("no form token on the Oregon download page")
+    await asyncio.sleep(1)
+    r = await client.post(OR_DOWNLOAD, data={"__RequestVerificationToken": token.group(1), "WARNFormat": "xlsx",
+                                             "WARNSort": "NoticeDate"}, headers={"Referer": OR_DOWNLOAD})
+    r.raise_for_status()
+    link = re.search(r'href="([^"]+\.xlsx)"', r.text)
+    if not link:
+        raise ValueError("the Oregon form gave no file link")
+    await asyncio.sleep(1)
+    data = (await _get(client, urljoin(OR_DOWNLOAD, link.group(1)))).content
+    return [{"company": _s(_v(r, "company")), "place": _s(_v(r, "location")), "notice_date": _date(_v(r, "received")),
+             "effective_date": _date(_v(r, "layoff date")), "employees": _int(_v(r, "laid off")), "kind": _s(_v(r, "layoff type")),
+             "source_url": OR_PAGE} for _, r in xlsx_rows(data, "company name")]
+
+
+PA_PAGE = ("https://www.pa.gov/agencies/dli/programs-services/workforce-development-home/warn-requirements/warn-notices")
+
+
+def pennsylvania_rows(page: str, source_url: str = PA_PAGE) -> list[dict]:
+    """PA L&I's page: years as headings, months and then notices as nested accordions; each notice's text holds
+    "COUNTY:", "# AFFECTED:", "EFFECTIVE DATE:" and "CLOSURE OR LAYOFF:" lines. The notice date is the month's 1st."""
+    page = re.sub(r'data-cmp-data-layer="[^"]*"', "", page)  # a second copy of the text
+    years = [(m.start(), int(m.group(1))) for m in re.finditer(r"main-heading--large[^>]*>\s*(20\d\d)\s*<", page)]
+    rows, month = [], None
+    parts = page.split('<span class="cmp-accordion__title">')
+    pos = len(parts[0])
+    for part in parts[1:]:
+        title = html.unescape(part.split("</span>", 1)[0]).strip()
+        at = pos
+        pos += len('<span class="cmp-accordion__title">') + len(part)
+        if title.lower() in _MONTHS:
+            month = _MONTHS[title.lower()]
+            continue
+        year = next((y for start, y in reversed(years) if start < at), None)
+        body = re.sub(r"<br\s*/?>", "\n", part)
+        text = html.unescape(re.sub(r"<[^>]+>", "\n", body)).replace("\xa0", " ")
+        if "AFFECTED" not in text.upper() or not (year and month):
+            continue
+
+        def field(label):
+            m = re.search(label + r"[^:\n]*:\s*([^\n]+)", text, re.I)
+            return m.group(1).strip() if m else ""
+
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip() and ln.strip() != title]
+        rows.append({"company": title, "place": lines[0] if lines and ":" not in lines[0] else field("COUNT"),
+                     "notice_date": date(year, month, 1), "effective_date": _date(field("EFFECTIVE DATE")),
+                     "employees": _int(field(r"#?\s*AFFECTED")), "kind": field("CLOSURE OR LAYOFF"), "source_url": source_url})
+    return rows
+
+
+async def read_pennsylvania(client: httpx.AsyncClient, today: date) -> list[dict]:
+    return pennsylvania_rows((await _get(client, PA_PAGE)).text)
 
 
 # code -> (state name, the page people can open, reader)
@@ -590,7 +1061,42 @@ STATES = {
     "GA": ("Georgia", GA_PAGE, read_georgia),
     "IN": ("Indiana", IN_PAGE, read_indiana),
     "UT": ("Utah", UT_PAGE, read_utah),
-    "AZ": ("Arizona", "https://www.azjobconnection.gov/search/warn_lookups", read_arizona),
+    "AZ": ("Arizona", "https://www.azjobconnection.gov/search/warn_lookups", _gsi("www.azjobconnection.gov")),
+    "DE": ("Delaware", "https://joblink.delaware.gov/search/warn_lookups", _gsi("joblink.delaware.gov")),
+    "KS": ("Kansas", "https://www.kansasworks.com/search/warn_lookups", _gsi("www.kansasworks.com")),
+    "ME": ("Maine", "https://joblink.maine.gov/search/warn_lookups", _gsi("joblink.maine.gov")),
+    "AL": ("Alabama", AL_PAGE, read_alabama),
+    "AK": ("Alaska", AK_PAGE, read_alaska),
+    "NE": ("Nebraska", NE_PAGE, read_nebraska),
+    "IA": ("Iowa", IA_PAGE, read_iowa),
+    "KY": ("Kentucky", KY_PAGE, read_kentucky),
+    "MT": ("Montana", MT_PAGE, read_montana),
+    "HI": ("Hawaii", HI_PAGE.format(year=date.today().year), read_hawaii),
+    "ID": ("Idaho", ID_PAGE, read_idaho),
+    "DC": ("District of Columbia", DC_PAGE.format(year=date.today().year), read_dc),
+    "RI": ("Rhode Island", RI_PAGE, read_rhode_island),
+    "SD": ("South Dakota", SD_PAGE, read_south_dakota),
+    "WI": ("Wisconsin", WI_PAGE, read_wisconsin),
+    "VT": ("Vermont", "https://www.vermontjoblink.com/search/warn_lookups", _gsi("www.vermontjoblink.com")),
+    "WV": ("West Virginia", WV_PAGE, read_west_virginia),
+    "ND": ("North Dakota", ND_PAGE, read_north_dakota),
+    "SC": ("South Carolina", SC_PAGE, read_south_carolina),
+    "IL": ("Illinois", IL_PAGE, read_illinois),
+    "FL": ("Florida", FL_PAGE.format(year=date.today().year), read_florida),
+    "CT": ("Connecticut", CT_PAGE, read_connecticut),
+    "OR": ("Oregon", OR_PAGE, read_oregon),
+    "PA": ("Pennsylvania", PA_PAGE, read_pennsylvania),
+}
+
+
+# States whose lists can't be read openly (checked 2026-12-16): blocked by bot protection or a WAF, behind a login,
+# only in a Tableau extract, a Salesforce app or PDFs with no index, or not published at all (AR keeps them
+# confidential; WY has no list). Shown in the report so "no notices found" isn't read as "no layoffs".
+NOT_READ = {
+    "NY": "Tableau only", "MA": "blocked", "MI": "blocked", "CO": "blocked", "MN": "blocked", "OH": "blocked",
+    "MO": "blocked", "LA": "robots.txt", "MS": "site offline", "NV": "blocked", "NH": "blocked", "NM": "blocked",
+    "TN": "blocked", "OK": "Salesforce app", "RI": "blocked", "WV": "blocked", "WI": "blocked",
+    "AR": "not published", "WY": "not published",
 }
 
 
@@ -719,11 +1225,27 @@ def main() -> None:
     ap.add_argument("--state", action="append", help="a state code (default: every state)")
     ap.add_argument("--dry-run", action="store_true", help="read and count, save nothing")
     ap.add_argument("--lookup", help="show an employer's notices instead")
+    ap.add_argument("--save-to", help="read and write the rows to this JSON file instead of the database")
+    ap.add_argument("--from-file", help="save the rows of a --save-to file (California's EDD refuses the server's "
+                                         "address, so the laptop reads it; the user's OK of 2026-12-16)")
     a = ap.parse_args()
+    if a.save_to:
+        out = asyncio.run(read_all(a.state))
+        with open(a.save_to, "w", encoding="utf-8") as f:
+            json.dump({k: v for k, v in out.items() if not isinstance(v, str)}, f, default=str)
+        print({k: (v if isinstance(v, str) else len(v)) for k, v in out.items()})
+        return
     logging.basicConfig(level=logging.INFO)
     init_db()
     with SessionLocal() as s:
-        if a.lookup:
+        if a.from_file:
+            with open(a.from_file, encoding="utf-8") as f:
+                data = json.load(f)
+            for code, rows in data.items():
+                for r in rows:
+                    r["notice_date"], r["effective_date"] = _date(r["notice_date"]), _date(r["effective_date"])
+                print(code, save_state(s, code, rows, date.today()) if rows else "no rows (kept the old ones)")
+        elif a.lookup:
             print(json.dumps(notices_for(s, a.lookup), indent=1, default=str))
         elif a.dry_run:
             for code, rows in asyncio.run(read_all(a.state)).items():

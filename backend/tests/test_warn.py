@@ -240,3 +240,33 @@ def test_geographic_solutions_list_newest_first_then_each_notices_headcount(monk
     assert asyncio.run(go()) == [{"company": "Tejo, Inc.", "place": "Phoenix, 85034", "notice_date": date(2026, 12, 2),
                                   "effective_date": None, "employees": 76, "kind": "WARN",
                                   "source_url": "https://az.example/search/warn_lookups/1018"}]
+
+
+def test_pdf_lines_of_idaho_north_dakota_and_south_carolina():
+    idaho = warn.idaho_rows("12/8/2026 Silgan Unicep Packaging LLC 1702 Industrial Drive Sandpoint ID 83864 120 (31 in ID) 2/6/2027\n"
+                            "7/1/2026 received 7/2/2026 revised 7/8/2026 Fortrex 17365 S Cole Road Kuna ID 83634 53 7/30/2026", "u")
+    assert [(r["company"], r["employees"], r["effective_date"]) for r in idaho] == [
+        ("Silgan Unicep Packaging LLC", 120, date(2027, 2, 6)), ("Fortrex", 53, date(2026, 7, 30))]
+    nd = warn.north_dakota_rows("Hess Corporation Minot, ND 7/21/2025 beginning 9/26/2025 111 Permanent layoffs\n"
+                                "Pizza Corner Inc Valley City, ND 3/18/2016 3/20/2016 130", "u")
+    assert [(r["company"], r["place"], r["employees"]) for r in nd] == [
+        ("Hess Corporation", "Minot, ND", 111), ("Pizza Corner Inc", "Valley City, ND", 130)]
+    sc = warn.south_carolina_rows("Saddle Creek Logistics Services Spartanburg 1/2/2026 3/5/2026 130 Permanent Layoff 21 Inland Pkwy, Duncan, SC 29651\n"
+                                  "SMBC MANUBANK (JeniusBank) Statewide - Multiple Counties1/8/2026 3/10/2026 3 Permanent Layoff 277 Park Avenue", "u")
+    assert [(r["company"], r["notice_date"], r["employees"], r["kind"]) for r in sc] == [
+        ("Saddle Creek Logistics Services", date(2026, 1, 2), 130, "Permanent Layoff"),
+        ("SMBC MANUBANK (JeniusBank)", date(2026, 1, 8), 3, "Permanent Layoff")]
+
+
+def test_pennsylvania_accordions_and_excel_serial_dates():
+    page = ('<h2 class="cmp-accordion__main-heading--large">2026</h2>'
+            '<span class="cmp-accordion__title">December</span>'
+            '<div class="cmp-accordion__item" data-cmp-data-layer="{&#34;x&#34;:&#34;Gap, LLC copy&#34;}">'
+            '<h3><span class="cmp-accordion__title">Gap, LLC</span></h3>'
+            '<div class="text"><div><p>1875 Franklin Mills Circle, Philadelphia, PA&nbsp; 19154</p>'
+            '<p>COUNTY:&nbsp; Philadelphia<br />\n# AFFECTED:&nbsp; 12<br />\nEFFECTIVE DATE: 1/31/2027<br />\n'
+            'CLOSURE OR LAYOFF: Closing</p></div></div></div>')
+    assert warn.pennsylvania_rows(page, "u") == [
+        {"company": "Gap, LLC", "place": "1875 Franklin Mills Circle, Philadelphia, PA  19154", "notice_date": date(2026, 12, 1),
+         "effective_date": date(2027, 1, 31), "employees": 12, "kind": "Closing", "source_url": "u"}]
+    assert warn._date(46358) == date(2026, 12, 2) and warn._date("12-04-26") == date(2026, 12, 4)
