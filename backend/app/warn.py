@@ -1131,6 +1131,7 @@ FILE_STATES = {
     "MA": ("Massachusetts", "https://www.mass.gov/info-details/worker-adjustment-and-retraining-act-warn-weekly-report"),
     "CO": ("Colorado", "https://cdle.colorado.gov/employers/layoff-separations/layoff-warn-list"),
     "MN": ("Minnesota", "https://mn.gov/deed/business/layoff-resources/"),
+    "MI": ("Michigan", "https://www.michigan.gov/leo/bureaus-agencies/wd/data-public-notices/warn-notices"),
     "TN": ("Tennessee", "https://www.tn.gov/workforce/general-resources/major-publications0/major-publications-redirect/reports.html"),
     "WI": ("Wisconsin", WI_PAGE),
     "RI": ("Rhode Island", RI_PAGE),
@@ -1148,7 +1149,7 @@ def state_name(code: str) -> str:
 # only in a Tableau extract, a Salesforce app or PDFs with no index, or not published at all (AR keeps them
 # confidential; WY has no list). Shown in the report so "no notices found" isn't read as "no layoffs".
 NOT_READ = {
-    "NY": "Tableau only (from a file)", "MA": "blocked (from a file)", "MI": "drawn by script", "CO": "blocked (from a file)",
+    "NY": "Tableau only (from a file)", "MA": "blocked (from a file)", "MI": "blocked (from a file)", "CO": "blocked (from a file)",
     "MN": "blocked (from a file)", "MO": "blocked", "LA": "robots.txt (from a file)", "MS": "site offline",
     "NV": "blocked (from a file)", "NH": "no list", "NM": "no list", "TN": "blocked (from a file)", "OK": "Salesforce app",
     "RI": "blocked (from a file)", "WV": "blocked (from a file)", "WI": "blocked (from a file)",

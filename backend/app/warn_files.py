@@ -127,6 +127,42 @@ def mn_rows(data: bytes, url: str = "https://mn.gov") -> list[dict]:
     return out
 
 
+MI_SITE = "https://www.michigan.gov"
+_MI_FIELD = re.compile(r"<strong>\s*([^<:]+?):?\s*</strong>:?\s*(.*?)(?=<br|</li>|</p>|<strong>)", re.S)
+_MI_PDF_DATE = re.compile(r"/(\d{4}-\d\d-\d\d)_WARN", re.I)
+_MI_PATH_DATE = re.compile(r"/SearchData/(\d{4})/(\d{1,2})/(\d{1,2})/", re.I)
+
+
+def mi_rows(data: bytes, url: str = PAGES["MI"]) -> list[dict]:
+    """Michigan LEO's notice list as its own page loads it (the site's search results JSON, saved in a browser:
+    michigan.gov refuses our client). Each result's Html holds the employer (h3), site address, county, action,
+    first layoff date and jobs impacted; the notice date is the letter's file date ("2024-11-18_WARN-Notice_...")
+    or else the day the notice was posted (its SearchData/2026/12/11 path)."""
+    out = []
+    for item in json.loads(data.decode("utf-8-sig")).get("Results", []):
+        page = item.get("Html") or ""
+        name = (re.search(r"<h3[^>]*>(.*?)</h3>", page, re.S)
+                or re.search(r'class="content-title-link"[^>]*>(.*?)</a>', page, re.S))
+        if not name or not re.sub(r"<[^>]+>", "", name.group(1)).strip():
+            continue
+        fields = {k.strip().lower(): re.sub(r"<[^>]+>", " ", v).replace("&nbsp;", " ").strip()
+                  for k, v in _MI_FIELD.findall(page)}
+        link = re.search(r'href="(/[^"]+\.pdf)[^"]*"', page)
+        when = _MI_PDF_DATE.search(link.group(1)) if link else None
+        notice = when.group(1) if when else None
+        if not notice:
+            m = _MI_PATH_DATE.search(item.get("Path") or "")
+            notice = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else None
+        address = _pick(fields, "site address")
+        city = re.search(r"([A-Z][A-Za-z .'-]+),\s*([A-Z]{2})\b", address)
+        place = (f"{city.group(1).strip()}, {city.group(2)}" if city else _pick(fields, "city")
+                 or (_pick(fields, "county") + " County" if _pick(fields, "county") else ""))
+        out.append(_row(re.sub(r"<[^>]+>", "", name.group(1)), place, notice,
+                        _pick(fields, "first layoff date", "commencing date", "layoff date"), _pick(fields, "number of jobs"),
+                        _pick(fields, "type of company action"), MI_SITE + link.group(1) if link else url))
+    return out
+
+
 # --- regular PDFs ------------------------------------------------------------------------------------------------
 
 def pdf_text(data: bytes) -> str:
@@ -270,6 +306,8 @@ def rows_for_file(path: Path, use_ai: bool = True, ask=None) -> list[dict]:
         return wi_rows(data)
     if state == "MN" and ext in (".html", ".htm"):
         return mn_rows(data)
+    if state == "MI" and ext == ".json":
+        return mi_rows(data)
     if state == "NV" and ext == ".pdf":
         return nv_rows(data)
     if state == "WV" and ext == ".pdf" and path.stem.upper() == "WV":

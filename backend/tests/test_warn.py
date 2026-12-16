@@ -355,3 +355,26 @@ def test_states_loaded_from_files_show_in_the_report_and_leave_the_not_read_note
     assert got["states"] == [{"state": "NY", "name": "New York", "url": "https://dol.ny.gov/warn-notices", "notices": 1}]
     assert got["notices"][0]["state_name"] == "New York"
     assert "NY" not in got["note"] and "MI" in got["note"]
+
+
+def test_michigan_search_results_json_in_both_layouts():
+    import json
+
+    from app import warn_files
+
+    new = ('<div><a class="content-title-link" href=""></a></div><div><h3>Eurofins Midwest, LLC</h3><ul>'
+           '<li><strong>Site address: </strong>1 Main St, Kalamazoo, MI 49001</li><li><strong>County:</strong> Kalamazoo</li>'
+           '<li><strong>Type of company action:</strong> Permanent layoff</li>'
+           '<li><strong>First layoff date:</strong>&nbsp;2/4/2027</li><li><strong>Number of jobs impacted:</strong>&nbsp;71</li></ul></div>')
+    old = ('<div><a class="content-title-link" href="/leo/-/media/x/2026/2026-03-30_WARN-Notice_Samaritas.pdf?rev=3f">'
+           'Samaritas</a></div><div><p><strong>Type of company action:</strong> Facility closure<br />'
+           '<strong>City:</strong> Grand Rapids, Michigan<br /><strong>County:</strong> Kent<br />'
+           '<strong>Commencing date:</strong> 3/31/26<br /><strong>Number of jobs impacted:</strong> 58</p></div>')
+    data = json.dumps({"Count": 2, "Results": [
+        {"Path": "/sitecore/content/x/SearchData/2026/12/10/18/34/Eurofins", "Html": new},
+        {"Path": "/sitecore/content/x/SearchData/2026/4/1/9/0/Samaritas", "Html": old}]}).encode()
+    rows = warn_files.mi_rows(data)
+    assert [(r["company"], r["place"], r["notice_date"], r["effective_date"], r["employees"]) for r in rows] == [
+        ("Eurofins Midwest, LLC", "Kalamazoo, MI", date(2026, 12, 10), date(2027, 2, 4), 71),
+        ("Samaritas", "Grand Rapids, Michigan", date(2026, 3, 30), date(2026, 3, 31), 58)]
+    assert rows[1]["source_url"] == "https://www.michigan.gov/leo/-/media/x/2026/2026-03-30_WARN-Notice_Samaritas.pdf"
