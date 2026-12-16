@@ -176,7 +176,10 @@ def test_the_model_can_never_hide_titles_with_an_it_word_or_a_bare_generic_role(
               "Technician III", "Architect, Federal", "Technical Services Consultant - Healthcare",
               # and from its first live run: HealthShare (InterSystems), applied scientists, OR, CFD
               "HealthShare Engineer (Remote Opportunity)", "Senior Applied Scientist", "Operations Research Analyst",
-              "Communication Systems Technician", "Agent Product Manager", "CFD Engineer III/IV - Weapons Performance"):
+              "Communication Systems Technician", "Agent Product Manager", "CFD Engineer III/IV - Weapons Performance",
+              # a sample of 50 hidden jobs (2026-12-16): data analysis and technical pre-sales roles
+              "Messaging Consultant", "Sales Engineer, Healthcare", "Senior Media Analyst, Predicts",
+              "Business & Operations Analyst", "Business Operations Analyst"):
         assert never_hide(t), t
     for t in ("Senior Product Designer", "Production Planner", "Construction Senior Project Manager",
               "Senior Financial Analyst", "Landscape Architect", "Relief Licensed Clinical Social Worker"):

@@ -97,7 +97,7 @@ _NEVER_HIDE = re.compile(
     r"ai|ml|machine learning|analytics|electrical|electronics?|rf|hardware|controls|camera|ui|ux|robotics?|"
     r"technical services|technical consultant|systems specialist|architect|solutions?|healthshare|epic|cerner|"
     r"interface|integration|applied scientist|operations research|communications? systems|cfd|agents?|"
-    r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation)\b", re.I)
+    r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation|sales engineer|pre-?sales|messaging|operations analyst|media analyst|insights analyst|reporting analyst|kpi)\b", re.I)
 _LEVEL = r"(?:(?:senior|sr\.?|junior|jr\.?|lead|principal|staff|associate|entry[- ]level|usa_?)\s*)*"
 _GENERIC = re.compile(rf"^{_LEVEL}(?:design |project |product |research |field |test )?(?:engineer|analyst|technician|"
                       rf"scientist|specialist|consultant|associate)\*?(?:\s*(?:[ivx]+|\d))?$", re.I)

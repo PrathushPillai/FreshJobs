@@ -1,6 +1,6 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
+import { api, type ExpLevel, type Job, type JobQuery, type MatchBrief, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
@@ -571,13 +571,15 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   // Jobs without a saved score (searches, All jobs) get one a moment after the page shows, so the list never
   // waits for the resume scoring.
   const unscored = hasResume ? (jobs.data?.items ?? []).filter((j) => !j.match).map((j) => j.id) : []
-  const lateScores = useQuery({
-    queryKey: ['matches', unscored],
-    queryFn: () => api.matches(unscored),
-    enabled: unscored.length > 0,
-    staleTime: 5 * 60_000,
+  // In groups of 8, top of the page first: a job never embedded takes ~0.3 s to score, so one request for the
+  // whole page kept every ring empty for up to ~7 s (2026-12-16).
+  const scoreGroups: number[][] = []
+  for (let i = 0; i < unscored.length; i += 8) scoreGroups.push(unscored.slice(i, i + 8))
+  const lateScores = useQueries({
+    queries: scoreGroups.map((ids) => ({ queryKey: ['matches', ids], queryFn: () => api.matches(ids), staleTime: 5 * 60_000 })),
+    combine: (rs) => Object.assign({}, ...rs.map((r) => r.data ?? {})) as Record<string, MatchBrief>,
   })
-  const items = jobs.data?.items.map((j) => (j.match || !lateScores.data?.[j.id] ? j : { ...j, match: lateScores.data[j.id] }))
+  const items = jobs.data?.items.map((j) => (j.match || !lateScores[j.id] ? j : { ...j, match: lateScores[j.id] }))
   // Next/Previous: show the new page from its top, not from the pager at the bottom.
   const resultsTop = useRef<HTMLDivElement>(null)
   const goToPage = (next: number) => {

@@ -218,6 +218,7 @@ async def lifespan(app: FastAPI):
         threading.Thread(target=keep_indexes_warm, daemon=True).start()  # first searches fast, not cold disk reads
         threading.Thread(target=employer_signals.keep_cap_exempt_keys_fresh, daemon=True).start()  # cap-exempt filter never waits
         threading.Thread(target=_place_counts, daemon=True).start()  # location picker counts, off the startup path
+        threading.Thread(target=matching.model, daemon=True).start()  # the embedding model (1.7 s): late scores never wait for it
         with SessionLocal() as s:
             p = get_prefs(s)
             include, exclude = list(p.include_keywords), list(p.exclude_keywords)
