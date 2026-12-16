@@ -56,11 +56,11 @@ export function AtsCheckCard() {
   const { score, checks } = d.readiness
   const tone = scoreTone(score)
   const failed = new Set(checks.map((c) => c.id))
-  const download = async () => {
+  const download = async (format: 'docx' | 'pdf') => {
     if (!d.structured) return
     setDownloading(true)
     try {
-      const lost = await downloadResumeDocx(d.structured)
+      const lost = await downloadResumeDocx(d.structured, '', format)
       setNote(lost === 0 ? 'Downloaded. We read the file back like a parser: everything came back.' : `Downloaded, but ${lost} item(s) didn't read back; please check the file.`)
     } catch (e) {
       setNote((e as Error).message)
@@ -121,10 +121,11 @@ export function AtsCheckCard() {
             <p className="mt-2 text-xs text-amber-800">Check these lines, which our reader couldn't find word for word in your resume: {d.reader_problems.slice(0, 4).join('; ')}</p>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-3">
-            <button onClick={download} disabled={downloading} className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-5 py-2 text-sm font-bold text-white shadow-md shadow-brand-600/25 hover:brightness-110 disabled:opacity-60">
-              {downloading ? 'Preparing…' : '⬇ Download ATS-friendly resume (.docx)'}
+            <button onClick={() => download('pdf')} disabled={downloading} className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-5 py-2 text-sm font-bold text-white shadow-md shadow-brand-600/25 hover:brightness-110 disabled:opacity-60">
+              {downloading ? 'Preparing…' : '⬇ Download ATS-friendly resume (PDF)'}
             </button>
-            <span className="text-xs text-slate-500">Need a PDF? Open it in Word or Google Docs and save as PDF. To tailor it to a job, open the job and use "Tailor my resume".</span>
+            <button onClick={() => download('docx')} disabled={downloading} className="rounded-full px-4 py-2 text-sm font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50 disabled:opacity-60">Word (.docx)</button>
+            <span className="text-xs text-slate-500">Both read back whole. Send the PDF unless a form asks for Word; Word is the one to edit. To tailor it to a job, open the job and use "Tailor my resume".</span>
           </div>
           {note && <p className="mt-2 text-sm text-slate-700">{note}</p>}
           {editing && <ResumeEditor start={d.structured} onClose={() => setEditing(false)} />}
@@ -382,9 +383,9 @@ function TailorResult({ t, onRedo, redoing }: { t: Tailoring; onRedo?: () => voi
   const [note, setNote] = useState('')
   const toggle = (k: string) => setOff((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n })
   const respelled = t.fit_before.respell.filter((r) => !t.fit_after.respell.some((a) => a.skill === r.skill))
-  const download = async () => {
+  const download = async (format: 'docx' | 'pdf') => {
     try {
-      const lost = await downloadResumeDocx(chosen(t, off), `${(t.tailored.contact.name || 'Resume').replace(/\s+/g, '_')}_${t.job.company.replace(/[^A-Za-z0-9]+/g, '_')}`)
+      const lost = await downloadResumeDocx(chosen(t, off), `${(t.tailored.contact.name || 'Resume').replace(/\s+/g, '_')}_${t.job.company.replace(/[^A-Za-z0-9]+/g, '_')}`, format)
       setNote(lost === 0 ? 'Downloaded and read back like a parser: everything came back.' : `Downloaded, but ${lost} item(s) didn't read back; please check the file.`)
     } catch (e) {
       setNote((e as Error).message)
@@ -430,7 +431,8 @@ function TailorResult({ t, onRedo, redoing }: { t: Tailoring; onRedo?: () => voi
         </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <button onClick={download} className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-5 py-2 text-sm font-bold text-white shadow-md shadow-brand-600/25 hover:brightness-110">⬇ Download tailored resume (.docx)</button>
+        <button onClick={() => download('pdf')} className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-5 py-2 text-sm font-bold text-white shadow-md shadow-brand-600/25 hover:brightness-110">⬇ Download tailored resume (PDF)</button>
+        <button onClick={() => download('docx')} className="rounded-full px-4 py-2 text-sm font-semibold text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50">Word (.docx)</button>
         {onRedo && <button onClick={onRedo} disabled={redoing} className="text-sm font-medium text-slate-500 hover:text-slate-800 disabled:opacity-50">{redoing ? 'Tailoring again…' : 'Tailor again'}</button>}
       </div>
       {note && <p className="text-sm text-slate-700">{note}</p>}

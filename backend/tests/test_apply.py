@@ -234,6 +234,8 @@ def test_api_flow_answers_prepare_apply_and_the_extension(client, session, monke
 
     r = client.get(f"/api/apply/picks/{p['id']}/resume")
     assert r.status_code == 200 and r.content[:2] == b"PK"
+    r = client.get(f"/api/apply/picks/{p['id']}/resume", params={"format": "pdf"})
+    assert r.status_code == 200 and r.content[:5] == b"%PDF-" and r.headers["content-type"] == "application/pdf"
 
     # The extension: its own key, never the cookie.
     assert client.get("/api/ext/queue").status_code == 401

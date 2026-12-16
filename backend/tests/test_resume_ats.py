@@ -215,6 +215,9 @@ def test_api_check_fit_tailor_and_download(client, monkeypatch):
     r = client.post("/api/resume/docx", json={"resume": out["tailored"]})
     assert r.status_code == 200 and r.headers["x-roundtrip-lost"] == "0" and r.content[:2] == b"PK"
     assert 'filename="Jordan_Lee_Resume.docx"' in r.headers["content-disposition"]
+    r = client.post("/api/resume/docx", json={"resume": out["tailored"], "format": "pdf"})
+    assert r.status_code == 200 and r.headers["x-roundtrip-lost"] == "0" and r.content[:5] == b"%PDF-"
+    assert 'filename="Jordan_Lee_Resume.pdf"' in r.headers["content-disposition"] and r.headers["content-type"] == "application/pdf"
     client.delete("/api/profile/resume")
     assert client.get(f"/api/jobs/{job_id}/resume-fit").status_code == 400
 

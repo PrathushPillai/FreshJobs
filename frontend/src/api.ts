@@ -592,12 +592,12 @@ export interface ResumeFit {
   tailorings_left: number | null
 }
 
-/** Download an ATS-friendly .docx of the given sections; returns how many facts a parser would lose (0 = none). */
-export async function downloadResumeDocx(resume: ResumeSections, filename = ''): Promise<number> {
-  const res = await fetch('/api/resume/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resume, filename }) })
+/** Download an ATS-friendly Word or PDF file of the given sections; returns how many facts a parser would lose (0 = none). */
+export async function downloadResumeDocx(resume: ResumeSections, filename = '', format: 'docx' | 'pdf' = 'docx'): Promise<number> {
+  const res = await fetch('/api/resume/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resume, filename, format }) })
   if (!res.ok) throw new Error('The file could not be made. Try again.')
   const blob = await res.blob()
-  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'Resume.docx'
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `Resume.${format}`
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

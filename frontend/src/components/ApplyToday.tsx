@@ -156,9 +156,10 @@ function PickCard({ pick }: { pick: ApplyPick }) {
             Open the application ↗
           </a>
           {pick.status === 'ready' && (
-            <a href={`/api/apply/picks/${pick.id}/resume`} className="rounded-xl px-3 py-1.5 text-sm font-medium text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50">
-              ⬇ Resume for this job
-            </a>
+            <span className="inline-flex overflow-hidden rounded-xl text-sm font-medium text-brand-700 ring-1 ring-brand-200">
+              <a href={`/api/apply/picks/${pick.id}/resume?format=pdf`} className="px-3 py-1.5 hover:bg-brand-50">⬇ Resume for this job (PDF)</a>
+              <a href={`/api/apply/picks/${pick.id}/resume`} className="border-l border-brand-200 px-2.5 py-1.5 hover:bg-brand-50" title="Word file">.docx</a>
+            </span>
           )}
           <button onClick={() => done.mutate()} disabled={done.isPending} className="rounded-xl px-3 py-1.5 text-sm font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50">
             ✓ I applied

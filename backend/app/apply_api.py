@@ -24,6 +24,7 @@ import hashlib
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -180,11 +181,15 @@ def apply_done(pick_id: int, session: Session = Depends(get_session), user: User
     return _picks_out(session, [p])[0] | {"application_id": app_.id}
 
 
-def _resume_file(session: Session, user: User, job_id: int | None) -> tuple[bytes, str, str] | None:
-    """(bytes, filename, mime): the resume tailored to this job, else the ATS-friendly one, else the upload."""
+def _resume_file(session: Session, user: User, job_id: int | None, fmt: str = "docx") -> tuple[bytes, str, str] | None:
+    """(bytes, filename, mime): the resume tailored to this job, else the ATS-friendly one (Word or PDF), else the
+    upload."""
     from app.pipeline.scoring import get_profile
-    from app.resume_api import _hash
-    from app.resume_docx import build_docx
+    from app.resume_api import _hash, build_file
+
+    def built(sections: dict) -> tuple[bytes, str, str]:
+        data, ext, mime = build_file(sections, fmt)
+        return data, f"{name}_Resume.{ext}", mime
 
     profile = get_profile(session, user.id)
     if not profile or not (profile.resume_text or "").strip():
@@ -195,9 +200,9 @@ def _resume_file(session: Session, user: User, job_id: int | None) -> tuple[byte
     if job_id:
         t = session.scalar(select(ResumeTailoring).where(ResumeTailoring.user_id == user.id, ResumeTailoring.job_id == job_id))
         if t and t.profile_hash == _hash(profile.resume_text) and t.result.get("tailored"):
-            return build_docx(t.result["tailored"]), f"{name}_Resume.docx", docx
+            return built(t.result["tailored"])
     if r:
-        return build_docx(r), f"{name}_Resume.docx", docx
+        return built(r)
     if profile.resume_file:
         fn = profile.filename or "Resume.pdf"
         mime = "application/pdf" if fn.lower().endswith(".pdf") else docx if fn.lower().endswith(".docx") else "text/plain"
@@ -206,10 +211,11 @@ def _resume_file(session: Session, user: User, job_id: int | None) -> tuple[byte
 
 
 @router.get("/api/apply/picks/{pick_id}/resume")
-def apply_resume(pick_id: int, request: Request, session: Session = Depends(get_session), user: User = Depends(current_user)):
+def apply_resume(pick_id: int, request: Request, format: Literal["docx", "pdf"] = "docx",
+                 session: Session = Depends(get_session), user: User = Depends(current_user)):
     _no_peek(request)
     p = _pick(session, user, pick_id)
-    got = _resume_file(session, user, p.job_id)
+    got = _resume_file(session, user, p.job_id, format)
     if not got:
         raise HTTPException(400, "Upload a resume in My profile first.")
     data, fn, mime = got
@@ -448,8 +454,9 @@ def ext_answers(body: ExtAnswersIn, session: Session = Depends(get_session), use
 
 
 @router.get("/api/ext/resume")
-def ext_resume(job_id: int | None = None, session: Session = Depends(get_session), user: User = Depends(ext_user)):
-    got = _resume_file(session, user, job_id)
+def ext_resume(job_id: int | None = None, format: Literal["docx", "pdf"] = "docx",
+               session: Session = Depends(get_session), user: User = Depends(ext_user)):
+    got = _resume_file(session, user, job_id, format)
     if not got:
         raise HTTPException(400, "Upload a resume in FreshJobs first.")
     data, fn, mime = got

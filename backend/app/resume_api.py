@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from typing import Literal
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -32,6 +33,7 @@ from app.config import settings
 from app.db import get_session
 from app.models import Activity, Job, ResumeTailoring, User, UserProfile
 from app.resume_docx import build_docx
+from app.resume_pdf import build_pdf
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -90,13 +92,15 @@ def structured(session: Session, profile: UserProfile) -> tuple[dict | None, lis
 
 def version_check(r: dict | None) -> dict | None:
     """The ATS check of our own file of these sections, scored like any upload: the .docx is built, read back
-    the way a parser reads it, and run through the same checks. lost: what the read-back missed."""
+    the way a parser reads it, and run through the same checks. lost: what the read-back of the Word file or the
+    PDF missed (the PDF's marked "PDF: ")."""
     if not r:
         return None
     data = build_docx(r)
     text = matching.resume_text("resume.docx", data)
     check = resume_ats.readiness("resume.docx", data, text, r)
-    return check | {"lost": resume_ats.roundtrip(r, data)}
+    pdf_lost = ["PDF: " + x for x in resume_ats.roundtrip(r, build_pdf(r))]
+    return check | {"lost": resume_ats.roundtrip(r, data) + pdf_lost}
 
 
 @router.get("/api/resume/ats")
@@ -195,18 +199,29 @@ def fix_resume(request: Request, session: Session = Depends(get_session), user: 
 class DocxIn(BaseModel):
     resume: dict
     filename: str = ""
+    format: Literal["docx", "pdf"] = "docx"
+
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def build_file(r: dict, fmt: str = "docx") -> tuple[bytes, str, str]:
+    """(bytes, extension, mime) of the ATS-friendly file in the format asked for."""
+    if fmt == "pdf":
+        return build_pdf(r), "pdf", "application/pdf"
+    return build_docx(r), "docx", DOCX_MIME
 
 
 @router.post("/api/resume/docx")
 def resume_docx(body: DocxIn, user: User = Depends(current_user)):
-    """The ATS-friendly Word file of the sections given, checked by reading it back like a parser would."""
+    """The ATS-friendly Word or PDF file of the sections given, checked by reading it back like a parser would."""
     r = _clean_resume(body.resume)
-    data = build_docx(r)
+    data, ext, mime = build_file(r, body.format)
     lost = resume_ats.roundtrip(r, data)
     name = "".join(ch for ch in (body.filename or (r["contact"]["name"] or "Resume").replace(" ", "_") + "_Resume")
                    if ch.isalnum() or ch in "_-")[:80] or "Resume"
-    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    headers={"Content-Disposition": f'attachment; filename="{name}.docx"',
+    return Response(data, media_type=mime,
+                    headers={"Content-Disposition": f'attachment; filename="{name}.{ext}"',
                              "X-Roundtrip-Lost": str(len(lost)), "Access-Control-Expose-Headers": "X-Roundtrip-Lost"})
 
 
@@ -280,7 +295,7 @@ def tailor_for_job(job_id: int, session: Session = Depends(get_session), user: U
         raise HTTPException(502, "The AI gave no usable answer. Try again.")
     before = resume_ats.job_fit(r, resume_ats.resume_text_of(r), job.title, job.description or "")
     after = resume_ats.job_fit(new, resume_ats.resume_text_of(new), job.title, job.description or "")
-    lost = resume_ats.roundtrip(new, build_docx(new))
+    lost = resume_ats.roundtrip(new, build_docx(new)) + ["PDF: " + x for x in resume_ats.roundtrip(new, build_pdf(new))]
     result = {"original": r, "tailored": new, "report": report, "fit_before": before, "fit_after": after,
               "our_file_lost": lost, "job": {"id": job.id, "title": job.title, "company": job.company_name},
               "at": datetime.now(timezone.utc).isoformat()}
