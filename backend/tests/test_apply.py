@@ -364,3 +364,20 @@ def test_real_form_wordings_from_241_greenhouse_forms():
     assert ask("What is your highest completed level of education?", ["Bachelor's Degree", "Master's Degree"]) == "Master's Degree"
     assert ask("Full Legal Name", []) == "Test Person"
     assert ask("What is your country of legal residence?", ["United States", "Canada"]) == "United States"
+
+
+def test_negated_need_permanent_basis_and_support_wordings():
+    """From the review of 2026-12-15: questions where Yes means "I need no sponsorship", answered No for someone
+    who will need it; a note after the question doesn't change it."""
+    a = {"authorized_us": "Yes", "sponsorship_now": "No", "sponsorship_future": "Yes", "visa_status": "F-1 OPT"}
+    for q in ("Are you authorized to work in the US and do not require sponsorship?",
+              "Are you legally authorized to work in the United States, and not require visa sponsorship?",
+              "Are you currently authorized to work in the U.S. and will you not require sponsorship now or in the future?",
+              "Do you possess work authorization that does not require sponsorship?",
+              "Do you have authorization to work in the US that does not depend on employer sponsorship?",
+              "Are you authorized to work in the United States on a permanent basis?",
+              "Are you authorized to work in the US without employer support?"):
+        assert aa.answer(q, "choice", YN, a)["value"] == "No", q
+    assert aa.answer("Will you now or in the future require sponsorship? (If you do not need sponsorship, select No)",
+                     "choice", YN, a)["value"] == "Yes"
+    assert aa.answer("Are you authorized to work in the US? We do not sponsor.", "choice", YN, a)["value"] == "Yes"

@@ -272,6 +272,21 @@ JOBS_CACHE_SECONDS = 60
 _jobs_cache: dict[str, tuple[float, bytes]] = {}
 
 
+SLOW_REQUEST_SECONDS = 3.0
+
+
+@app.middleware("http")
+async def _log_slow(request: Request, call_next):
+    """A warning for any API request slower than SLOW_REQUEST_SECONDS, with its path and query, so a slow page a
+    user reports can be found in the journal (uvicorn's access log has no timings). No user is named."""
+    start = time.monotonic()
+    response = await call_next(request)
+    took = time.monotonic() - start
+    if took > SLOW_REQUEST_SECONDS and request.url.path.startswith("/api/"):
+        log.warning("slow request %.1fs %s %s?%s", took, request.method, request.url.path, str(request.url.query)[:400])
+    return response
+
+
 @app.middleware("http")
 async def _rate_limit(request: Request, call_next):
     """At most settings.api_requests_per_minute API requests a minute per visitor (app/ratelimit.py).
@@ -731,6 +746,7 @@ FTS_FIRST_MAX = 20_000
 # each job's row past its description (it_role is stored after it), so California took 54 s (2026-11-19).
 PLACE_WALK_MIN = 3_000
 ID_FEED_SORTS = ("newest", "posted", "sponsor", "match")  # ix_jobs_id_feed has their columns (match: + scores)
+WALK_INDEX = {"newest": "ix_jobs_by_found_v2", "posted": "ix_jobs_by_listed_v2"}  # a broad search's page: walk these
 NARROW_SORTS = ("newest", "posted", "sponsor", "match", "company")  # sorts a narrowed search's page is taken in
 
 
@@ -1133,11 +1149,19 @@ def list_jobs(
                   Job.listed_at.desc(), Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
-    def by_id(stmt, from_matches: bool):
+    def by_id(stmt, from_matches: bool, walk: bool = False):
         """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
         (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
-        rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan."""
-        return indexed_by(stmt, "ix_jobs_id_feed") if from_matches and sort in ID_FEED_SORTS else stmt
+        rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan.
+
+        walk: a broad search (too many matches to start from) walks the newest/posted sort index and stops after a
+        page. Left alone, SQLite looked every match up by rowid and read its row: "software engineer" 5-11 s, and
+        with a hidden state 138 s (2026-12-15); walking, 0.7 s."""
+        if from_matches and sort in ID_FEED_SORTS:
+            return indexed_by(stmt, "ix_jobs_id_feed")
+        if walk and sort in WALK_INDEX and not show_reposts:
+            return indexed_by(stmt, WALK_INDEX[sort])
+        return stmt
 
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping
@@ -1168,7 +1192,8 @@ def list_jobs(
         page_ids = repeats_page(session, [build(False, repeats_part=p).with_only_columns(Job.id) for p in ("normal", "chosen")],
                                 order, sort, limit, offset)
     elif not tiers:
-        page_ids = list(session.scalars(by_id(ids, fts_first).order_by(*order).limit(limit).offset(offset)))
+        page_ids = list(session.scalars(by_id(ids, fts_first, walk=bool(q and q.strip()) and not (states or cities))
+                                        .order_by(*order).limit(limit).offset(offset)))
     else:
         # Ranked search: exact phrase, then every word, then related roles, each in the chosen sort. Ranking
         # every match before taking a page sorted tens of thousands of rows ("software engineer" 7-14 s), so
@@ -1191,7 +1216,7 @@ def list_jobs(
                     continue
             # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
             # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
-            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities))
+            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities), walk=True)
                                        .order_by(*order).limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)

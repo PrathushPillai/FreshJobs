@@ -61,6 +61,24 @@ def _states_of(session: Session, job_id: int) -> list[str]:
         JobLocation.job_id == job_id, JobLocation.country == "United States")) if s})
 
 
+def _words(text: str) -> set[str]:
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[a-z0-9+#.]+", text.lower())}
+
+
+def too_broad(role: str, own_roles: list[str] | None) -> bool:
+    """A role never worth leaving out of For you: one word ("engineer", "analyst"), or overlapping one of the
+    user's own roles (its words all in that role, or that role's all in it): leaving out "engineer" would empty
+    a data engineer's For you, and "senior data engineer" is still their role."""
+    words = _words(role)
+    if len(words) < 2:
+        return True
+    for mine in own_roles or []:
+        m = _words(mine)
+        if m and (words <= m or m <= words):
+            return True
+    return False
+
+
 def suggest(session: Session, user: User, job: Job, reason: str) -> dict | None:
     """A rule worth offering after this removal, or None (nothing repeated yet, or already in place)."""
     prefs = get_prefs(session, user.id)
@@ -85,7 +103,7 @@ def suggest(session: Session, user: User, job: Job, reason: str) -> dict | None:
     if reason in ("not_a_fit", "not_interested"):
         role = role_of(job.title)
         mine = {k.lower().strip() for k in prefs.include_keywords or []}
-        if role and len(role) >= 3 and role not in mine and role not in {k.lower() for k in prefs.exclude_keywords or []}:
+        if role and not too_broad(role, list(mine)) and role not in {k.lower() for k in prefs.exclude_keywords or []}:
             titles = session.scalars(select(Job.title).where(Job.id.in_(
                 select(HiddenJob.job_id).where(HiddenJob.user_id == user.id, HiddenJob.created_at >= since,
                                                HiddenJob.reason.in_(("not_a_fit", "not_interested"))))))
@@ -203,8 +221,8 @@ def add_rule(body: RuleIn, request: Request, session: Session = Depends(get_sess
         prefs.hide_senior = True
     elif body.kind == "title":
         value = value.lower()
-        if not value or value in {k.lower() for k in prefs.include_keywords or []}:
-            raise HTTPException(400, "That's one of your own roles.")
+        if not value or too_broad(value, prefs.include_keywords):
+            raise HTTPException(400, "That's one of your own roles, or too broad a word to leave out.")
         everyone = get_prefs(session)
         before = (list(everyone.include_keywords), list(everyone.exclude_keywords))
         if value not in {k.lower() for k in prefs.exclude_keywords or []}:

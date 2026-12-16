@@ -61,7 +61,7 @@ export function AtsCheckCard() {
     setDownloading(true)
     try {
       const lost = await downloadResumeDocx(d.structured, '', format)
-      setNote(lost === 0 ? 'Downloaded. We read the file back like a parser: everything came back.' : `Downloaded, but ${lost} item(s) didn't read back; please check the file.`)
+      setNote(lost === 0 ? 'Downloaded. We read the file back like a parser: everything came back.' : (format === 'pdf' ? `Downloaded, but ${lost} item(s) didn't read back: the PDF's fonts can't show some characters (a name in another script, say). Use the Word (.docx) download, which keeps every character.` : `Downloaded, but ${lost} item(s) didn't read back; please check the file.`))
     } catch (e) {
       setNote((e as Error).message)
     } finally {
@@ -386,7 +386,7 @@ function TailorResult({ t, onRedo, redoing }: { t: Tailoring; onRedo?: () => voi
   const download = async (format: 'docx' | 'pdf') => {
     try {
       const lost = await downloadResumeDocx(chosen(t, off), `${(t.tailored.contact.name || 'Resume').replace(/\s+/g, '_')}_${t.job.company.replace(/[^A-Za-z0-9]+/g, '_')}`, format)
-      setNote(lost === 0 ? 'Downloaded and read back like a parser: everything came back.' : `Downloaded, but ${lost} item(s) didn't read back; please check the file.`)
+      setNote(lost === 0 ? 'Downloaded and read back like a parser: everything came back.' : (format === 'pdf' ? `Downloaded, but ${lost} item(s) didn't read back: the PDF's fonts can't show some characters (a name in another script, say). Use the Word (.docx) download, which keeps every character.` : `Downloaded, but ${lost} item(s) didn't read back; please check the file.`))
     } catch (e) {
       setNote((e as Error).message)
     }

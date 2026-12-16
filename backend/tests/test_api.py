@@ -771,6 +771,34 @@ def test_search_count_reads_the_id_index_not_job_rows(client, session):
     assert pages and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in pages)
 
 
+def test_broad_search_walks_the_sort_index_for_its_page(client, session, monkeypatch):
+    """A search with too many matches to start from walks the newest/posted sort index and stops after a page:
+    SQLite's own plan looked every match up by rowid and read its row ("software engineer" 5-11 s, with a hidden
+    state 138 s on the server, 2026-12-15)."""
+    from sqlalchemy import event
+
+    import app.db as db
+    from app import main as m
+
+    monkeypatch.setattr(m, "FTS_FIRST_MAX", 0)  # every search here counts as broad
+    sent = []
+
+    def grab(conn, cursor, statement, *args):
+        sent.append(statement)
+
+    event.listen(db.engine, "after_cursor_execute", grab)
+    try:
+        newest = client.get("/api/jobs", params={"q": "data analyst", "alert_roles_only": False, "sort": "newest"})
+        posted = client.get("/api/jobs", params={"q": "data analyst", "alert_roles_only": False, "sort": "posted"})
+    finally:
+        event.remove(db.engine, "after_cursor_execute", grab)
+    assert newest.status_code == posted.status_code == 200 and newest.json()["items"]
+    assert {j["id"] for j in newest.json()["items"]} == {j["id"] for j in posted.json()["items"]}
+    pages = [st for st in sent if "jobs_fts" in st and "ORDER BY" in st and "count_1" not in st]
+    assert any("INDEXED BY ix_jobs_by_found_v2" in st for st in pages)
+    assert any("INDEXED BY ix_jobs_by_listed_v2" in st for st in pages)
+
+
 def test_broad_search_in_a_state_reads_its_matches_once(client, session, monkeypatch, now):
     """A broad search in a state reads its full-text matches once, narrowed to the place, into a temp table, and
     takes the count and every tier from it ("tableau developer" in CA: related roles matched 475k jobs, read twice,

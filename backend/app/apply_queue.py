@@ -117,12 +117,18 @@ def pick_for(session: Session, user: User, n: int = PICKS_PER_DAY, day: date | N
         .where(ApplyPick.user_id == user.id, ApplyPick.day >= day - timedelta(days=EMPLOYER_GAP_DAYS),
                ApplyPick.status != "skipped"))}
     # Roles the user removed from the Feed as "not a fit" / "not interested": quietly left out of the picks.
-    from app.hidden_api import role_of
-    from app.models import HiddenJob
+    # Counted like the Feed's learned rules: the same role removed LEARN_AFTER times, never one of the user's roles
+    # ("Not interested" often means that one job or employer).
+    from collections import Counter
 
-    unwanted_roles = {role_of(t) for t in session.scalars(select(Job.title).join(HiddenJob, HiddenJob.job_id == Job.id)
-                      .where(HiddenJob.user_id == user.id, HiddenJob.reason.in_(("not_a_fit", "not_interested"))))}
-    unwanted_roles.discard("")
+    from app.hidden_api import LEARN_AFTER, role_of, too_broad
+    from app.models import HiddenJob
+    from app.prefs import get_prefs as _prefs
+
+    own = _prefs(session, user.id).include_keywords
+    removed = Counter(role_of(t) for t in session.scalars(select(Job.title).join(HiddenJob, HiddenJob.job_id == Job.id)
+                      .where(HiddenJob.user_id == user.id, HiddenJob.reason.in_(("not_a_fit", "not_interested")))))
+    unwanted_roles = {r for r, k in removed.items() if r and k >= LEARN_AFTER and not too_broad(r, own)}
     chosen: list[tuple[dict, list[str]]] = []
     employers = set()
     for hours in (FRESH_HOURS, WIDER_HOURS):

@@ -169,3 +169,16 @@ def test_already_applied_elsewhere_goes_in_the_tracker(client, session, now):  #
     assert got["tracked"] is True
     app_ = session.query(Application).filter(Application.job_id == jid).one()
     assert app_.status == "applied" and app_.applied_at is not None and app_.follow_up_on is not None
+
+
+def test_a_title_rule_is_never_a_single_word_or_part_of_the_users_own_role(client, session, now):  # noqa: F811
+    from app.hidden_api import too_broad
+
+    assert too_broad("engineer", ["data engineer"]) and too_broad("analyst", [])
+    assert too_broad("data engineer", ["data engineer"]) and too_broad("senior data engineers", ["data engineer"])
+    assert not too_broad("qa engineer", ["data engineer", "software engineer"])
+    _more(session, now, [nj("e1", "Senior Engineer II", "Miami, FL"), nj("e2", "Engineer III - Data", "Miami, FL")])
+    ids = _ids(client)
+    client.post(f"/api/jobs/{ids['Senior Engineer II']}/hide", json={"reason": "not_a_fit"})
+    assert client.post(f"/api/jobs/{ids['Engineer III - Data']}/hide", json={"reason": "not_a_fit"}).json()["suggest"] is None
+    assert client.post("/api/feed-rules", json={"kind": "title", "value": "engineer"}).status_code == 400

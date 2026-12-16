@@ -230,7 +230,18 @@
     el.blur()
   }
 
-  async function pickFromCombobox(el, value) {
+  // "Boston, MA" against a place search's "Boston, Massachusetts, United States": the same city, and the state named
+// by its code or its name. "Cambridge, England" is not "Cambridge, MA".
+const STATE_NAMES = { AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california', CO: 'colorado', CT: 'connecticut', DE: 'delaware', DC: 'district of columbia', FL: 'florida', GA: 'georgia', HI: 'hawaii', ID: 'idaho', IL: 'illinois', IN: 'indiana', IA: 'iowa', KS: 'kansas', KY: 'kentucky', LA: 'louisiana', ME: 'maine', MD: 'maryland', MA: 'massachusetts', MI: 'michigan', MN: 'minnesota', MS: 'mississippi', MO: 'missouri', MT: 'montana', NE: 'nebraska', NV: 'nevada', NH: 'new hampshire', NJ: 'new jersey', NM: 'new mexico', NY: 'new york', NC: 'north carolina', ND: 'north dakota', OH: 'ohio', OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina', SD: 'south dakota', TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont', VA: 'virginia', WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming', PR: 'puerto rico' }
+function samePlace(option, value) {
+  const [city, state = ''] = value.split(',').map((x) => x.trim().toLowerCase())
+  const parts = option.toLowerCase().split(',').map((x) => x.trim())
+  if (parts[0] !== city || !state) return false
+  const name = STATE_NAMES[state.toUpperCase()] || state
+  return parts.slice(1).some((x) => x === state || x === name)
+}
+
+async function pickFromCombobox(el, value) {
     await openCombo(el)
     await sleep(100)
     // a short list is picked from as it is; a long or searched one (countries, cities) gets the value typed first
@@ -246,8 +257,7 @@
       setNative(el, city)
       for (let i = 0; i < 12 && !hit; i++) {
         await sleep(250)
-        const opts = comboOptions(el)
-        hit = matchOption(opts, value) || (opts.length === 1 ? opts[0] : opts.find((o) => clean(o.textContent).toLowerCase().startsWith(city.toLowerCase() + ',')))
+        hit = matchOption(comboOptions(el), value) || comboOptions(el).find((o) => samePlace(clean(o.textContent), value))
       }
     }
     if (hit) {

@@ -176,9 +176,14 @@ _AUTHORIZED = (r"(?:legally |lawfully )?(?:authori[sz]ed|eligible|permitted) to 
 _FUTURE = (r"future", r"now or (?:at any time|later)", r"at any (?:point|time)", r"\bever\b")
 _NOW_ONLY = (r"\bcurrently\b", r"\bat this time\b", r"\bto (?:start|begin)\b", r"\bright now\b")
 # Questions that ask whether you can work WITHOUT sponsorship: the honest answer is the opposite of "do you need it".
-_WITHOUT = (r"without (?:the need (?:for|of) |needing |requiring |any )?(?:[\w-]+ ){0,5}(?:sponsorship|restriction)", r"no (?:need|requirement) for (?:\w+ ){0,2}sponsorship",
-            r"permanent (?:work |employment )?authori[sz]ation", r"authori[sz]ed to work permanently",
+_WITHOUT = (r"without (?:the need (?:for|of) |needing |requiring |any )?(?:[\w-]+ ){0,5}(?:sponsorship|restriction|support)", r"no (?:need|requirement) for (?:\w+ ){0,2}sponsorship",
+            r"permanent (?:work |employment )?authori[sz]ation", r"authori[sz]ed to work permanently", r"on a permanent basis",
+            r"permanently authori[sz]ed",
             r"unrestricted (?:work|right|authori)", r"for any employer", r"indefinitely")
+# "... and do not require sponsorship?", "authorization that does not depend on employer sponsorship": the need,
+# negated, inside the question itself (read only up to its first "?", so a note after it such as "(if you do not
+# need sponsorship, select No)" doesn't count).
+_NEGATED_NEED = r"(?:\bnot|n.t|no longer)\s+(?:\w+\s+){0,2}(?:require|need|depend(?:ent)?\s+(?:up)?on)\w*\s+(?:[\w-]+\s+){0,4}(?:sponsor|support)"
 _US_WORDS = r"(?:united states|\bu\.?s\.?a?\b|\bamerica\b)"
 _REGION = (r"(?:based|located|living|reside|residing|live) in", r"(?:are you|currently) in (?:the )?")
 
@@ -347,7 +352,8 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
     if statement:
         need = (answers.get("sponsorship_future") or "").lower() == "yes"
         return give("sponsorship_future", statement, heads_up="Your honest answer here may screen the application out." if need else "")
-    if _has(lab, *_WITHOUT) and not asks_need and not abroad and _has(lab, *_SPONSOR, *_AUTHORIZED, r"work", r"employ"):
+    negated = bool(re.search(_NEGATED_NEED, lab.split("?")[0]))
+    if (negated or _has(lab, *_WITHOUT) and not asks_need) and not abroad and _has(lab, *_SPONSOR, *_AUTHORIZED, r"work", r"employ"):
         return without_sponsorship()
     if _has(lab, *_SPONSOR):
         if _has(lab, r"status", r"which visa", r"what (?:type|kind) of") and not _has(lab, r"require|need|will you"):
