@@ -68,7 +68,7 @@ SCHEMA = {"type": "object", "properties": {"items": {"type": "array", "items": {
 EDGE_KEY = "aie:"
 EDGE_BATCH = 120
 EDGE_DAILY_TITLES = 2400  # 20 requests: Groq's free plan allows ~100 a day per model, shared with the resume tools
-EDGE_SPACING = 20  # ~3,000 tokens a request against 8,000 a minute
+EDGE_SPACING = 35  # ~4,000 tokens a request against 8,000 a minute (20 s drew a 429 after two batches, 2026-12-16)
 EDGE_DAYS = 2  # the night run looks at jobs found in this many days; a backfill passes more
 
 EDGE_PROMPT = """You review job titles on a job board for people looking for IT jobs in the US.
@@ -98,7 +98,8 @@ _NEVER_HIDE = re.compile(
     r"technical services|technical consultant|systems specialist|architect|solutions?|healthshare|epic|cerner|"
     r"interface|integration|applied scientist|operations research|communications? systems|cfd|agents?|"
     r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation|sales engineer|pre-?sales|messaging|operations analyst|media analyst|insights analyst|reporting analyst|kpi|"
-    r"product (?:manager|owner|lead|management|director|strategy)|head of product|technical program|product marketing)\b", re.I)
+    r"product (?:manager|owner|lead|management|director|strategy)|head of product|technical program|product marketing|"
+    r"engineering manager|manager,? engineering|director,? engineering|engineering director)\b", re.I)
 _LEVEL = r"(?:(?:senior|sr\.?|junior|jr\.?|lead|principal|staff|associate|entry[- ]level|usa_?)\s*)*"
 _GENERIC = re.compile(rf"^{_LEVEL}(?:design |project |product |research |field |test )?(?:engineer|analyst|technician|"
                       rf"scientist|specialist|consultant|associate)\*?(?:\s*(?:[ivx]+|\d))?$", re.I)
@@ -247,6 +248,7 @@ def candidates(session: Session, now: datetime, limit: int = DAILY_TITLES) -> di
 
 REFUSED = "refused"  # the model declined the whole batch (400 json_validate_failed, "I can't provide that")
 WAIT_429_MAX = 60  # seconds: a per-minute token limit clears within this; a daily one doesn't, so stop then
+WAITS_429 = 4  # per request
 
 
 def _call(titles: list[str], prompt: str, schema: dict, http=None, sleep=time.sleep) -> list[dict] | str | None:
@@ -257,7 +259,7 @@ def _call(titles: list[str], prompt: str, schema: dict, http=None, sleep=time.sl
             "messages": [{"role": "system", "content": prompt},
                          {"role": "user", "content": "\n".join(f"{i}. {t}" for i, t in enumerate(titles))}]}
     post = (http or httpx).post
-    waited = False
+    waits = 0
     tries = 0
     while tries < 3:  # gpt-oss sometimes answers a structured request with a tool call or a refusal (400)
         tries += 1
@@ -268,13 +270,13 @@ def _call(titles: list[str], prompt: str, schema: dict, http=None, sleep=time.sl
             return None
         if r.status_code == 400:
             continue
-        if r.status_code == 429 and not waited:
+        if r.status_code == 429 and waits < WAITS_429:
             try:
                 wait = float((getattr(r, "headers", None) or {}).get("retry-after") or 30)
             except ValueError:
                 wait = 30
             if wait <= WAIT_429_MAX:
-                waited = True
+                waits += 1
                 tries -= 1
                 sleep(wait)
                 continue

@@ -212,7 +212,7 @@ def test_the_model_can_never_hide_titles_with_an_it_word_or_a_bare_generic_role(
               "Technician III", "Architect, Federal", "Technical Services Consultant - Healthcare",
               # product roles are "could be IT" on purpose (2026-12-16: called not IT by the model)
               "Senior Product Manager, Payment Reporting", "Sr. Product Owner", "Founding Head of Product",
-              "Director, Product Marketing - Trust & Security", "Technical Program Manager",
+              "Director, Product Marketing - Trust & Security", "Technical Program Manager", "Manager, Engineering (Football)",
               # and from its first live run: HealthShare (InterSystems), applied scientists, OR, CFD
               "HealthShare Engineer (Remote Opportunity)", "Senior Applied Scientist", "Operations Research Analyst",
               "Communication Systems Technician", "Agent Product Manager", "CFD Engineer III/IV - Weapons Performance",
