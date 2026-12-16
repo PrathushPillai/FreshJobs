@@ -194,6 +194,9 @@ def groq_read(http, title: str, company: str, passage: str, model: str | None = 
     for attempt in range(3):
         resp = http.post(GROQ_URL, json=groq_payload(title, company, passage, model),
                          headers={"Authorization": f"Bearer {settings.groq_api_key}"}, timeout=60)
+        from app import ai_budget
+
+        ai_budget.note(model or settings.visa_reader_groq_model, resp, "visa_reader")
         # gpt-oss now and then answers a structured-output request with a tool call ("Tool choice is none, but model
         # called a tool", 400 tool_use_failed, 1 in 25 in the eval): the same request usually works again.
         if resp.status_code == 400 and "tool_use_failed" in resp.text and attempt < 2:
@@ -238,6 +241,11 @@ def read_due_with_groq(session: Session, max_jobs: int | None = None, sleep=None
         for i, (jid, title, company, p) in enumerate(jobs):
             if used >= settings.visa_reader_groq_daily_tokens:
                 stop = "daily token budget reached"
+                break
+            from app import ai_budget
+
+            if not ai_budget.background_ok(settings.visa_reader_groq_model):
+                stop = "keeping Groq's daily requests for people's AI features"
                 break
             if i:
                 sleep(GROQ_SPACING_SECONDS)

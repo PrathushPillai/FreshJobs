@@ -264,13 +264,19 @@ def _call(titles: list[str], prompt: str, schema: dict, http=None, sleep=time.sl
     post = (http or httpx).post
     waits = 0
     tries = 0
+    from app import ai_budget
+
     while tries < 3:  # gpt-oss sometimes answers a structured request with a tool call or a refusal (400)
         tries += 1
+        if not ai_budget.background_ok(MODEL):
+            log.info("AI title review: stopping to keep Groq's reserve for people (%s left)", ai_budget.remaining(MODEL))
+            return None
         try:
             r = post(GROQ_URL, json=body, timeout=120, headers={"Authorization": f"Bearer {settings.groq_api_key}"})
         except httpx.HTTPError as e:
             log.warning("AI title review: Groq unreachable (%s)", e)
             return None
+        ai_budget.note(MODEL, r, "ai_titles")
         if r.status_code == 400:
             continue
         if r.status_code == 429 and waits < WAITS_429:

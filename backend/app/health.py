@@ -380,6 +380,27 @@ def _feed_sample(session) -> list:
         "ORDER BY j.first_seen_at DESC LIMIT :n"), {"n": FEED_SAMPLE}).all()
 
 
+AI_LOW = 5  # requests left on the best model below which people's AI features (Ask, tailoring...) answer "busy"
+
+
+def check_ai_quota(now: datetime) -> Check:
+    """Groq's free daily requests (app/ai_budget.py): background jobs leave a reserve for people; warn when even
+    the best model is nearly out, since Ask, resume tailoring and outreach drafts then fail."""
+    from app import ai_budget
+
+    if not settings.groq_api_key:
+        return Check("AI quota", "skip", "no Groq key")
+    st = ai_budget.status(now)
+    if not st:
+        return Check("AI quota", "ok", "no Groq call recorded yet")
+    parts = [f"{m.split('/')[-1]} {v['left']}/{v['limit']} left (reserve {v['reserve']}; today "
+             + (", ".join(f"{k} {n}" for k, n in v["today"].items()) or "none") + ")" for m, v in st.items()]
+    best = max((v["left"] or 0) for v in st.values())
+    level = "warn" if best < AI_LOW else "ok"
+    return Check("AI quota", level, ("people's AI features are nearly out of free requests: " if level == "warn" else "")
+                 + "; ".join(parts), st)
+
+
 def check_feed_content(session) -> list[Check]:
     """What people actually see, read the way a person would: the newest jobs in the US feed.
 
@@ -844,6 +865,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)
     checks.append(check_memory())
+    checks.append(check_ai_quota(now))
     checks.append(check_log_errors())
     portal = check_portal(previous, now, force_portal)
     if portal:

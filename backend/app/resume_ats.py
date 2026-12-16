@@ -81,12 +81,17 @@ def _groq(messages: list[dict], schema: dict, name: str, max_tokens: int = 6000,
     own = http is None
     http = http or httpx.Client(timeout=120)
     try:
+        from app import ai_budget
+
         models = [payload["model"]] + [m for m in FALLBACK_MODELS if m != payload["model"]]
+        # A model whose daily requests are (nearly) gone goes last, so a person isn't sent into a 429 and a wait.
+        models.sort(key=lambda mod: (ai_budget.remaining(mod) if ai_budget.remaining(mod) is not None else 99) < 2)
         m = 0
         waits: dict[int, float | None] = {}
         for attempt in range(6):
             payload["model"] = models[m]
             resp = http.post(GROQ_URL, json=payload, headers={"Authorization": f"Bearer {settings.groq_api_key}"})
+            ai_budget.note(models[m], resp, name)
             if resp.status_code == 400 and "tool_use_failed" in resp.text and attempt < 5:
                 continue  # gpt-oss sometimes answers with a tool call; the same request usually works again
             if resp.status_code == 429 and attempt < 5:
