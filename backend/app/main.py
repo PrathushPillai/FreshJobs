@@ -1323,7 +1323,14 @@ def _record_check(job_id: int, is_open: bool | None, why: str) -> dict:
         newly_closed = is_open is False and job.closed_at is None
         if newly_closed:
             liveness.close(session, job, why, now)
-        session.commit()
+        try:
+            session.commit()
+        except OperationalError as e:
+            # A long write elsewhere held the lock past the busy timeout (a 500 on opening a job, 2026-12-16):
+            # the page check's answer still stands for the panel; the background liveness check saves it later.
+            session.rollback()
+            log.warning("verify %s: not saved (%s)", job_id, e)
+            return {"open": is_open, "detail": why, "checked_at": now, "closed_at": None, "saved": False}
         if newly_closed:
             _jobs_cache.clear()  # cached pages still list it: the next feed request must not
         return {"open": is_open, "detail": why, "checked_at": now, "closed_at": job.closed_at}

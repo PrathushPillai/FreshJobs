@@ -271,6 +271,24 @@ def test_verify_closes_a_job_whose_apply_page_is_gone(client):
     assert job["id"] not in [j["id"] for j in client.get("/api/jobs").json()["items"]]
 
 
+def test_verify_answers_even_when_the_database_is_locked(client, monkeypatch):
+    import httpx
+    import respx
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
+
+    def locked(self):
+        raise OperationalError("COMMIT", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(Session, "commit", locked)
+    with respx.mock:
+        respx.get(job["url"]).mock(return_value=httpx.Response(404))
+        resp = client.post(f"/api/jobs/{job['id']}/verify")
+    assert resp.status_code == 200 and resp.json()["open"] is False and resp.json()["saved"] is False
+
+
 def test_job_list_reports_when_its_count_is_capped(client, monkeypatch):
     import app.main as main
 
