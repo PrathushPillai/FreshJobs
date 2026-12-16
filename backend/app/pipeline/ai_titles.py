@@ -99,7 +99,10 @@ _NEVER_HIDE = re.compile(
     r"interface|integration|applied scientist|operations research|communications? systems|cfd|agents?|"
     r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation|sales engineer|pre-?sales|messaging|operations analyst|media analyst|insights analyst|reporting analyst|kpi|"
     r"product (?:manager|owner|lead|management|director|strategy)|head of product|technical program|product marketing|"
-    r"engineering manager|manager,? engineering|director,? engineering|engineering director)\b", re.I)
+    r"engineering manager|manager,? engineering|director,? engineering|engineering director|"
+    r"computational|bioinformatics?|oracle|peoplesoft|netsuite|dynamics 365|functional consultant|quantitative|"
+    r"quantum|biostatistic\w*|statistic\w*|pharmacometric\w*|psychometric\w*|business systems|payroll systems|web|"
+    r"user experience|legal engineer|autonomy|autonomous|radio frequency|audio ?visual|finops|agentic|experimentation)\b", re.I)
 _LEVEL = r"(?:(?:senior|sr\.?|junior|jr\.?|lead|principal|staff|associate|entry[- ]level|usa_?)\s*)*"
 _GENERIC = re.compile(rf"^{_LEVEL}(?:design |project |product |research |field |test )?(?:engineer|analyst|technician|"
                       rf"scientist|specialist|consultant|associate)\*?(?:\s*(?:[ivx]+|\d))?$", re.I)
