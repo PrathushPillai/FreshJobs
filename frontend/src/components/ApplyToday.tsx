@@ -2,6 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { type ApplyAnswersInfo, type ApplyPick, type ApplyQuestion, type TrialSettings, api } from '../api'
 import { PageHeader } from './ui'
+import manifest from '../../../extension/manifest.json'
+
+const EXTENSION_VERSION: string = manifest.version
 
 const SKIP_REASONS: [string, string][] = [
   ['not_for_me', 'Not for me'],
@@ -375,7 +378,8 @@ function ExtensionCard() {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [key, setKey] = useState('')
-  const { data } = useQuery({ queryKey: ['apply-extension'], queryFn: api.extensionInfo, enabled: open })
+  const { data } = useQuery({ queryKey: ['apply-extension'], queryFn: api.extensionInfo })
+  const used = !!data?.keys.some((k) => k.last_used_at)
   const [trial, setTrial] = useState<TrialSettings | null>(null)
   const t = trial ?? data?.trial
   const make = useMutation({
@@ -393,14 +397,26 @@ function ExtensionCard() {
     },
   })
   return (
-    <section className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between text-left">
-        <span>
-          <span className="font-display text-base font-bold text-slate-900">Browser extension</span>
-          <span className="ml-2 text-sm text-slate-500">Fills Greenhouse, Lever and Ashby forms in your own Chrome.</span>
+    <section className={`rounded-2xl p-4 shadow-sm ring-1 ${used ? 'bg-white ring-slate-200' : 'bg-gradient-to-r from-brand-50 to-violet-50 ring-brand-200'}`}>
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-2xl" aria-hidden>🧩</span>
+        <span className="min-w-[14rem] flex-1">
+          <span className="block font-display text-base font-bold text-slate-900">
+            FreshJobs browser extension <span className="ml-1 rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200">v{EXTENSION_VERSION}</span>
+          </span>
+          <span className="block text-sm text-slate-600">
+            {used
+              ? `Fills Greenhouse, Lever and Ashby forms in your own Chrome. If yours shows an older version in chrome://extensions, download it again, unzip it over the old folder and press reload.`
+              : 'Fills Greenhouse, Lever and Ashby application forms for you, in Chrome or Edge on a computer, and attaches the resume tailored to the job. You check it and press Submit.'}
+          </span>
         </span>
-        <span className="text-sm text-brand-700">{open ? 'Close' : 'Set up'}</span>
-      </button>
+        <a href="/freshjobs-extension.zip" download className="rounded-xl bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:brightness-110">
+          ⬇ Download
+        </a>
+        <button onClick={() => setOpen(!open)} className="rounded-xl px-3 py-2 text-sm font-medium text-brand-700 ring-1 ring-brand-200 hover:bg-white">
+          {open ? 'Close' : 'How to set it up'}
+        </button>
+      </div>
       {open && (
         <div className="mt-4 space-y-4 text-sm text-slate-700">
           <ol className="list-decimal space-y-1 pl-5">
@@ -521,6 +537,7 @@ export default function ApplyToday() {
         A few of your best fresh matches, each with a tailored resume, a cover letter and the form's questions answered. Quality over volume: one strong application
         per employer.
       </PageHeader>
+      <ExtensionCard />
       {isLoading && <p className="py-10 text-center text-sm text-slate-400">Picking today's jobs…</p>}
       {error && <p className="text-sm text-rose-600">{(error as Error).message}</p>}
       {data && !data.has_resume && (
@@ -554,7 +571,6 @@ export default function ApplyToday() {
             </p>
           )}
           <AnswersCard startOpen={!data.answers_confirmed} />
-          <ExtensionCard />
           {picks.length === 0 ? (
             <p className="rounded-2xl bg-white p-6 text-center text-slate-600 shadow-sm ring-1 ring-slate-200">
               No new matches pass today's checks (fresh, your level, sponsors or doesn't rule it out, not a staffing firm). Add jobs yourself from the job panel's
