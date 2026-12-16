@@ -448,6 +448,8 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
             r"^state of residence", r"^current state"):
         st = answers.get("state") or ""
         return give("state", (_pick(opts, st) or _pick(opts, _STATE_NAMES.get(st.upper(), ""))) if opts else (st or None))
+    if lab in ("city", "city town", "town city"):  # an address form's own City field (Workday), next to a State field
+        return give("city", answers.get("city") or None)
     if _has(lab, r"(?:what|which) city do you (?:currently )?(?:reside|live)", r"^current city"):
         return give("city", (_pick(opts, answers.get("city") or "") if opts else answers.get("city")) or None)
     if _has(lab, r"country of (?:legal )?residence", r"which country do you (?:currently )?(?:reside|live)"):

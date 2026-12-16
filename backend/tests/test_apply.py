@@ -381,3 +381,30 @@ def test_negated_need_permanent_basis_and_support_wordings():
     assert aa.answer("Will you now or in the future require sponsorship? (If you do not need sponsorship, select No)",
                      "choice", YN, a)["value"] == "Yes"
     assert aa.answer("Are you authorized to work in the US? We do not sponsor.", "choice", YN, a)["value"] == "Yes"
+
+
+def test_workday_and_icims_picks_open_their_application_and_are_never_hands_off():
+    from types import SimpleNamespace as NS
+
+    from app import apply_api, apply_queue
+
+    wd = NS(ats="workday", slug="axiom|wd5|External_Career_Site")
+    job = NS(external_id="JR100891", url="https://axiomspace.wd5.myworkdayjobs.com/External_Career_Site/job/Houston/Electrical-Engineer-IV_JR100891")
+    assert apply_queue.apply_url(job, wd).endswith("_JR100891/apply")
+    assert apply_queue.autofill(wd) and apply_queue.autofill(NS(ats="icims"))
+    assert "workday" not in apply_queue.HANDS_OFF_ATS and "icims" not in apply_queue.HANDS_OFF_ATS
+    ic = NS(ats="icims", slug="careers-buspatrol")
+    ijob = NS(external_id="1922", url="https://careers-buspatrol.icims.com/jobs/1922/director/job")
+    assert apply_queue.apply_url(ijob, ic) == ijob.url
+    # the requisition id from any page of the Workday flow
+    assert apply_api.workday_req_id(job.url + "/apply/applyManually?source=x") == "JR100891"
+    assert apply_api.workday_req_id("https://x.wd1.myworkdayjobs.com/en-US/Site/job/Remote-USA/Data_Engineer_R-123/apply") == "R-123"
+    assert apply_api.workday_req_id("https://example.com/job/a_b") is None
+
+
+def test_an_address_forms_city_field_gets_the_city_alone():
+    from app import apply_answers as aa
+
+    a = {"city": "Boston", "state": "MA"}
+    assert aa.answer("City", "text", [], a)["value"] == "Boston"  # Workday's address step has its own State field
+    assert aa.answer("Location (City)", "text", [], a)["value"] == "Boston, MA"

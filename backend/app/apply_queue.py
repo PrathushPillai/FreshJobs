@@ -56,7 +56,10 @@ PREPS_PER_DAY_ADMIN = 10  # each takes 2-4 of the free plan's 100 requests a day
 COVER_MAX_WORDS = 250
 ANSWER_MAX_WORDS = 150
 MAX_OPEN_QUESTIONS = 5
-AUTOFILL_ATS = ("greenhouse", "lever", "ashby")  # the browser extension fills these forms
+AUTOFILL_ATS = ("greenhouse", "lever", "ashby", "workday", "icims")  # the browser extension fills these forms
+# ...and may press Submit itself (the hands-off trial) only on these one-page forms: Workday and iCIMS are several
+# steps behind a sign-in, filled step by step while the person moves through them.
+HANDS_OFF_ATS = ("greenhouse", "lever", "ashby")
 
 
 def today() -> date:
@@ -73,7 +76,10 @@ def apply_url(job: Job, company: Company) -> str:
         return f"https://jobs.lever.co/{quote(slug)}/{quote(ext)}/apply"
     if company.ats == "ashby" and ext:
         return f"https://jobs.ashbyhq.com/{quote(slug)}/{quote(ext)}/application"
-    return job.url or ""
+    url = job.url or ""
+    if company.ats == "workday" and "/job/" in url and not url.rstrip("/").endswith("/apply"):
+        return url.rstrip("/") + "/apply"  # Workday's own application flow for the posting
+    return url
 
 
 def autofill(company: Company | None) -> bool:

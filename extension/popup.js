@@ -17,7 +17,7 @@ async function load() {
   }
   const q = r.data
   $('msg').textContent = q.picks.length
-    ? `${q.picks.length} prepared job(s) on Greenhouse, Lever or Ashby. Open one and press "Fill this application".`
+    ? `${q.picks.length} prepared job(s) on Greenhouse, Lever, Ashby, Workday or iCIMS. Open one and press "Fill this application".`
     : 'Nothing prepared to fill. Prepare your picks in FreshJobs → Apply today.'
   $('list').innerHTML = ''
   for (const p of q.picks) {

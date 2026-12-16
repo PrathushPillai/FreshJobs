@@ -117,7 +117,11 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   ;(async () => {
-    if (msg.type === 'api') return reply(await api(msg.path, msg.method, msg.body))
+    // Only FreshJobs' extension routes: the key is accepted nowhere else, and nothing else needs it.
+    if (msg.type === 'api') {
+      if (typeof msg.path !== 'string' || !msg.path.startsWith('/api/ext/')) return reply({ ok: false, status: 0, data: { detail: 'Not an extension route.' } })
+      return reply(await api(msg.path, msg.method, msg.body))
+    }
     if (msg.type === 'whoami') {
       const trial = await trialState()
       const mine = trial && trial.running && sender.tab && trial.tabId === sender.tab.id

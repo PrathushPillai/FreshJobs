@@ -408,8 +408,8 @@ function ExtensionCard() {
           </span>
           <span className="block text-sm text-slate-600">
             {used
-              ? `Fills Greenhouse, Lever and Ashby forms in your own Chrome. If yours shows an older version in chrome://extensions, download it again, unzip it over the old folder and press reload.`
-              : 'Fills Greenhouse, Lever and Ashby application forms for you, in Chrome or Edge on a computer, and attaches the resume tailored to the job. You check it and press Submit.'}
+              ? `Fills Greenhouse, Lever, Ashby, Workday and iCIMS forms in your own Chrome. If yours shows an older version in chrome://extensions, download it again, unzip it over the old folder and press reload.`
+              : 'Fills Greenhouse, Lever, Ashby, Workday and iCIMS application forms for you, in Chrome or Edge on a computer, and attaches the resume tailored to the job. On Workday and iCIMS you sign in yourself and press Fill on each step. You check it and press Submit.'}
           </span>
         </span>
         <a href="/freshjobs-extension.zip" download className="rounded-xl bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:brightness-110">

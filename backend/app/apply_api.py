@@ -11,7 +11,7 @@ GET|PUT /api/apply/answers              the saved application answers
 GET|POST|DELETE /api/apply/extension    the extension's personal key (shown once) and the hands-off trial settings
 
 Extension routes (Authorization: Bearer <key>; no cookie; only /api/ext/):
-GET  /api/ext/queue    ready picks the extension can fill (Greenhouse, Lever, Ashby), with the trial settings
+GET  /api/ext/queue    ready picks the extension can fill (Greenhouse, Lever, Ashby, Workday, iCIMS), with the trial settings
 POST /api/ext/answers  answers for the questions the extension found on a form {url, job_id?, questions: [...]}
 GET  /api/ext/resume   the resume file to attach for a job (base64)
 POST /api/ext/result   what happened on the form (filled, missing, submitted or stopped and why)
@@ -391,14 +391,29 @@ def ext_user(request: Request, session: Session = Depends(get_session)) -> User:
 def _ext_pick(session: Session, user: User, job_id: int | None, url: str) -> ApplyPick | None:
     if job_id:
         return session.scalar(select(ApplyPick).where(ApplyPick.user_id == user.id, ApplyPick.job_id == job_id))
-    m = re.search(r"(?:greenhouse\.io/[^/]+/jobs/|gh_jid=)(\d+)|lever\.co/[^/]+/([0-9a-f-]{36})|ashbyhq\.com/[^/]+/([0-9a-f-]{36})",
-                  url or "", re.I)
-    if not m:
+    m = re.search(r"(?:greenhouse\.io/[^/]+/jobs/|gh_jid=)(\d+)|lever\.co/[^/]+/([0-9a-f-]{36})|ashbyhq\.com/[^/]+/([0-9a-f-]{36})"
+                  r"|icims\.com/jobs/(\d+)", url or "", re.I)
+    ext = next((g for g in m.groups() if g), None) if m else workday_req_id(url or "")
+    if not ext:
         return None
-    ext = next(g for g in m.groups() if g)
     picks = session.scalars(select(ApplyPick).join(Job, Job.id == ApplyPick.job_id).where(
         ApplyPick.user_id == user.id, Job.external_id == ext))
     return next(iter(picks), None)
+
+
+def workday_req_id(url: str) -> str | None:
+    """A Workday posting's requisition id from any page of its application: ".../job/Houston/Title_JR100891/apply/
+    applyManually" -> "JR100891" (the part after the last "_" of the segment after /job/<place>/)."""
+    if not re.search(r"myworkday(?:jobs|site)\.com/", url, re.I):
+        return None
+    parts = url.split("?")[0].split("#")[0].split("/job/", 1)
+    if len(parts) < 2:
+        return None
+    segs = [s for s in parts[1].split("/") if s]
+    for s in segs[:3]:
+        if "_" in s:
+            return s.rsplit("_", 1)[1] or None
+    return None
 
 
 @router.get("/api/ext/queue")
@@ -413,7 +428,8 @@ def ext_queue(session: Session = Depends(get_session), user: User = Depends(ext_
         Activity.user_id == user.id, Activity.kind == "apply_ext_submitted", Activity.at >= since)) or 0
     return {"picks": [{"pick_id": p["id"], "job_id": p["job_id"], "title": p["job"]["title"],
                        "company": p["job"]["company"], "apply_url": p["apply_url"],
-                       "complete": bool(((p["prepared"] or {}).get("readiness") or {}).get("complete")),
+                       "complete": bool(((p["prepared"] or {}).get("readiness") or {}).get("complete"))
+                       and (p["job"].get("source") in apply_queue.HANDS_OFF_ATS),
                        "level": ((p["prepared"] or {}).get("readiness") or {}).get("level")} for p in out],
             "trial": _trial(session, user), "auto_submitted_today": auto_today, "answers_confirmed": confirmed,
             "user": user.email}
