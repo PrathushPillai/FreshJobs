@@ -166,11 +166,14 @@ def build(session: Session, job: Job, user: User | None = None, today: date | No
     flags, questions = flags_and_questions(job, facts, today, needs)
     ev = facts["everify"]
     uscis = facts["uscis"]
+    states = warn.states_checked(session)
+    loaded = {st["state"] for st in states}
+    missing = sorted(code for code in warn.NOT_READ if code not in loaded)  # files fill some of them
     return {
         "employer": short,
-        "layoffs": {"notices": facts["layoffs"], "states": warn.states_checked(session),
+        "layoffs": {"notices": facts["layoffs"], "states": states,
                     "note": "Only employers with 100+ staff must file, and some states can't be read ("
-                            + ", ".join(sorted(warn.NOT_READ)) + "): no notice here is not proof there were no layoffs."},
+                            + ", ".join(missing) + "): no notice here is not proof there were no layoffs."},
         "h1b": {**facts["h1b"], "sources": [{"label": "DOL H-1B (LCA) disclosure data", "url": DOL_LCA},
                                             {"label": "USCIS H-1B Employer Data Hub", "url": USCIS_HUB}],
                 "uscis_years": (uscis or {}).get("years", [])[:3]},

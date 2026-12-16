@@ -270,3 +270,88 @@ def test_pennsylvania_accordions_and_excel_serial_dates():
         {"company": "Gap, LLC", "place": "1875 Franklin Mills Circle, Philadelphia, PA  19154", "notice_date": date(2026, 12, 1),
          "effective_date": date(2027, 1, 31), "employees": 12, "kind": "Closing", "source_url": "u"}]
     assert warn._date(46358) == date(2026, 12, 2) and warn._date("12-04-26") == date(2026, 12, 4)
+
+
+# --- files saved by hand (app/warn_files.py) and Ohio's CSV --------------------------------------------------------
+
+def test_ohio_csv_skips_its_type_lines_and_links_each_notice():
+    text = ("s,s,h,s,s,s,s,s,s\n,,,,,,,,\nCompany,Date Received,URL,City/County,Layoff/Closure,Potential Number Affected,"
+            "Layoff Date,Phone Number,Union\nKroger Company,12/10/2026,https://dam.assets.ohio.gov/x/Kroger.pdf,"
+            "Blue Ash/Hamilton,Layoff,6,2/1/2027,(513) 762-4802,N\n")
+    rows = warn.ohio_rows(text, warn.OH_PAGE)
+    assert rows == [{"company": "Kroger Company", "place": "Blue Ash/Hamilton", "notice_date": date(2026, 12, 10),
+                     "effective_date": date(2027, 2, 1), "employees": 6, "kind": "Layoff",
+                     "source_url": "https://dam.assets.ohio.gov/x/Kroger.pdf"}]
+
+
+def test_new_york_colorado_and_minnesota_files():
+    from app import warn_files
+
+    ny = ("Index\tx\n" "Date Posted  \tDate of WARN Notice \tImpacted Site County\tBusiness Legal Name\tImpacted Site Address\t"
+          "Layoff or Closure?\tDate Layoff/Closure Starts\tReason\tPermanent or Temporary Layoff?\tNumber of Affected Workers \n"
+          "2026-11-30\t2026-11-06\tNew York\tWeil, Gotshal & Manges, LLP\t600 Madison Avenue  New York, NY, 10022\tClosure\t"
+          "2027-02-04\tOther\tPermanent\t157\n").encode("utf-16")
+    r = warn_files.ny_rows(ny)[0]
+    assert (r["company"], r["notice_date"], r["effective_date"], r["employees"]) == (
+        "Weil, Gotshal & Manges, LLP", date(2026, 11, 6), date(2027, 2, 4), 157)
+    co = (b"Company,WARN Date,Received,Total Notified,CO Notifications,WARN Letter,NAICS,Workforce Area,Begin Date\n"
+          b"TIAA  ,1/2/26,1/2/26,101,101,TIAA,52,\"Denver, RC\",3/3/26\n")
+    assert warn_files.co_rows(co)[0] | {"source_url": ""} == {
+        "company": "TIAA", "place": "Denver, RC", "notice_date": date(2026, 1, 2), "effective_date": date(2026, 3, 3),
+        "employees": 101, "kind": "", "source_url": ""}
+    mn = ('<h4>2025</h4><ul><li><a href="/deed/assets/warn-2025-nilfisk_tcm1045-1.pdf" target="_blank">Nilfisk Inc.</a>'
+          '\xa0- 12/10/25 Revised</li><li><a href="/deed/assets/plant-closing-mass-layoff-warn-2026-january_tcm.pdf">'
+          'January</a></li><li><a href="/deed/assets/handbook.pdf">Handbook</a></li></ul>').encode()
+    assert [(r["company"], r["notice_date"], r["kind"], r["source_url"]) for r in warn_files.mn_rows(mn)] == [
+        ("Nilfisk Inc.", date(2025, 12, 10), "Revised", "https://mn.gov/deed/assets/warn-2025-nilfisk_tcm1045-1.pdf")]
+
+
+def test_nevada_lines_and_west_virginia_blocks(monkeypatch):
+    from app import warn_files
+
+    monkeypatch.setattr(warn_files, "pdf_text", lambda data: data.decode())
+    nv = (b"Received Date Effective Date Type\n1/22/2026 3/15/2026 Layoff 1 Spirit Airlines Las Vegas Clark WARN\n"
+          b"8/20/2026 unknown Closure unknown Mad Apple Las Vegas Clark Non-WARN\n"
+          b"1/29/2026 3/31/2026 Layoff 1 Shell Recharge Solutions Remote Remote WARN\n")
+    assert [(r["company"], r["place"], r["employees"]) for r in warn_files.nv_rows(nv)] == [
+        ("Spirit Airlines", "Las Vegas, Clark County", 1), ("Mad Apple", "Las Vegas, Clark County", None),
+        ("Shell Recharge Solutions", "Remote", 1)]
+    wv = (b"Company Elk Run Coal Company\nAddress 31754 Coal River Rd.\nSylvester, WV 25193\nContact Information Jason\n"
+          b"Region 2\nCounty Boone\nDate of Notice 10/17/24\nProjected Date 12/6/24\nClosure/Mass Layoff Idling\n"
+          b"Number Affected 66\n")
+    assert warn_files.wv_list_rows(wv)[0] | {"source_url": ""} == {
+        "company": "Elk Run Coal Company", "place": "Sylvester, WV", "notice_date": date(2024, 10, 17),
+        "effective_date": date(2024, 12, 6), "employees": 66, "kind": "", "source_url": ""}
+
+
+def test_ai_read_pdf_keeps_only_employers_and_dates_in_the_text():
+    from app import warn_files
+
+    text = "Westlake\nCorporation\n330 Belden Street\nLake Charles, LA 70601 12/15/25 2/14/26 121 Petrochemical"
+    answer = {"notices": [
+        {"company": "Westlake Corporation", "place": "Lake Charles, LA", "notice_date": "2025-12-15",
+         "effective_date": "2026-02-14", "employees": 121},
+        {"company": "Invented Robotics", "place": "", "notice_date": "2025-12-15", "effective_date": "", "employees": 0},
+        {"company": "Westlake Corporation", "place": "", "notice_date": "2025-11-01", "effective_date": "", "employees": 0}]}
+    rows, dropped = warn_files.ai_rows(text, "https://x", ask=lambda t: answer)
+    assert dropped == 2 and [(r["company"], r["notice_date"], r["employees"]) for r in rows] == [
+        ("Westlake Corporation", date(2025, 12, 15), 121)]
+
+
+def test_file_rows_fix_pdf_quotes_and_drop_typo_years():
+    from app import warn_files
+
+    r = warn_files._row("Dr. Reddy\ufffds Laboratories", "", "2108-11-01")
+    assert r["company"] == "Dr. Reddy's Laboratories" and r["notice_date"] is None
+    assert warn_files._row("*Updated* Acme, Inc.", "", "1/2/26")["company"] == "Acme, Inc."
+
+
+def test_states_loaded_from_files_show_in_the_report_and_leave_the_not_read_note(client, session):  # noqa: F811
+    jid = client.get("/api/jobs", params={"q": "mainframe", "related": False, "hide_no_sponsor": False}).json()["items"][0]["id"]
+    company = client.get(f"/api/jobs/{jid}").json()["company"]
+    warn.save_state(session, "NY", [_row(company, date.today(), 40, "New York, NY", "https://dol.ny.gov/warn-notices")],
+                    date.today())
+    got = client.get(f"/api/jobs/{jid}/company-report").json()["layoffs"]
+    assert got["states"] == [{"state": "NY", "name": "New York", "url": "https://dol.ny.gov/warn-notices", "notices": 1}]
+    assert got["notices"][0]["state_name"] == "New York"
+    assert "NY" not in got["note"] and "MI" in got["note"]

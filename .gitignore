@@ -8,6 +8,7 @@ frontend/dist/
 backend/data/h1b/
 backend/data/everify/
 backend/data/uscis_h1b/
+backend/data/warn/
 
 # resume-match model files and scoring state (tests and Docker)
 backend/data/models/

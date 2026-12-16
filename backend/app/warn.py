@@ -1050,6 +1050,41 @@ async def read_pennsylvania(client: httpx.AsyncClient, today: date) -> list[dict
 
 
 # code -> (state name, the page people can open, reader)
+OH_CSV = "https://dam.assets.ohio.gov/raw/upload/jfs.ohio.gov/warn/WARN%20{year}/{year}-warn-notice.csv"
+OH_PAGE = ("https://jfs.ohio.gov/job-workforce-services/job-programs-and-services/submit-a-warn-notice/"
+           "current-public-notices-of-layoffs-and-closures")
+
+
+def ohio_rows(text: str, source_url: str) -> list[dict]:
+    """Ohio's yearly CSV (the table its page draws in the browser): a type line and a blank line above the
+    header "Company, Date Received, URL, City/County, Layoff/Closure, Potential Number Affected, Layoff Date..."."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.lower().startswith("company,")), None)
+    if start is None:
+        raise ValueError("no header row in the Ohio CSV")
+    rows = []
+    for r in csv.DictReader(lines[start:]):
+        r = {(k or "").strip().lower(): (v or "").strip() for k, v in r.items()}
+        rows.append({"company": _pick(r, "company"), "place": _pick(r, "city"), "notice_date": _date(_pick(r, "date received")),
+                     "effective_date": _date(_pick(r, "layoff date")), "employees": _int(_pick(r, "potential number")),
+                     "kind": _pick(r, "layoff/closure"), "source_url": _pick(r, "url") or source_url})
+    return rows
+
+
+async def read_ohio(client: httpx.AsyncClient, today: date) -> list[dict]:
+    """Ohio ODJFS: jfs.ohio.gov answers our client 404, but the CSV its page loads sits on dam.assets.ohio.gov,
+    whose robots.txt allows everything. This year's file and last year's (when it's still there)."""
+    rows = []
+    for year in (today.year, today.year - 1):
+        try:
+            text = (await _get(client, OH_CSV.format(year=year))).text
+        except httpx.HTTPStatusError:
+            continue
+        rows += ohio_rows(text, OH_PAGE)
+        await asyncio.sleep(1)
+    return rows
+
+
 STATES = {
     "CA": ("California", CA_PAGE, read_california),
     "TX": ("Texas", TX_DATASET, read_texas),
@@ -1086,16 +1121,37 @@ STATES = {
     "CT": ("Connecticut", CT_PAGE, read_connecticut),
     "OR": ("Oregon", OR_PAGE, read_oregon),
     "PA": ("Pennsylvania", PA_PAGE, read_pennsylvania),
+    "OH": ("Ohio", OH_PAGE, read_ohio),
 }
+
+# States loaded from files the user saved in a browser (`app.warn_files`, imported with --from-file): name and the
+# page the files came from. RI, WI and WV are also in STATES; their online read fails (Cloudflare) and keeps these rows.
+FILE_STATES = {
+    "NY": ("New York", "https://dol.ny.gov/warn-notices"),
+    "MA": ("Massachusetts", "https://www.mass.gov/info-details/worker-adjustment-and-retraining-act-warn-weekly-report"),
+    "CO": ("Colorado", "https://cdle.colorado.gov/employers/layoff-separations/layoff-warn-list"),
+    "MN": ("Minnesota", "https://mn.gov/deed/business/layoff-resources/"),
+    "TN": ("Tennessee", "https://www.tn.gov/workforce/general-resources/major-publications0/major-publications-redirect/reports.html"),
+    "WI": ("Wisconsin", WI_PAGE),
+    "RI": ("Rhode Island", RI_PAGE),
+    "LA": ("Louisiana", "https://www.laworks.net/Downloads/Downloads_WFD.asp"),
+    "NV": ("Nevada", "https://detr.nv.gov/Page/WARN"),
+    "WV": ("West Virginia", WV_PAGE),
+}
+
+
+def state_name(code: str) -> str:
+    return (STATES.get(code) or FILE_STATES.get(code) or (code,))[0]
 
 
 # States whose lists can't be read openly (checked 2026-12-16): blocked by bot protection or a WAF, behind a login,
 # only in a Tableau extract, a Salesforce app or PDFs with no index, or not published at all (AR keeps them
 # confidential; WY has no list). Shown in the report so "no notices found" isn't read as "no layoffs".
 NOT_READ = {
-    "NY": "Tableau only", "MA": "blocked", "MI": "blocked", "CO": "blocked", "MN": "blocked", "OH": "blocked",
-    "MO": "blocked", "LA": "robots.txt", "MS": "site offline", "NV": "blocked", "NH": "blocked", "NM": "blocked",
-    "TN": "blocked", "OK": "Salesforce app", "RI": "blocked", "WV": "blocked", "WI": "blocked",
+    "NY": "Tableau only (from a file)", "MA": "blocked (from a file)", "MI": "drawn by script", "CO": "blocked (from a file)",
+    "MN": "blocked (from a file)", "MO": "blocked", "LA": "robots.txt (from a file)", "MS": "site offline",
+    "NV": "blocked (from a file)", "NH": "no list", "NM": "no list", "TN": "blocked (from a file)", "OK": "Salesforce app",
+    "RI": "blocked (from a file)", "WV": "blocked (from a file)", "WI": "blocked (from a file)",
     "AR": "not published", "WY": "not published",
 }
 
@@ -1196,7 +1252,7 @@ def notices_for(session: Session, company: str, today: date | None = None, days:
             continue
         employer = _SITE_SUFFIX.split(html.unescape(n.company), maxsplit=1)[0].strip()
         g = groups.setdefault((n.state, n.notice_date, employer.lower()), {
-            "state": n.state, "state_name": STATES.get(n.state, (n.state,))[0], "employer": employer,
+            "state": n.state, "state_name": state_name(n.state), "employer": employer,
             "notice_date": n.notice_date, "effective_date": n.effective_date, "employees": 0, "sites": [],
             "kind": n.kind, "source_url": n.source_url})
         g["employees"] += n.employees or 0
@@ -1212,8 +1268,10 @@ def states_checked(session: Session) -> list[dict]:
     from sqlalchemy import func
 
     counts = dict(session.execute(select(WarnNotice.state, func.count()).group_by(WarnNotice.state)).all())
+    pages = {code: (name, page) for code, (name, page) in FILE_STATES.items()}
+    pages.update({code: (name, page) for code, (name, page, _reader) in STATES.items()})
     return [{"state": code, "name": name, "url": page, "notices": counts[code]}
-            for code, (name, page, _reader) in STATES.items() if counts.get(code)]
+            for code, (name, page) in sorted(pages.items(), key=lambda kv: kv[1][0]) if counts.get(code)]
 
 
 def main() -> None:
