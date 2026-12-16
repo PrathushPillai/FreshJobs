@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import math
 import re
 import socket
 import sys
@@ -480,6 +481,54 @@ def suspicious_shrink(company_id: int, existing: dict, seen_ids: set) -> bool:
     return True
 
 
+# A board that keeps reopening jobs (closed by one scan, listed again by a later one) has scans that miss jobs now
+# and then: pages in no fixed order, a hub listing links two ways, a sitemap split in parts, a site's own churn.
+# Each such site was fixed by hand (Wipro, DSV, Allied Universal, Navistar, Bright Horizons...) while ~4,000 jobs a
+# day still blinked out of the feed and back (2026-12-16). So once a board reopened FLAP_REOPENS jobs in FLAP_DAYS,
+# a job must be missing from its full scans for FLAP_HOURS of scans in a row before it closes, whatever the cause.
+FLAP_DAYS = 7
+FLAP_REOPENS = 10
+FLAP_HOURS = 24
+FLAP_MAX_MISSES = 200
+_flaps: dict[int, int] = {}  # company id -> jobs reopened in FLAP_DAYS (per worker process, refreshed hourly)
+
+
+def event_id_at(session: Session, when: datetime) -> int:
+    """The first job_events id at or after `when` (ids grow with time): a binary search by id, ~20 lookups."""
+    lo = 1
+    hi = session.execute(text("SELECT coalesce(max(id), 0) + 1 FROM job_events")).scalar()
+    target = when.replace(tzinfo=None).isoformat(sep=" ")
+    while lo < hi:
+        mid = (lo + hi) // 2
+        at = session.execute(text("SELECT at FROM job_events WHERE id >= :i ORDER BY id LIMIT 1"), {"i": mid}).scalar()
+        if at is None or str(at) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def load_flaps(session: Session, now: datetime) -> dict[int, int]:
+    """Jobs reopened per board in the last FLAP_DAYS (the reopens index-only, then each one's board)."""
+    start = event_id_at(session, now - timedelta(days=FLAP_DAYS))
+    hint = "INDEXED BY ix_job_events_kind_job " if session.get_bind().dialect.name == "sqlite" else ""
+    rows = session.execute(text(
+        f"SELECT j.company_id, count(*) FROM job_events e {hint}JOIN jobs j ON j.id = e.job_id "
+        "WHERE e.kind = 'reopened' AND e.id >= :start GROUP BY j.company_id"), {"start": start}).all()
+    return {cid: n for cid, n in rows}
+
+
+def misses_to_close(company: Company) -> int:
+    """Full scans in a row a job must be missing from before it closes: normally `missed_polls_to_close`; on a
+    board that keeps reopening jobs, enough scans to span FLAP_HOURS at its pace."""
+    base = settings.missed_polls_to_close
+    if _flaps.get(company.id, 0) < FLAP_REOPENS:
+        return base
+    adapter = ADAPTERS.get(company.ats)
+    interval = (adapter.interval_for(company.slug) if adapter else 0) or settings.poll_minutes
+    return min(FLAP_MAX_MISSES, max(base, math.ceil(FLAP_HOURS * 60 / interval)))
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -624,13 +673,14 @@ def process_company(
     to_close: list[int] = []
     if complete and suspicious_shrink(company.id, existing, seen_ids):
         complete = False  # treated like a partial scan: nothing is counted missing this time
+    need_misses = misses_to_close(company)
     for ext_id, row in existing.items():
         if ext_id in seen_ids or row.closed_at is not None:
             continue
         if complete:
             # Gone from a complete listing: close after enough misses in a row.
             misses = (row.missed_polls or 0) + 1
-            if misses >= settings.missed_polls_to_close:
+            if misses >= need_misses:
                 to_close.append(row.id)
                 session.add(JobEvent(job_id=row.id, kind="closed", at=now))
             missed.setdefault(misses, []).append(row.id)
@@ -709,7 +759,10 @@ def _load_activity() -> None:
             JobEvent.kind == "seen", JobEvent.at < now - timedelta(days=days))) or 0 for days, _ in QUIET_FACTORS}
         hint = "INDEXED BY ix_jobs_company_described " if session.get_bind().dialect.name == "sqlite" else ""
         max_id = dict(session.execute(text(f"SELECT company_id, max(id) FROM jobs {hint}GROUP BY company_id")).all())
+        flaps = load_flaps(session, now)
     _activity.update(max_id=max_id, cuts=cuts)
+    _flaps.clear()
+    _flaps.update(flaps)
 
 
 def refresh_activity(*, wait: bool = False) -> None:
