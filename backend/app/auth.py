@@ -192,13 +192,20 @@ def use_token(db: Session, token: str, purpose: str) -> User | None:
 
 # --------------------------------------------------------------------------------------------- brute force
 
-def _too_many_failures(*keys: str) -> bool:
+def _too_many_failures(*keys: str, limit: int = FAIL_LIMIT) -> bool:
     now = time.monotonic()
     for key in keys:
         _failures[key] = [t for t in _failures[key] if now - t < FAIL_WINDOW]
-        if len(_failures[key]) >= FAIL_LIMIT:
+        if not _failures[key]:
+            del _failures[key]  # made-up emails must not pile up in memory
+        elif len(_failures[key]) >= limit:
             return True
     return False
+
+
+EMAIL_FAIL_LIMIT = 30  # failed logins for one email from any number of addresses (a guessing script spread wide)
+# Checked for unknown emails too, so a login answers in the same time whether or not the account exists.
+_DUMMY_HASH = "scrypt$16384$8$1$" + "00" * 16 + "$" + "00" * 32
 
 
 def _record_failure(*keys: str) -> None:
@@ -303,13 +310,16 @@ def signup(body: SignupIn, request: Request, response: Response, db: Session = D
 @router.post("/api/auth/login")
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_session)):
     email = body.email.strip().lower()
-    keys = ("email:" + email, _client(request))
+    # Locked per email *and address* (5 tries), per address, and per email at EMAIL_FAIL_LIMIT: locking per email
+    # alone let anyone lock a known user out by typing 5 wrong passwords for them.
+    keys = ("email:" + email + "|" + _client(request), _client(request))
     user = db.scalar(select(User).where(User.email == email))
-    if _too_many_failures(*keys):
+    if _too_many_failures(*keys) or _too_many_failures("email:" + email, limit=EMAIL_FAIL_LIMIT):
         record("login_locked", user.id if user else None, email, request)
         raise HTTPException(429, "Too many attempts. Wait 15 minutes, or reset your password.")
-    if user is None or not verify_password(body.password, user.password_hash):
-        _record_failure(*keys)
+    good = verify_password(body.password, user.password_hash if user else _DUMMY_HASH)
+    if user is None or not good:
+        _record_failure(*keys, "email:" + email)
         record("login_failed", user.id if user else None, "" if user else f"no account: {email}", request)
         raise HTTPException(401, "That email and password don't match.")
     if user.disabled:
@@ -432,8 +442,10 @@ def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_s
     from app.notify.email import send_reset
 
     email = body.email.strip().lower()
-    if not _too_many_failures("reset:" + email, _client(request)):
-        _record_failure("reset:" + email)  # at most a few reset emails per address per 15 minutes
+    if not _too_many_failures("reset:" + email, "reset:" + _client(request)):
+        # at most a few reset emails per email address, and per client, per 15 minutes: one client asking for
+        # every account's reset in turn would use up the daily email cap that alerts and confirmations need
+        _record_failure("reset:" + email, "reset:" + _client(request))
         user = db.scalar(select(User).where(User.email == email))
         if user:
             record("password_reset_requested", user.id, "", request)

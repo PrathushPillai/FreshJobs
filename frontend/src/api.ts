@@ -679,7 +679,9 @@ export const api = {
   /** "This is an IT job": show a job hidden as non-IT again, and tell the rules they were wrong. */
   markIt: (id: number) => request<{ id: number; it_role: string }>(`/api/jobs/${id}/it-role`, { method: 'POST' }),
   recruiters: (id: number, lookup = false, refresh = false) =>
-    request<RecruiterInfo>(`/api/jobs/${id}/recruiters?${toParams({ lookup, refresh })}`),
+    lookup
+      ? request<RecruiterInfo>(`/api/jobs/${id}/recruiters?${toParams({ refresh })}`, { method: 'POST' })
+      : request<RecruiterInfo>(`/api/jobs/${id}/recruiters`),
   locationFacets: (country?: string, state?: string) =>
     request<{ countries: Facet[]; states: Facet[]; cities: Facet[] }>(`/api/facets/locations?${toParams({ country, state })}`),
   applications: () => request<Application[]>('/api/applications'),

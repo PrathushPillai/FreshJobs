@@ -105,7 +105,11 @@ def apply_today(request: Request, session: Session = Depends(get_session), user:
     applied_week = session.scalar(select(func.count()).select_from(ApplyPick).where(
         ApplyPick.user_id == user.id, ApplyPick.status == "applied",
         ApplyPick.day >= apply_queue.today() - timedelta(days=6))) or 0
-    return {"day": apply_queue.today(), "has_resume": has_resume, "picks": _picks_out(session, picks),
+    out = _picks_out(session, picks)
+    if viewing_as(request):  # the admin viewing as this user: no cover letters, drafts or filled-in answers
+        for p in out:
+            p["prepared"] = {"readiness": (p["prepared"] or {}).get("readiness")} if p["prepared"] else None
+    return {"day": apply_queue.today(), "has_resume": has_resume, "picks": out,
             "answers_confirmed": confirmed, "answers_missing": apply_answers.missing(answers),
             "preps_left": apply_queue.preps_left(session, user), "progress": apply_queue.progress(user.id),
             "applied_this_week": applied_week, "has_extension": session.scalar(

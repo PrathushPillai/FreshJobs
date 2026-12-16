@@ -47,7 +47,7 @@ def send_support(body: SupportIn, request: Request, db: Session = Depends(get_se
     if user is not None and user.disabled:
         user = None
     email = (user.email if user else body.email).strip().lower()
-    name = (user.name if user else body.name).strip()[:120]
+    name = " ".join((user.name if user else body.name).split())[:120]  # no line breaks: it goes in a subject line
     message = (body.message or "").strip()
     topic = body.topic if body.topic in TOPICS else "other"
     if not _EMAIL.match(email):

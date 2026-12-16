@@ -59,6 +59,7 @@ from app.pipeline.search import distinct_roles, expand_query, fts_all_words, fts
 from app.prefs import get_prefs, sync_companies
 from app.recruiters import hiring_posts_url, hunter_configured, hunter_lookup, search_links
 from app.sources import ADAPTERS
+from app.sources.http_util import public_client
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -314,11 +315,18 @@ async def _rate_limit(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path != "/api/status" and settings.api_requests_per_minute > 0:
         cookie = request.cookies.get(COOKIE)
+        ip_key = "api:ip:" + (request.client.host if request.client else "?")
         if cookie:
+            # The cookie isn't checked here, so a script sending a new made-up cookie each time would never hit the
+            # per-visitor limit: the address is counted too, at 3x (several people behind one network address).
             key = "api:s:" + hashlib.sha256(cookie.encode()).hexdigest()[:24]
+            ok = limits.allow(key, settings.api_requests_per_minute, 60)
+            if ok and not limits.allow(ip_key + ":cookies", settings.api_requests_per_minute * 3, 60):
+                ok, key = False, ip_key + ":cookies"
         else:
-            key = "api:ip:" + (request.client.host if request.client else "?")
-        if not limits.allow(key, settings.api_requests_per_minute, 60):
+            key = ip_key
+            ok = limits.allow(key, settings.api_requests_per_minute, 60)
+        if not ok:
             return JSONResponse({"detail": "Too many requests. Please wait a minute and try again."}, status_code=429,
                                 headers={"Retry-After": str(limits.retry_after(key, 60))})
     return await call_next(request)
@@ -603,19 +611,19 @@ class ApplicationOut(BaseModel):
 
 class ApplicationIn(BaseModel):
     job_id: int | None = Field(None, ge=1, le=INT64_MAX)
-    company: str | None = None
-    title: str | None = None
-    url: str = ""
-    location: str = ""
-    status: str = "applied"
-    notes: str = ""
-    contact: str = ""
+    company: str | None = Field(None, max_length=500)
+    title: str | None = Field(None, max_length=500)
+    url: str = Field("", max_length=3000)
+    location: str = Field("", max_length=500)
+    status: str = Field("applied", max_length=40)
+    notes: str = Field("", max_length=20_000)
+    contact: str = Field("", max_length=3000)
 
 
 class ApplicationPatch(BaseModel):
-    status: str | None = None
-    notes: str | None = None
-    contact: str | None = None
+    status: str | None = Field(None, max_length=40)
+    notes: str | None = Field(None, max_length=20_000)
+    contact: str | None = Field(None, max_length=3000)
     applied_at: datetime | None = None
     follow_up_on: date | None = None
 
@@ -1344,7 +1352,7 @@ async def verify_job(job_id: int):
     (up to the 120 s busy timeout while a poll saved) and froze every other request, the whole site with it.
     """
     url = await asyncio.to_thread(_job_url, job_id)
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with public_client(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         is_open, why = await liveness.check(client, url)
     return await asyncio.to_thread(_record_check, job_id, is_open, why)
 
@@ -1383,12 +1391,23 @@ async def describe_job(job_id: int):
     url, has_one = await asyncio.to_thread(_description_state, job_id)
     if has_one:
         return {"description": None, "fetched": False}
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with public_client(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         pay: dict = {}
         text = await fetch_description(client, url, pay)
     if not text:
         return {"description": None, "fetched": False}
     return await asyncio.to_thread(_save_description, job_id, text, pay)
+
+
+IT_FLAGS_PER_DAY = 20  # per ordinary user: "kept" shows a job to everyone, so one account can't relabel thousands
+
+
+def _flags_today(session: Session, user_id: int) -> int:
+    from app.models import Activity
+
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    return session.scalar(select(func.count()).select_from(Activity).where(
+        Activity.user_id == user_id, Activity.kind == "it_role_flagged", Activity.at >= since)) or 0
 
 
 @app.post("/api/jobs/{job_id}/it-role")
@@ -1399,6 +1418,8 @@ def mark_it_job(job_id: int, session: Session = Depends(get_session), user: User
     job = session.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "No such job")
+    if not user.is_admin and _flags_today(session, user.id) >= IT_FLAGS_PER_DAY:
+        raise HTTPException(429, f"You've marked {IT_FLAGS_PER_DAY} jobs as IT today. Thanks! Try again tomorrow.")
     before = job.it_role
     job.it_role = "kept"
     session.commit()
@@ -1419,8 +1440,19 @@ def _hunter_lookups_today(user_id: int) -> int:
 
 
 @app.get("/api/jobs/{job_id}/recruiters")
-async def job_recruiters(job_id: int, lookup: bool = False, refresh: bool = False, user: User = Depends(current_user)):
-    """Search links for the job's recruiters; with lookup=true, also Hunter.io emails (uses quota, cached)."""
+async def job_recruiters(job_id: int, user: User = Depends(current_user)):
+    """Search links for the job's recruiters."""
+    return await _recruiters(job_id, False, False, user)
+
+
+@app.post("/api/jobs/{job_id}/recruiters")
+async def job_recruiters_lookup(job_id: int, refresh: bool = False, user: User = Depends(current_user)):
+    """The same plus Hunter.io emails (spends credits, cached). A POST: as a GET, a link on another site could
+    spend a logged-in person's lookups (the login cookie goes along with top-level links)."""
+    return await _recruiters(job_id, True, refresh, user)
+
+
+async def _recruiters(job_id: int, lookup: bool, refresh: bool, user: User) -> dict:
     company, title = await asyncio.to_thread(_company_and_title, job_id)  # off the event loop (see verify_job)
     hunter = None
     if lookup:  # a click on "Look up", rare: its cache reads and writes stay inline
@@ -1690,7 +1722,7 @@ async def add_company_from_url(body: CareersUrlIn, session: Session = Depends(ge
         host = ""
     if not host or "." not in host:
         raise HTTPException(400, "That doesn't look like a web address.")
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with public_client(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         try:
             found = await detect_from_page(client, url)
             if found is None:
@@ -1840,8 +1872,8 @@ def _compute_suggestions(session: Session, picked: set[str]) -> list[dict]:
 
 
 class ResumeIn(BaseModel):
-    filename: str
-    data_base64: str  # the file's bytes (PDF, .docx or .txt), base64-encoded by the browser
+    filename: str = Field(max_length=300)
+    data_base64: str = Field(max_length=7_000_000)  # the file's bytes (PDF, .docx or .txt), base64; 5 MB at most
 
 
 class ProfileIn(BaseModel):

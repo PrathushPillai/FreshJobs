@@ -74,3 +74,13 @@ def _workday_robots_allow(request, monkeypatch):
     monkeypatch.setattr(workday, "robots_allows", allow)
     monkeypatch.setattr(phenom, "robots_allows", allow)
     monkeypatch.setattr(http_util, "robots_allows", allow)  # Radancy calls it through the module
+
+
+@pytest.fixture(autouse=True)
+def _no_dns_guard(request, monkeypatch):
+    """The private-address guard looks hosts up in DNS; the fake servers' hosts aren't real. Tested on its own."""
+    if "public_only" in request.node.name:
+        return
+    from app.sources import http_util
+
+    monkeypatch.setattr(http_util, "PUBLIC_ONLY", False)

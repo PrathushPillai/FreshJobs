@@ -215,6 +215,16 @@ def _pdf_text(data: bytes) -> str:
     return layout if spacing(layout) > spacing(plain) else plain
 
 
+MAX_DOCX_PART = 20_000_000  # bytes unpacked: a 5 MB upload can inflate to gigabytes (a "zip bomb")
+
+
+def docx_part(z, name: str) -> bytes:
+    """One part of a .docx, refused when it unpacks to more than MAX_DOCX_PART (checked before reading)."""
+    if z.getinfo(name).file_size > MAX_DOCX_PART:
+        raise ValueError(f"{name} is too large once unpacked")
+    return z.read(name)
+
+
 def resume_text(filename: str, data: bytes) -> str:
     """Plain text of an uploaded resume: PDF, Word (.docx) or plain text."""
     name = (filename or "").lower()
@@ -222,7 +232,7 @@ def resume_text(filename: str, data: bytes) -> str:
         return _pdf_text(data)
     if name.endswith(".docx") or data[:2] == b"PK":
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "ignore")
+            xml = docx_part(z, "word/document.xml").decode("utf-8", "ignore")
         xml = re.sub(r"</w:p>|<w:br/>|<w:tab/>", "\n", xml)
         text = re.sub(r"<[^>]+>", "", xml)
         return re.sub(r"[ \t]+", " ", re.sub(r"&amp;", "&", re.sub(r"&lt;", "<", re.sub(r"&gt;", ">", text)))).strip()

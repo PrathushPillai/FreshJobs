@@ -708,7 +708,9 @@ def file_checks(filename: str, data: bytes | None) -> list[dict]:
 
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
-            doc = z.read("word/document.xml").decode("utf-8", "ignore")
+            from app.matching import docx_part
+
+            doc = docx_part(z, "word/document.xml").decode("utf-8", "ignore")
         except Exception:  # noqa: BLE001
             return [{"id": "docx_unreadable", "level": "fail", "text": "The Word file can't be opened."}]
         if re.search(r"<w:tbl[\s>/]", doc):
@@ -719,7 +721,10 @@ def file_checks(filename: str, data: bytes | None) -> list[dict]:
             out.append({"id": "columns", "level": "warn", "text": "Laid out in columns: the reading order can come out mixed."})
         for part in z.namelist():
             if re.match(r"word/(header|footer)\d*\.xml", part):
-                t = re.sub(r"<[^>]+>", " ", z.read(part).decode("utf-8", "ignore"))
+                try:
+                    t = re.sub(r"<[^>]+>", " ", docx_part(z, part).decode("utf-8", "ignore"))
+                except ValueError:
+                    continue
                 if _EMAIL.search(t) or _PHONE.search(t):
                     out.append({"id": "contact_in_header", "level": "fail",
                                 "text": "Your contact details are in the page header or footer, which parsers often skip."})

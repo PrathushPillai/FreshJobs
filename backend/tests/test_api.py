@@ -138,7 +138,7 @@ def test_recruiter_links_without_hunter(client, monkeypatch):
     data = client.get(f"/api/jobs/{job['id']}/recruiters").json()
     assert data["hunter_configured"] is False and data["hunter"] is None
     assert any("linkedin.com/search/results/people" in link["url"] and "Acme" in link["url"] for link in data["links"])
-    looked_up = client.get(f"/api/jobs/{job['id']}/recruiters", params={"lookup": True}).json()
+    looked_up = client.post(f"/api/jobs/{job['id']}/recruiters").json()
     assert "HUNTER_API_KEY" in looked_up["hunter"]["error"]
 
 
