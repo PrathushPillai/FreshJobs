@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, source_names, unseen, visa_reader
+    from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
 
     out: dict = {}
@@ -53,7 +53,9 @@ def run() -> dict:
                     # once a night: store/plant chains' vague titles hidden (their IT jobs stay), then the AI's
                     # staffing/consulting review of the boards with the most IT jobs (switch off, badge or clear)
                     ("store_boards", lambda s: store_boards.step(s)),
-                    ("staffing_review", lambda s: staffing_review.step(s))):
+                    ("staffing_review", lambda s: staffing_review.step(s)),
+                    # once a night, last: non-IT jobs closed 60+ days ago are deleted (pipeline/prune)
+                    ("prune_closed_non_it", lambda s: prune.step(s))):
         try:
             with SessionLocal() as session:
                 out[key] = fn(session)
