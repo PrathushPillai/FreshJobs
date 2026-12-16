@@ -114,6 +114,37 @@ async def test_website_reads_a_job_sitemap_it_first_and_remembers_non_jobs():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_website_reads_every_part_of_a_numbered_sitemap():
+    """Bright Horizons (2026-12-16): jobs move between sitemap1.xml and sitemap2.xml; reading only the first
+    closed and reopened ~40 jobs every few hours."""
+    from app.sources import website
+
+    website._not_jobs.clear()
+    one = "<urlset><url><loc>https://careers.acme.com/us/en/job/A1/Data-Engineer</loc></url></urlset>"
+    two = "<urlset><url><loc>https://careers.acme.com/us/en/job/B2/Child-Care-Teacher</loc></url></urlset>"
+    respx.get("https://careers.acme.com/us/en/sitemap1.xml").mock(return_value=httpx.Response(200, text=one))
+    respx.get("https://careers.acme.com/us/en/sitemap2.xml").mock(return_value=httpx.Response(200, text=two))
+    respx.get("https://careers.acme.com/us/en/sitemap3.xml").mock(return_value=httpx.Response(200, text="<urlset>\n</urlset>"))
+    known = {"https://careers.acme.com/us/en/job/A1/Data-Engineer", "https://careers.acme.com/us/en/job/B2/Child-Care-Teacher"}
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["website"].fetch(client, "https://careers.acme.com/us/en/sitemap1.xml", known_ids=known)
+        assert {j.external_id for j in jobs} == known
+        # a part that errors fails the fetch, so its jobs aren't closed
+        respx.get("https://careers.acme.com/us/en/sitemap2.xml").mock(return_value=httpx.Response(503))
+        with pytest.raises(httpx.HTTPStatusError):
+            await ADAPTERS["website"].fetch(client, "https://careers.acme.com/us/en/sitemap1.xml", known_ids=known)
+    # a sitemap index is read child by child
+    index = ("<sitemapindex><sitemap><loc>https://careers.acme.com/us/en/sitemap1.xml</loc></sitemap>"
+             "<sitemap><loc>https://careers.acme.com/us/en/sitemap2.xml</loc></sitemap></sitemapindex>")
+    respx.get("https://careers.acme.com/us/en/sitemap_index.xml").mock(return_value=httpx.Response(200, text=index))
+    respx.get("https://careers.acme.com/us/en/sitemap2.xml").mock(return_value=httpx.Response(200, text=two))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["website"].fetch(client, "https://careers.acme.com/us/en/sitemap_index.xml", known_ids=known)
+        assert {j.external_id for j in jobs} == known
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_website_sitemap_stops_reading_pages_once_refused():
     from app.sources import website
 

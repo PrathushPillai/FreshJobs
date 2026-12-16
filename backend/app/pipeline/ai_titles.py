@@ -97,7 +97,8 @@ _NEVER_HIDE = re.compile(
     r"ai|ml|machine learning|analytics|electrical|electronics?|rf|hardware|controls|camera|ui|ux|robotics?|"
     r"technical services|technical consultant|systems specialist|architect|solutions?|healthshare|epic|cerner|"
     r"interface|integration|applied scientist|operations research|communications? systems|cfd|agents?|"
-    r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation|sales engineer|pre-?sales|messaging|operations analyst|media analyst|insights analyst|reporting analyst|kpi)\b", re.I)
+    r"telecom|wireless|optical|sensor|radar|avionics|simulation|modeling|gis|cad|plc|scada|instrumentation|sales engineer|pre-?sales|messaging|operations analyst|media analyst|insights analyst|reporting analyst|kpi|"
+    r"product (?:manager|owner|lead|management|director|strategy)|head of product|technical program|product marketing)\b", re.I)
 _LEVEL = r"(?:(?:senior|sr\.?|junior|jr\.?|lead|principal|staff|associate|entry[- ]level|usa_?)\s*)*"
 _GENERIC = re.compile(rf"^{_LEVEL}(?:design |project |product |research |field |test )?(?:engineer|analyst|technician|"
                       rf"scientist|specialist|consultant|associate)\*?(?:\s*(?:[ivx]+|\d))?$", re.I)
@@ -244,39 +245,82 @@ def candidates(session: Session, now: datetime, limit: int = DAILY_TITLES) -> di
     return out
 
 
-def _items(titles: list[str], prompt: str, schema: dict, http=None) -> list[dict]:
-    """The model's answer items for the numbered titles; [] when it can't be reached (tried again tomorrow)."""
+REFUSED = "refused"  # the model declined the whole batch (400 json_validate_failed, "I can't provide that")
+WAIT_429_MAX = 60  # seconds: a per-minute token limit clears within this; a daily one doesn't, so stop then
+
+
+def _call(titles: list[str], prompt: str, schema: dict, http=None, sleep=time.sleep) -> list[dict] | str | None:
+    """One request: the answer items, REFUSED when every try came back 400, or None when it can't be reached."""
     body = {"model": MODEL, "reasoning_effort": "low", "include_reasoning": False,
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "labels", "strict": True, "schema": schema}},
             "messages": [{"role": "system", "content": prompt},
                          {"role": "user", "content": "\n".join(f"{i}. {t}" for i, t in enumerate(titles))}]}
     post = (http or httpx).post
-    for _attempt in range(3):  # gpt-oss sometimes answers a structured request with a tool call (400)
+    waited = False
+    tries = 0
+    while tries < 3:  # gpt-oss sometimes answers a structured request with a tool call or a refusal (400)
+        tries += 1
         try:
             r = post(GROQ_URL, json=body, timeout=120, headers={"Authorization": f"Bearer {settings.groq_api_key}"})
-        except httpx.HTTPError:
-            return {}
+        except httpx.HTTPError as e:
+            log.warning("AI title review: Groq unreachable (%s)", e)
+            return None
         if r.status_code == 400:
             continue
+        if r.status_code == 429 and not waited:
+            try:
+                wait = float((getattr(r, "headers", None) or {}).get("retry-after") or 30)
+            except ValueError:
+                wait = 30
+            if wait <= WAIT_429_MAX:
+                waited = True
+                tries -= 1
+                sleep(wait)
+                continue
         if r.status_code != 200:
-            return []
+            log.warning("AI title review: Groq answered HTTP %s", r.status_code)
+            return None
         try:
             items = json.loads(r.json()["choices"][0]["message"]["content"])["items"]
         except (KeyError, IndexError, ValueError, TypeError):
-            return []
+            log.warning("AI title review: Groq's answer didn't parse")
+            return None
         return [x for x in items if isinstance(x, dict) and isinstance(x.get("i"), int)]
-    return []
+    return REFUSED
 
 
-def ask(titles: list[str], http=None) -> dict[int, bool]:
+def _items(titles: list[str], prompt: str, schema: dict, http=None, refused_item: dict | None = None,
+           sleep=time.sleep) -> list[dict]:
+    """The model's answer items for the numbered titles; [] when it can't be reached (tried again tomorrow).
+    A batch the model refuses is split in half until the title it won't answer is alone; that title gets
+    `refused_item` (so it's remembered and never asked again) and the rest are answered normally."""
+    got = _call(titles, prompt, schema, http, sleep)
+    if got is None:
+        return []
+    if got != REFUSED:
+        return got
+    if len(titles) == 1:
+        log.info("AI title review: the model won't answer %r; remembered as %s", titles[0], refused_item)
+        return [dict(refused_item or {}, i=0)] if refused_item else []
+    half = len(titles) // 2
+    out = []
+    for offset, part in ((0, titles[:half]), (half, titles[half:])):
+        items = _items(part, prompt, schema, http, refused_item, sleep)
+        if not items:
+            return out  # unreachable meanwhile: keep what was answered
+        out += [dict(x, i=x["i"] + offset) for x in items if 0 <= x["i"] < len(part)]
+    return out
+
+
+def ask(titles: list[str], http=None, sleep=time.sleep) -> dict[int, bool]:
     """{index: is IT} for the numbered titles; {} when the model can't be reached (tried again tomorrow)."""
-    return {x["i"]: bool(x.get("it")) for x in _items(titles, PROMPT, SCHEMA, http)}
+    return {x["i"]: bool(x.get("it")) for x in _items(titles, PROMPT, SCHEMA, http, {"it": False}, sleep)}
 
 
-def ask_edge(titles: list[str], http=None) -> dict[int, str]:
+def ask_edge(titles: list[str], http=None, sleep=time.sleep) -> dict[int, str]:
     """{index: "it" | "unclear" | "not_it"} for the numbered "could be IT" titles."""
-    return {x["i"]: x["label"] for x in _items(titles, EDGE_PROMPT, EDGE_SCHEMA, http)
+    return {x["i"]: x["label"] for x in _items(titles, EDGE_PROMPT, EDGE_SCHEMA, http, {"label": "unclear"}, sleep)
             if x.get("label") in ("it", "unclear", "not_it")}
 
 
@@ -311,7 +355,7 @@ def review_edge(session: Session, now: datetime, days: float = EDGE_DAYS, limit:
     samples: list[str] = []
     for start in range(0, len(titles), EDGE_BATCH):
         chunk = titles[start:start + EDGE_BATCH]
-        answers = ask_edge(chunk, http)
+        answers = ask_edge(chunk, http, sleep)
         if not answers:
             break
         for i, label in answers.items():
@@ -360,7 +404,7 @@ def step(session: Session, now: datetime | None = None, http=None, sleep=time.sl
     asked = kept = jobs = 0
     for start in range(0, len(titles), BATCH):
         chunk = titles[start:start + BATCH]
-        answers = ask(chunk, http)
+        answers = ask(chunk, http, sleep)
         if not answers:
             break
         for i, is_it in answers.items():

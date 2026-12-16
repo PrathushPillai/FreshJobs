@@ -166,6 +166,42 @@ def test_could_be_it_titles_called_clearly_not_it_are_hidden_and_later_ones_too(
     assert poller._ai_rejected(session, "product designer") and not poller._ai_rejected(session, "Consultant")
 
 
+class RefusingEdgeGroq(FakeEdgeGroq):
+    """Like FakeEdgeGroq, but any batch holding a title with `refuse_word` comes back 400 ("I can't provide that"),
+    and the first request is a 429 with a short Retry-After."""
+
+    def __init__(self, refuse_word, **kw):
+        super().__init__(**kw)
+        self.refuse_word, self.calls, self.sent_429 = refuse_word, 0, False
+
+    def post(self, url, json=None, timeout=None, headers=None):
+        self.calls += 1
+        if not self.sent_429:
+            self.sent_429 = True
+            r = FakeResponse(429)
+            r.headers = {"retry-after": "2"}
+            return r
+        if self.refuse_word in json["messages"][1]["content"].lower():
+            return FakeResponse(400)
+        return super().post(url, json=json, timeout=timeout, headers=headers)
+
+
+def test_a_title_the_model_refuses_does_not_stop_the_rest_of_its_batch(session, monkeypatch):
+    """2026-12-16: one title made gpt-oss refuse the whole batch (400 json_validate_failed), and the night's review
+    of 2,400 could-be-IT titles asked nothing. The batch is now split until that title is alone."""
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    ai_titles._reset_cache()
+    titles = ["Product Designer", "Firearms Range Officer", "Senior FPGA Engineer", "Production Planner", "Consultant"]
+    _jobs(session, titles, role="edge")
+    fake = RefusingEdgeGroq("firearms", no_words=("designer", "planner"))
+    slept = []
+    out = ai_titles.step(session, NIGHT, http=fake, sleep=slept.append)
+    assert 2.0 in slept  # waited out the 429
+    assert out["edge_asked"] == 5 and out["edge_not_it"] == 2
+    assert session.get(ProbeCache, "aie:firearms range officer").found == "unclear"  # remembered, never asked again
+    assert session.get(ProbeCache, "aie:product designer").found == "no"
+
+
 def test_the_model_can_never_hide_titles_with_an_it_word_or_a_bare_generic_role():
     from app.pipeline.ai_titles import never_hide
 
@@ -174,6 +210,9 @@ def test_the_model_can_never_hide_titles_with_an_it_word_or_a_bare_generic_role(
               "Lead Business Analyst*", "Electrical Engineer", "RF Requirements and Standards Engineer",
               "UI/UX Design Consultant", "Camera Systems Engineering Intern", "Controls Engineer", "Design Engineer",
               "Technician III", "Architect, Federal", "Technical Services Consultant - Healthcare",
+              # product roles are "could be IT" on purpose (2026-12-16: called not IT by the model)
+              "Senior Product Manager, Payment Reporting", "Sr. Product Owner", "Founding Head of Product",
+              "Director, Product Marketing - Trust & Security", "Technical Program Manager",
               # and from its first live run: HealthShare (InterSystems), applied scientists, OR, CFD
               "HealthShare Engineer (Remote Opportunity)", "Senior Applied Scientist", "Operations Research Analyst",
               "Communication Systems Technician", "Agent Product Manager", "CFD Engineer III/IV - Weapons Performance",
