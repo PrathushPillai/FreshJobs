@@ -41,6 +41,8 @@ def run() -> dict:
                     ("location_blasting", lambda s: blasting.step(s)),
                     ("named_from_aggregators", lambda s: source_names.name_from_aggregators(s)),
                     ("named", lambda s: source_names.name_some(s, limit=100)),
+                    # boards whose own page gave no name: the spelling from their postings or CamelCase slug
+                    ("named_from_own_jobs", lambda s: source_names.name_from_own_jobs(s, limit=300)),
                     # once a day at night: new boards on the community lists (board_lists.refresh_step)
                     ("board_lists", lambda s: board_lists.refresh_step(s)),
                     # once a week at night: own boards of employers only aggregators list (coverage.step)

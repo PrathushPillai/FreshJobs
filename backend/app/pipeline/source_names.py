@@ -326,6 +326,98 @@ def name_some(session: Session, limit: int = 300, dry_run: bool = False, concurr
     return {"asked": len(todo), "renamed": renamed, "capitalised": capitalised, "jobs": jobs, "examples": examples[:20]}
 
 
+# A state code at the end of a slug ("baptisthealthal"). Not "co": "washingtonco" is Washington County, not Colorado.
+_STATE_TAIL = re.compile(r"(al|ak|az|ar|ca|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|"
+                         r"nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy|dc|us|usa)$")
+_LEGAL_TAIL = re.compile(r"(llc|inc|corp|corporation|company|ltd|group)$")  # not "co": "washingtonco" is a county
+_LINK_WORDS = {"&", "and", "of", "the", "for", "de", "la"}
+
+
+def camel_name(company: Company) -> str | None:
+    """A slug written in CamelCase spells its own words: SmartRecruiters' "NorthwesternMedicine" ->
+    "Northwestern Medicine", "AIRCommunities" -> "AIR Communities"."""
+    base = company.slug.split("|")[0].rstrip("0123456789")  # "Avaloq1": a second board, not part of the name
+    # Only plain Capitalised words: a capital run is ambiguous ("OUTsurance" is not "OU Tsurance", "GPTZero").
+    if not re.fullmatch(r"(?:[A-Z][a-z]+)+", base):
+        return None
+    words = re.findall(r"[A-Z][a-z]+", base)
+    return " ".join(w.lower() if i and w.lower() in _LINK_WORDS else w for i, w in enumerate(words)) \
+        if len(words) >= 2 else None
+
+
+def _stems(company: Company) -> list[str]:
+    """The slug's letters, and the same without a trailing legal word or state code ("baptisthealthal" is Baptist
+    Health in Alabama, "endeavorschoolsllc" Endeavor Schools)."""
+    stem = _slug_stem(company)
+    out = [stem]
+    for tail in (_LEGAL_TAIL, _STATE_TAIL):
+        shorter = tail.sub("", out[-1])
+        if shorter != out[-1] and len(shorter) >= 6:
+            out.append(shorter)
+    return out
+
+
+def name_in_text(company: Company, texts: list[str]) -> str | None:
+    """The employer's name as its own job postings write it: a run of capitalised words whose letters spell the slug
+    ("Armstrong Fluid Technology" for armstrongfluidtechnology, "St. Louis County" for stlouiscountymo). Splitting the
+    slug by a word list gave "Arm Strong" and "To M Tailor"; the postings have the real spelling."""
+    found: Counter = Counter()
+    for stem in _stems(company):
+        for t in texts:
+            words = _WORD.findall(t or "")
+            for i, w in enumerate(words):
+                if not w[:1].isupper() or not stem.startswith(_compact(w)[:1] or "#"):
+                    continue
+                acc = ""
+                for j in range(i, min(i + 8, len(words))):
+                    acc += _compact(words[j])
+                    if not (words[j][:1].isupper() or words[j].lower() in _LINK_WORDS):
+                        break
+                    if acc == stem:
+                        found[" ".join(words[i:j + 1]).rstrip(".,")] += 1
+                        break
+                    if not stem.startswith(acc):
+                        break
+        if found:
+            break
+    if not found:
+        return None
+    name = found.most_common(1)[0][0]
+    bare = re.sub(r"(?:'s|’s|'|’)$", "", name)  # "Nooks'" (a possessive), but "Pilgrim's" for pilgrims
+    if _compact(bare) in _stems(company):
+        name = bare
+    return None if name.lower() in _GENERIC else tidy(name)
+
+
+def name_from_own_jobs(session: Session, limit: int = 300, dry_run: bool = False) -> dict:
+    """Boards still named after their slug after their own page gave no name (`name_some` asked once): read the
+    board's own postings (titles and up to 8 descriptions) and its CamelCase slug for the spelling. No requests.
+    Each board is tried once (probe_cache `name2:<id>`). 37 of the newest 4,000 feed jobs' boards were such
+    (2026-12-16: "Morristechnology", "Stlouiscountymo", "Northwesternmedicine")."""
+    from app.models import ProbeCache
+
+    tried = {k for (k,) in session.execute(select(ProbeCache.company_key).where(ProbeCache.company_key.like("name2:%")))}
+    todo = [c for c in session.scalars(select(Company).where(Company.enabled.is_(True)))
+            if f"name2:{c.id}" not in tried and needs_name(c)][:limit]
+    renamed, jobs, examples = 0, 0, []
+    for c in todo:
+        texts = [d for (d,) in session.execute(
+            select(Job.description).where(Job.company_id == c.id, Job.closed_at.is_(None),
+                                          Job.described.is_(True)).limit(8))]
+        new = name_in_text(c, texts) or camel_name(c)  # the postings' own spelling first
+        if new and _compact(new) != _compact(c.name) and not belongs(new, c):
+            new = None
+        if new and new != c.name:
+            examples.append(f"{c.name} -> {new}")
+            renamed += 1
+            if not dry_run:
+                jobs += rename(session, c, new)
+        if not dry_run:
+            session.merge(ProbeCache(company_key=f"name2:{c.id}", found=(new or "")[:200]))
+            session.commit()
+    return {"tried": len(todo), "renamed": renamed, "jobs": jobs, "examples": examples[:20]}
+
+
 AGGREGATOR_NAME_DAYS = 120
 _AGG_MARK = "aggnames:last_job_id"
 

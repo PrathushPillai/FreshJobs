@@ -35,6 +35,7 @@ from app.notify.email import email_configured, email_mode, send_test
 from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
 from app import matching
+from app import warm_pages
 from app.pipeline import scoring
 from app.pipeline.alerts import EASTERN, deliver_alerts
 from app.pipeline.reminders import ACTIVE_STATUSES, FOLLOW_UP_DAYS, deliver_reminders
@@ -89,6 +90,14 @@ def _lane_busy(lane: str) -> bool:
     return bool(st.get("polling")) and fresh
 
 
+WARM_AFTER_START_SECONDS = 20  # the server answers by then; the index warm-up runs alongside
+
+
+def _warm_first_pages_soon() -> None:
+    time.sleep(WARM_AFTER_START_SECONDS)
+    log.info("first pages warmed after startup: %s", warm_pages.warm())
+
+
 def _after_poll(lane: str, summary: dict) -> None:
     """The API process's share of a finished poll (the worker does scoring and alerts)."""
     _last_poll[lane] = summary
@@ -98,6 +107,7 @@ def _after_poll(lane: str, summary: dict) -> None:
         _jobs_cache.clear()
         _refresh_place_counts_if_old()  # location picker counts catch up with new jobs, at most every 20 minutes
         threading.Thread(target=_warm_suggestions, daemon=True).start()
+        threading.Thread(target=warm_pages.warm, daemon=True).start()  # people's first pages read ahead
 
 
 # Counting stops here ("2,000+"): counting further meant reading up to 10,000 matching jobs (42 s cold).
@@ -223,6 +233,7 @@ async def lifespan(app: FastAPI):
             include, exclude = list(p.include_keywords), list(p.exclude_keywords)
         threading.Thread(target=refresh_role_match, args=(include, exclude), daemon=True).start()  # rules may have changed
         threading.Thread(target=_warm_suggestions, daemon=True).start()  # the "Your roles" bar's counts
+        threading.Thread(target=_warm_first_pages_soon, daemon=True).start()  # each person's first page
         scoring.refresh_in_background()  # jobs found while the backend was off
         _open_counts_lock.acquire()
         threading.Thread(target=_recount_open_jobs, daemon=True).start()  # the Sources page's counts
@@ -340,6 +351,10 @@ async def _cache_job_lists(request: Request, call_next):
     if request.url.path != "/api/jobs":
         return await call_next(request)
     key = request.cookies.get(COOKIE, "") + "|" + request.url.query  # pages are personal: one cache per login
+    if settings.scheduler_enabled and warm_pages.changed(request.cookies.get(COOKIE, ""), request.url.query):
+        # This person's first page, replayed after restarts and polls so it opens warm (app/warm_pages.py)
+        threading.Thread(target=warm_pages.remember, args=(request.cookies[COOKIE], request.url.query),
+                         daemon=True).start()
     hit = _jobs_cache.get(key)
     if hit and time.monotonic() - hit[0] < JOBS_CACHE_SECONDS:
         return Response(content=hit[1], media_type="application/json", headers={"X-Cache": "hit"})

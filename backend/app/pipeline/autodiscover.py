@@ -155,10 +155,15 @@ class Finder:
 
     async def find_site(self, name: str, com: bool = True, startup: bool = True) -> httpx.Response | None:
         if com:
+            core = [t for t in name_tokens(name) if t not in _NOT_BRAND]
             for label in brand_variants(name):
+                # The first word alone of a two-word brand is often someone else's site: "Upgrade Landscaping"
+                # took upgrade.com (the lender) and its Ashby board under the landscaper's name (2026-12-16).
+                # Such a site must name the whole brand, as a startup domain must.
+                partial = len(core) >= 2 and label == core[0]
                 for url in (f"https://www.{label}.com", f"https://{label}.com"):
                     r = await self.get(url)
-                    if r is not None and names_employer(r.text, name):
+                    if r is not None and names_employer(r.text, name, strict=partial):
                         return r
         if startup:
             for label in brand_variants(name)[:2]:

@@ -39,6 +39,22 @@ async def test_find_site_tries_startup_domains_after_com():
         assert await ad.Finder(client).find_site("Simile AI, Inc.", startup=False) is None
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_first_word_dot_com_must_name_the_whole_brand():
+    """"Upgrade Landscaping, LLC" took upgrade.com, the lender's site, and its Ashby board (2026-12-16)."""
+    respx.get(url__regex=r".*/robots\.txt").mock(return_value=httpx.Response(404))
+    respx.get(url__regex=r"https://(www\.)?upgrade\.com.*").mock(return_value=httpx.Response(
+        200, text=page("Upgrade - personal loans"), headers={"content-type": "text/html"}))
+    respx.get(url__regex=r"https://(www\.)?acme\.com.*").mock(return_value=httpx.Response(
+        200, text=page("Acme Landscaping - lawns and gardens"), headers={"content-type": "text/html"}))
+    respx.get(url__regex=r".*").mock(return_value=httpx.Response(404))
+    async with httpx.AsyncClient() as client:
+        assert await ad.Finder(client).find_site("Upgrade Landscaping, LLC", startup=False) is None
+        r = await ad.Finder(client).find_site("Acme Landscaping, LLC", startup=False)
+        assert r is not None and "acme.com" in str(r.url)  # the page names the whole brand: still found
+
+
 def test_startup_domain_pass_picks_missed_tech_filers_biggest_first(session):
     from datetime import datetime, timezone
 
