@@ -859,6 +859,27 @@ def check_portal(previous: dict, now: datetime, force: bool) -> Check | None:
 
 # ---- running, saving and alerting ---------------------------------------------------------------------------------
 
+SPEED_P95_WARN = 3.0  # seconds: 95 of 100 API requests should answer faster than this
+SPEED_MIN_REQUESTS = 50  # fewer than this in the window is too few to judge
+
+
+def check_speed(now: datetime) -> Check:
+    """How fast people's pages answered: the API's own request times over the last 24 hours (app/api_timings.py).
+    Slowdowns used to be found only when the user noticed them (2026-12-16: first lists of 8-19 s after restarts)."""
+    try:
+        t = json.loads((data_dir() / "api_timings.json").read_text())
+    except (OSError, ValueError):
+        return Check("page speed", "skip", "no request times recorded yet")
+    since = datetime.fromtimestamp(t.get("since", now.timestamp()), timezone.utc)
+    hours = max(0.0, (now - since).total_seconds() / 3600)
+    worst = "; slowest: " + ", ".join(f"{s['seconds']}s {s['request'][:90]}" for s in t.get("slowest", [])[:3]) \
+        if t.get("slow") else ""
+    detail = (f"{t.get('count', 0):,} requests in the last {hours:.0f} h: half under {t.get('p50', 0)} s, 95% under "
+              f"{t.get('p95', 0)} s, {t.get('slow', 0)} over 3 s{worst}")
+    level = "warn" if t.get("count", 0) >= SPEED_MIN_REQUESTS and t.get("p95", 0) > SPEED_P95_WARN else "ok"
+    return Check("page speed", level, detail[:600], {"p95": t.get("p95"), "slow": t.get("slow")})
+
+
 def run_checks(previous: dict | None = None, force_portal: bool = False) -> list[Check]:
     from app.db import SessionLocal
 
@@ -884,6 +905,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
     checks += check_disk(now)
     checks.append(check_memory())
     checks.append(check_ai_quota(now))
+    checks.append(check_speed(now))
     checks.append(check_log_errors())
     portal = check_portal(previous, now, force_portal)
     if portal:

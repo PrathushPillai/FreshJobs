@@ -36,6 +36,7 @@ from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
 from app import matching
 from app import warm_pages
+from app import api_timings
 from app.pipeline import scoring
 from app.pipeline.alerts import EASTERN, deliver_alerts
 from app.pipeline.reminders import ACTIVE_STATUSES, FOLLOW_UP_DAYS, deliver_reminders
@@ -303,6 +304,7 @@ async def _log_slow(request: Request, call_next):
     start = time.monotonic()
     response = await call_next(request)
     took = time.monotonic() - start
+    api_timings.record(request.method, request.url.path, str(request.url.query), took)  # the health check's speed line
     if took > SLOW_REQUEST_SECONDS and request.url.path.startswith("/api/"):
         log.warning("slow request %.1fs %s %s?%s", took, request.method, request.url.path, str(request.url.query)[:400])
     return response
