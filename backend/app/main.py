@@ -24,7 +24,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app.config import settings
-from app.db import INT64_MAX, SessionLocal, engine, get_session, indexed_by, init_db, is_sqlite
+from app.db import INT64_MAX, SessionLocal, engine, checkpoint as db_checkpoint, get_session, indexed_by, init_db, is_sqlite
 from app.everify import lookup as everify_lookup
 from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
@@ -119,11 +119,8 @@ def _match_recent():
 def _checkpoint() -> None:
     """Fold the WAL back into the database. With the API reading nonstop, SQLite's automatic checkpoints
     never get to reset it, and a WAL that grows to gigabytes slows every read."""
-    if not is_sqlite:
-        return
     try:
-        with engine.connect() as conn:
-            conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        db_checkpoint()  # never stalls writers (app.db.checkpoint)
     except Exception:
         log.warning("WAL checkpoint failed", exc_info=True)
 
