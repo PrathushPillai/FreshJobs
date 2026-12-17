@@ -234,3 +234,14 @@ def test_a_hotels_engineering_manager_is_not_it_but_a_hotel_tech_companys_is():
                 "AWS and Kubernetes on hotel reservation services.")
     assert classify_job("Engineering Manager", software) != "other"
     assert classify_job("Engineering Manager", "Lead our platform team.") != "other"
+
+def test_a_factorys_qa_engineer_is_not_it_but_a_software_qa_engineer_is():
+    factory = ("The QA Engineer maintains a front-line presence in our manufacturing departments, working with machinists, "
+               "fabricators and assembly personnel. Experience with GD&T, CMM and ISO 9001 audits.")
+    assert classify_job("QA Engineer", factory) == "other"
+    assert classify_job("Senior Quality Assurance Engineer", factory) == "other"
+    software = factory + " You will write automated tests in Python with Selenium and run them in CI/CD."
+    assert classify_job("QA Engineer", software) != "other"
+    assert classify_job("QA Automation Engineer", factory) != "other"
+    assert classify_job("QA Engineer", "Test our web and mobile apps; write test plans and file bugs.") != "other"
+    assert classify_job("QA Engineer", "We make castings. Our ISO 9001 plant ships parts.") == "other"

@@ -240,7 +240,7 @@ class SuccessFactorsAdapter(Adapter):
         sem = asyncio.Semaphore(DETAIL_CONCURRENCY)
 
         async def build(j: dict) -> NormalizedJob | None:
-            url = f"https://{host}{j['path']}"
+            url = f"https://{host}{htmllib.unescape(j['path'])}"  # hrefs carry &amp; / &apos;
             locations = [loc.strip() for loc in j["location"].split(" | ") if loc.strip()]
             job = NormalizedJob(
                 external_id=j["id"], title=j["title"], url=url, locations=locations,

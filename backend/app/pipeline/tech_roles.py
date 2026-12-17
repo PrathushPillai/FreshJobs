@@ -303,6 +303,18 @@ _HOTEL_ENGINEERING_TITLE = re.compile(
 _HOTEL = re.compile(r"(?i)(?<!\w)(?:hotel|resort|inn\s*&\s*suites|hospitality|guestrooms?|marriott|hilton|hyatt)(?!\w)")
 
 
+# A plain "QA Engineer" / "Quality Assurance Engineer" title is software QA, unless the posting is a factory's quality
+# job (machinists, fabrication, assembly lines, ISO 9001/AS9100, GD&T, CMM) and names no tech signal (2026-12-17:
+# Terra Sonic, a drill-rig maker).
+_PLAIN_QA_TITLE = re.compile(
+    r"(?i)^\s*(?:(?:senior|sr\.?|junior|jr\.?|lead|staff|principal)\s+)?(?:qa|q\.a\.|quality\s+assurance)\s+engineer"
+    r"(?:\s+(?:i{1,3}|iv|[1-4]))?\s*$")
+_FACTORY = re.compile(
+    r"(?i)(?<!\w)(?:machinists?|fabricat\w*|welders?|welding|assembly\s+(?:line|personnel|technicians?)|"
+    r"shop\s+floor|manufacturing\s+(?:floor|departments?|engineers?|processes)|iso\s*9001|as\s*9100|iatf|gd&t|cmm|"
+    r"first\s+article|ppap|castings?|machined)(?!\w)")
+
+
 def classify_job(title: str, description: str = "") -> str:
     """classify() on the title, then a second look at the description for titles labelled "other": two different
     tech signals make it "edge" (kept). Vague titles ("Consultant", "Associate", "Rotational Program") hide IT jobs
@@ -310,6 +322,10 @@ def classify_job(title: str, description: str = "") -> str:
     label = classify(title)
     if label != "other" and _HOTEL_ENGINEERING_TITLE.search(title or "") and _HOTEL.search((description or "")[:2000]) \
             and not description_signals(description):
+        return "other"
+    if label != "other" and _PLAIN_QA_TITLE.search(title or "") and \
+            len(set(m.lower() for m in _FACTORY.findall((description or "")[:3000]))) >= 2 and \
+            not description_signals(description):
         return "other"
     if label == "other" and not _NOT_TECH.search((title or "").strip()):
         found = description_signals(description)

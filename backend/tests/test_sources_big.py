@@ -770,6 +770,21 @@ async def test_successfactors_classic_site():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_successfactors_job_links_lose_html_entities():
+    page = SF_CLASSIC.replace("/ey/job/New-York-EY-Parthenon-Director-NY-10001-8604/1453912133/",
+                              "/ey/job/Routing-&amp;-Schematics-Director&apos;s-Office/1453912133/")
+    respx.post("https://careers.ey.com/services/recruiting/v1/jobs").mock(return_value=httpx.Response(404, text="<html>"))
+    respx.get("https://careers.ey.com/search/").mock(return_value=httpx.Response(200, text=page))
+    respx.get(url__regex=r"https://careers\.ey\.com/ey/job/.*").mock(return_value=httpx.Response(200, text=SF_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await SuccessFactorsAdapter().fetch(client, "careers.ey.com|optionsFacetsDD_country=US", full=False,
+                                                   known_ids={"1453912133"})
+    job = next(j for j in jobs if j.external_id == "1453912133")
+    assert job.url == "https://careers.ey.com/ey/job/Routing-&-Schematics-Director's-Office/1453912133/"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_successfactors_unify_site():
     route = respx.post("https://careers.wipro.com/services/recruiting/v1/jobs").mock(side_effect=lambda req: httpx.Response(
         200, json=SF_UNIFY if json.loads(req.content)["pageNumber"] == 0 else {"totalJobs": 12, "jobSearchResult": []}
