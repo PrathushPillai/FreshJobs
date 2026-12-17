@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { toast, type ToastAction } from '../toast'
 import { APP_STATUSES, type AppStatus, type Job, type MatchBrief, matchTone, REPEAT_LABELS, STATUS_STYLES, api } from '../api'
 
 /** A checkbox row drawn as a small switch. */
@@ -204,6 +206,188 @@ export function SponsorBadge({ filings }: { filings: number | null }) {
   )
 }
 
+/** Shows the latest toast for a few seconds. Mounted once, in App. */
+export function Toaster() {
+  const [msg, setMsg] = useState<{ text: string; undo?: () => void; action?: ToastAction; id: number } | null>(null)
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent).detail as { text: string; undo?: () => void; action?: ToastAction }
+      setMsg({ ...d, id: Date.now() })
+    }
+    window.addEventListener('freshjobs:toast', on)
+    return () => window.removeEventListener('freshjobs:toast', on)
+  }, [])
+  useEffect(() => {
+    if (!msg) return
+    // a learned rule to accept gets longer to read
+    const t = window.setTimeout(() => setMsg(null), msg.action ? 14000 : 7000)
+    return () => window.clearTimeout(t)
+  }, [msg])
+  if (!msg) return null
+  return (
+    <div className="fixed inset-x-0 bottom-20 z-50 flex justify-center px-4 sm:bottom-6" role="status">
+      <div className="flex max-w-xl flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-slate-900 px-4 py-3 text-sm text-white shadow-2xl">
+        <span>{msg.text}</span>
+        {msg.action && (
+          <button
+            onClick={() => {
+              msg.action?.run()
+              setMsg(null)
+            }}
+            className="rounded-full bg-brand-500 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-400"
+          >
+            {msg.action.label}
+          </button>
+        )}
+        {msg.undo && (
+          <button
+            onClick={() => {
+              msg.undo?.()
+              setMsg(null)
+            }}
+            className="font-semibold text-brand-300 hover:text-white"
+          >
+            Undo
+          </button>
+        )}
+        <button onClick={() => setMsg(null)} className="text-slate-400 hover:text-white" aria-label="Close">
+          ✕
+        </button>
+      </div>
+    </div>
+  )
+}
+
+const REMOVE_REASONS: [string, string][] = [
+  ['not_interested', 'Not interested'],
+  ['not_a_fit', "Not a fit for me"],
+  ['not_it', 'Not an IT job'],
+  ['location', 'Wrong location'],
+  ['seniority', 'Wrong level'],
+  ['applied', 'Already applied elsewhere'],
+  ['spam', 'Looks like spam or fake'],
+]
+
+/** "Remove from my feed", like LinkedIn's "Not interested": a reason, or every job of this employer. Undo in a toast. */
+export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' | 'company'>; compact?: boolean }) {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  // Where the menu floats: fixed to the screen, so a card's rounded clipping can't cut it off.
+  const [at, setAt] = useState<{ bottom?: number; top?: number; left: number } | null>(null)
+  const ref = useRef<HTMLDivElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (!ref.current?.contains(t) && !menu.current?.contains(t)) setOpen(false)
+    }
+    const away = () => setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('keydown', esc)
+    document.addEventListener('mousedown', close)
+    window.addEventListener('scroll', away, true)
+    return () => {
+      document.removeEventListener('keydown', esc)
+      document.removeEventListener('mousedown', close)
+      window.removeEventListener('scroll', away, true)
+    }
+  }, [open])
+  const toggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    // right-aligned to the button, kept inside the screen (the menu is 256 px wide)
+    const left = Math.min(Math.max(8, r.right - 256), window.innerWidth - 264)
+    // above the button when there's room for the ~330 px menu, else below it (the job panel's header sits high)
+    setAt(r.top > 340 ? { bottom: window.innerHeight - r.top + 8, left } : { top: r.bottom + 8, left })
+    setOpen(!open)
+  }
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    void queryClient.invalidateQueries({ queryKey: ['job', job.id] })
+    void queryClient.invalidateQueries({ queryKey: ['hidden'] })
+    void queryClient.invalidateQueries({ queryKey: ['apply-today'] })
+    void queryClient.invalidateQueries({ queryKey: ['applications'] })
+  }
+  const hide = useMutation({
+    mutationFn: ({ reason, employer }: { reason: string; employer: boolean }) => api.hideJob(job.id, reason, employer),
+    onSuccess: (r) => {
+      setOpen(false)
+      refresh()
+      const s = r.suggest
+      const text = r.employer
+        ? `Removed every ${r.company} job from your feed.`
+        : r.reason === 'not_it'
+          ? r.hidden_same_title
+            ? `Thanks. Hidden for everyone: ${r.hidden_same_title} open job${r.hidden_same_title === 1 ? '' : 's'} with this title, and later ones.`
+            : "Thanks, reported. It's gone from your feed, and we'll fix jobs like it."
+          : r.tracked
+          ? 'Removed, and added to your tracker as applied.'
+          : s
+            ? `Removed. ${s.text}`
+            : 'Removed from your feed.'
+      toast(
+        text,
+        () => api.unhideJob(job.id).then(refresh),
+        s
+          ? {
+              label: s.label,
+              run: () =>
+                api.addFeedRule(s.kind, s.value).then(() => {
+                  refresh()
+                  void queryClient.invalidateQueries({ queryKey: ['prefs'] })
+                  toast(s.kind === 'title' ? `Done. Change it any time in Settings (excluded words).` : 'Done. Undo it in My profile → Removed jobs.')
+                }),
+            }
+          : undefined,
+      )
+      if (r.tracked) void queryClient.invalidateQueries({ queryKey: ['applications'] })
+    },
+  })
+  return (
+    <div ref={ref} className="relative" onClick={(e) => e.stopPropagation()}>
+      <button
+        onClick={toggle}
+        aria-expanded={open}
+        title="Remove from my feed"
+        aria-label="Remove from my feed"
+        className={
+          compact
+            ? 'rounded-full px-2 py-1.5 text-xs font-semibold text-slate-400 ring-1 ring-slate-200 transition hover:bg-rose-50 hover:text-rose-600 hover:ring-rose-200'
+            : 'rounded-full px-3 py-1.5 text-xs font-semibold text-slate-600 ring-1 ring-slate-200 transition hover:bg-rose-50 hover:text-rose-600 hover:ring-rose-200'
+        }
+      >
+        {compact ? '✕' : '✕ Remove from my feed'}
+      </button>
+      {open && at && createPortal(
+        // On the page itself: a card's animation (a transform) would make "fixed" relative to the card.
+        <div ref={menu} onClick={(e) => e.stopPropagation()} style={{ bottom: at.bottom, top: at.top, left: at.left }} className="fixed z-50 max-h-[80vh] w-64 overflow-y-auto rounded-2xl bg-white p-1.5 text-sm shadow-2xl ring-1 ring-slate-200">
+          <p className="px-2.5 py-1.5 text-xs font-semibold text-slate-500">Remove from my feed because…</p>
+          {REMOVE_REASONS.map(([k, label]) => (
+            <button
+              key={k}
+              disabled={hide.isPending}
+              onClick={() => hide.mutate({ reason: k, employer: false })}
+              className="block w-full rounded-lg px-2.5 py-1.5 text-left text-slate-700 hover:bg-slate-100"
+            >
+              {label}
+            </button>
+          ))}
+          <div className="my-1 border-t border-slate-100" />
+          <button
+            disabled={hide.isPending}
+            onClick={() => hide.mutate({ reason: 'employer', employer: true })}
+            className="block w-full rounded-lg px-2.5 py-1.5 text-left font-medium text-rose-700 hover:bg-rose-50"
+          >
+            🚫 Hide every job from {job.company || 'this employer'}
+          </button>
+          {hide.isError && <p className="px-2.5 py-1 text-xs text-rose-600">{(hide.error as Error).message}</p>}
+        </div>,
+        document.body,
+      )}
+    </div>
+  )
+}
+
 /** Puts a job in today's "Apply today" queue, where it gets a tailored resume, cover letter and answers. */
 function AddToApplyToday({ jobId, className }: { jobId: number; className: string }) {
   const queryClient = useQueryClient()
@@ -340,7 +524,7 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
               : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:ring-slate-300'
         }`}
       >
-        <button onClick={toggle} className={`flex items-center gap-1.5 py-1.5 pl-3.5 ${clearable ? 'pr-1.5' : 'pr-3'} ${active ? 'hover:bg-white/10' : 'hover:bg-slate-50'}`}>
+        <button onClick={toggle} aria-expanded={open} className={`flex items-center gap-1.5 py-1.5 pl-3.5 ${clearable ? 'pr-1.5' : 'pr-3'} ${active ? 'hover:bg-white/10' : 'hover:bg-slate-50'}`}>
           {label}
           {!clearable && (
             <svg viewBox="0 0 20 20" className={`h-3.5 w-3.5 opacity-60 transition ${open ? 'rotate-180' : ''}`} fill="currentColor" aria-hidden>

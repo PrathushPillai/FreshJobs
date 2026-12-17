@@ -8,6 +8,7 @@ frontend/dist/
 backend/data/h1b/
 backend/data/everify/
 backend/data/uscis_h1b/
+backend/data/warn/
 
 # resume-match model files and scoring state (tests and Docker)
 backend/data/models/
@@ -17,3 +18,6 @@ CLAUDE.md
 deploy/README.md
 backend/data/visa_eval_groq_*.json
 cloudflare-verified-bot-application.md
+
+# web-push signing key (private; made by app/webpush.py next to the database)
+vapid.json

@@ -301,3 +301,44 @@ def set_ld_pay(job, posting: dict) -> None:
     if getattr(job, "pay_min", None) is None:
         for k, v in ld_pay(posting).items():
             setattr(job, k, v)
+
+
+# --- requests to addresses on the open internet only ----------------------------------------------------------------
+# Job links come from outside (Hacker News comments, aggregators, company sites). When a person opens a job, the
+# server reads its link (verify, describe), and redirects are followed: a link to, or redirecting to, 127.0.0.1,
+# 10.x or the cloud's metadata address would make the server read its own network. Each request and each redirect
+# hop is checked here before it goes out. Tests turn it off (conftest), since it looks names up in DNS.
+PUBLIC_ONLY = True
+
+
+def _private(ip: str) -> bool:
+    import ipaddress
+
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return True
+    return not a.is_global or a.is_multicast
+
+
+async def _public_only(request: httpx.Request) -> None:
+    if not PUBLIC_ONLY:
+        return
+    import socket
+
+    host = request.url.host
+    if not host:
+        raise httpx.ConnectError("no host", request=request)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, request.url.port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return  # the request itself fails the same way
+    if any(_private(info[4][0]) for info in infos):
+        raise httpx.ConnectError(f"refused: {host} is not an address on the open internet", request=request)
+
+
+def public_client(**kwargs) -> httpx.AsyncClient:
+    """An AsyncClient that refuses private, loopback and link-local addresses, redirects included."""
+    hooks = kwargs.pop("event_hooks", {}) or {}
+    hooks = {**hooks, "request": [*hooks.get("request", []), _public_only]}
+    return httpx.AsyncClient(event_hooks=hooks, **kwargs)

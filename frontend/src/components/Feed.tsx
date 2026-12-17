@@ -1,11 +1,11 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, type ExpLevel, type Job, type JobQuery, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
+import { api, type ExpLevel, type Job, type JobQuery, type MatchBrief, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -230,6 +230,9 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
   return (
     <li
       onClick={onSelect}
+      tabIndex={0}
+      aria-current={selected || undefined}
+      onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onSelect() } }}
       style={{ animationDelay: `${Math.min(index, 10) * 30}ms` }}
       className={`group relative animate-rise cursor-pointer overflow-hidden rounded-2xl bg-white p-4 transition duration-200 ${
         selected
@@ -303,6 +306,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
           <div className="mt-3 flex items-center justify-between gap-2 border-t border-dashed border-slate-200 pt-3">
             <span className="truncate text-xs font-medium text-slate-400">via {SOURCE_LABELS[job.source] ?? job.source}</span>
             <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+              <RemoveJobButton job={job} compact />
               <TrackControl job={job} compact />
               <a
                 href={job.url}
@@ -429,7 +433,8 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const filters = views[views.view]
   const setFilters = (update: Filters | ((f: Filters) => Filters)) =>
     setViews((v) => ({ ...v, [v.view]: { ...(typeof update === 'function' ? update(v[v.view]) : update), for_you: v.view === 'forYou' } }))
-  const setView = (forYouView: boolean) => setViews((v) => ({ ...v, view: forYouView ? 'forYou' : 'all' }))
+  // Switching views drops an Ask's Undo: it holds the other view's filters.
+  const setView = (forYouView: boolean) => { setAsked(null); setViews((v) => ({ ...v, view: forYouView ? 'forYou' : 'all' })) }
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<number | null>(null)
   // The two-pane view's detail panel starts from its top for every job it shows.
@@ -566,13 +571,15 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   // Jobs without a saved score (searches, All jobs) get one a moment after the page shows, so the list never
   // waits for the resume scoring.
   const unscored = hasResume ? (jobs.data?.items ?? []).filter((j) => !j.match).map((j) => j.id) : []
-  const lateScores = useQuery({
-    queryKey: ['matches', unscored],
-    queryFn: () => api.matches(unscored),
-    enabled: unscored.length > 0,
-    staleTime: 5 * 60_000,
+  // In groups of 8, top of the page first: a job never embedded takes ~0.3 s to score, so one request for the
+  // whole page kept every ring empty for up to ~7 s (2026-12-16).
+  const scoreGroups: number[][] = []
+  for (let i = 0; i < unscored.length; i += 8) scoreGroups.push(unscored.slice(i, i + 8))
+  const lateScores = useQueries({
+    queries: scoreGroups.map((ids) => ({ queryKey: ['matches', ids], queryFn: () => api.matches(ids), staleTime: 5 * 60_000 })),
+    combine: (rs) => Object.assign({}, ...rs.map((r) => r.data ?? {})) as Record<string, MatchBrief>,
   })
-  const items = jobs.data?.items.map((j) => (j.match || !lateScores.data?.[j.id] ? j : { ...j, match: lateScores.data[j.id] }))
+  const items = jobs.data?.items.map((j) => (j.match || !lateScores[j.id] ? j : { ...j, match: lateScores[j.id] }))
   // Next/Previous: show the new page from its top, not from the pager at the bottom.
   const resultsTop = useRef<HTMLDivElement>(null)
   const goToPage = (next: number) => {

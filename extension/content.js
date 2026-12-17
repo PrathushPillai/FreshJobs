@@ -1,4 +1,6 @@
-// FreshJobs Apply: runs on Greenhouse, Lever and Ashby application pages, in your own browser.
+// FreshJobs Apply: runs on Greenhouse, Lever, Ashby, Workday and iCIMS application pages, in your own browser.
+// Workday and iCIMS forms are several steps behind a sign-in: you sign in, and the panel fills each step when you
+// press it (never the sign-in page itself); the hands-off trial runs only on the one-page forms.
 // It reads the form's questions, asks FreshJobs for your answers (your saved answers, rules, and the drafts
 // prepared for this job), fills what it can, attaches the resume tailored to the job and marks what's left.
 // You press Submit. In the opt-in hands-off trial it presses Submit itself, but only when every required question
@@ -8,13 +10,29 @@
   window.__freshjobsApply = true
 
   const host = location.host
-  const PLATFORM = host.includes('lever.co') ? 'lever' : host.includes('ashbyhq.com') ? 'ashby' : 'greenhouse'
+  // __freshjobsPlatform: only the extension's own tests on a local copy of a form set it (a page can't: content
+  // scripts run in their own world)
+  const PLATFORM = window.__freshjobsPlatform || (host.includes('lever.co') ? 'lever' : host.includes('ashbyhq.com') ? 'ashby'
+    : /myworkday(jobs|site)\.com$/.test(host) ? 'workday' : host.endsWith('icims.com') ? 'icims' : 'greenhouse')
+  const STEPPED = PLATFORM === 'workday' || PLATFORM === 'icims' // multi-step forms behind a sign-in
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const send = (msg) => new Promise((r) => chrome.runtime.sendMessage(msg, r))
   const clean = (t) => (t || '').replace(/[\s ]+/g, ' ').replace(/[*✱]/g, '').trim()
   const visible = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
 
+  /** A sign-in or create-account page: never filled (FreshJobs has no passwords and doesn't make accounts). */
+  function signInPage() {
+    return [...document.querySelectorAll('input[type="password"]')].some(visible)
+  }
+
   function isApplicationPage() {
+    if (PLATFORM === 'workday') return /\/apply(\/|$)/.test(location.pathname) && !!document.querySelector('[data-automation-id]')
+    if (PLATFORM === 'icims') {
+      // the form sits in an iframe of the same host (in_iframe=1); the page around it shows nothing to fill
+      if (window.top === window && document.querySelector('iframe#icims_content_iframe')) return false
+      return /\/jobs\/\d+\/[^/]*\/(candidate|questions|apply|login)|mode=apply/i.test(location.pathname + location.search) ||
+        !!document.querySelector('form.iCIMS_Form, [class*="iCIMS_Forms"], form[id*="Profile"]')
+    }
     if (PLATFORM === 'lever') return /\/apply\/?$/.test(location.pathname) || !!document.querySelector('form#application-form, .application-form')
     if (PLATFORM === 'ashby') return /\/application\/?$/.test(location.pathname)
     return !!document.querySelector('form#application-form, form#application_form, #application, input[type=file]')
@@ -24,7 +42,7 @@
 
   const CONTAINER =
     '.application-question, li.application-field, .field, .select__container, .text-input-wrapper, fieldset, ' +
-    '[class*="fieldEntry"], [class*="field-entry"], [class*="_field_"], [class*="question"]'
+    '[class*="fieldEntry"], [class*="field-entry"], [class*="_field_"], [class*="question"], [data-automation-id^="formField"]'
 
   /** An element's visible text only: Lever's location label also holds hidden "No location found / Loading". */
   function seen(el) {
@@ -78,9 +96,88 @@
     return /[*✱]/.test(raw)
   }
 
+  // --- Workday: dropdowns are buttons with a listbox, multi-selects are a search box with prompt options --------
+
+  function wdField(el) {
+    return el.closest('[data-automation-id^="formField-"], [data-automation-id*="formField"], fieldset') || el.parentElement
+  }
+
+  function wdLabel(el) {
+    const box = wdField(el)
+    const l = box?.querySelector('label, legend, [data-automation-id="richText"]')
+    return l ? seen(l) : clean(el.getAttribute('aria-label') || '').replace(/\s*select one\s*/i, ' ').replace(/\s*required\s*$/i, '').trim()
+  }
+
+  function wdRequired(el) {
+    const box = wdField(el)
+    return el.getAttribute('aria-required') === 'true' || /[*✱]/.test(box?.querySelector('label, legend')?.textContent || '') ||
+      /required/i.test(el.getAttribute('aria-label') || '')
+  }
+
+  function wdListOptions() {
+    return [...document.querySelectorAll('[role="listbox"] [role="option"], [data-automation-id="promptOption"]')].filter(visible)
+  }
+
+  async function wdPick(button, value) {
+    button.focus()
+    press(button)
+    let hit
+    for (let i = 0; i < 12 && !hit; i++) {
+      await sleep(200)
+      hit = matchOption(wdListOptions(), value)
+    }
+    if (hit) {
+      press(hit)
+      await sleep(200)
+      return true
+    }
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+    return false
+  }
+
+  async function wdReadOptions(q) {
+    press(q.el)
+    await sleep(350)
+    q.options = wdListOptions().map((o) => clean(o.textContent)).slice(0, 300)
+    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+    await sleep(150)
+  }
+
+  async function wdPrompt(input, value) {
+    setNative(input, value)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }))
+    let hit
+    for (let i = 0; i < 12 && !hit; i++) {
+      await sleep(250)
+      hit = matchOption(wdListOptions(), value)
+    }
+    if (hit) {
+      press(hit)
+      await sleep(200)
+      return true
+    }
+    setNative(input, '')
+    return false
+  }
+
+  function readWorkday(out, root) {
+    for (const b of root.querySelectorAll('button[aria-haspopup="listbox"]')) {
+      if (!visible(b)) continue
+      const label = wdLabel(b)
+      if (!label || out.some((q) => q.el === b)) continue
+      out.push({
+        label, kind: 'choice', options: [], required: wdRequired(b), el: b, wd: 'list',
+        filled: () => !!clean(b.textContent) && !/^select one$/i.test(clean(b.textContent)),
+        fill: (v) => wdPick(b, v),
+      })
+    }
+  }
+
   /** Every question on the form: {label, kind, options, required, fill(value) -> bool, filled() -> bool}. */
   function readForm() {
-    const root = document.querySelector('form') || document.body
+    const root = PLATFORM === 'workday'
+      ? document.querySelector('[data-automation-id="applyFlowPage"], main') || document.body
+      : document.querySelector('form') || document.body
     const out = []
     const seenGroups = new Set()
     const controls = root.querySelectorAll('input, select, textarea')
@@ -132,12 +229,20 @@
         })
         continue
       }
+      if (PLATFORM === 'workday' && (el.getAttribute('data-uxi-widget-type') === 'selectinput' || el.getAttribute('data-automation-id') === 'searchBox')) {
+        const lab = wdLabel(el) || label
+        out.push({
+          label: lab, kind: 'choice', options: [], required: wdRequired(el), el,
+          filled: () => !!wdField(el)?.querySelector('[data-automation-id="selectedItem"], [data-automation-id*="selectedItem"]'),
+          fill: (v) => wdPrompt(el, v),
+        })
+        continue
+      }
       if (el.getAttribute('role') === 'combobox') {
         out.push({
           label, kind: 'choice', options: [], required: isRequired(el, label), el,
           filled: () => {
-            const box = el.closest('.select__control, .select, [class*="container"]')
-            return !!box?.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"]')
+            return !!comboBox(el)?.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]')
           },
           fill: (v) => pickFromCombobox(el, v),
         })
@@ -152,6 +257,7 @@
         },
       })
     }
+    if (PLATFORM === 'workday') readWorkday(out, root)
     // Ashby's yes/no questions are two buttons, not inputs.
     for (const box of root.querySelectorAll('fieldset, [class*="yesno"], [class*="YesNo"], [class*="fieldEntry"]')) {
       const buttons = [...box.querySelectorAll('button[type="button"]')].filter((b) => /^(yes|no)$/i.test(clean(b.textContent)))
@@ -181,35 +287,103 @@
     el.dispatchEvent(new Event('blur', { bubbles: true }))
   }
 
-  async function pickFromCombobox(el, value) {
+  /** A combobox's whole box (its value sits beside the input, not in the input's own wrapper). */
+  function comboBox(el) {
+    return el.closest('[class*="__control"], [class*="-control"], .select__container, [class*="select-shell"], .select') || el.parentElement
+  }
+
+  /** The whole sequence a real click makes: some dropdowns (Greenhouse's) open only on it, not on a mousedown. */
+  function press(el) {
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      const Ev = t.startsWith('pointer') && window.PointerEvent ? PointerEvent : MouseEvent
+      el.dispatchEvent(new Ev(t, { bubbles: true, cancelable: true, button: 0, view: window }))
+    }
+  }
+
+  /** The options of this combobox's own menu: inside its container, or the listbox it points to. Never another
+   * field's list (a phone field's country picker has 244 options on the same page). */
+  function comboOptions(el) {
+    const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns')
+    const list = id && document.getElementById(id)
+    const scope = list || el.closest('.select__container, .select, [class*="select-shell"], [class*="container"]')
+    const opts = scope ? [...scope.querySelectorAll('[role="option"]')] : []
+    return opts.filter(visible)
+  }
+
+  function matchOption(opts, value) {
+    const want = clean(value).toLowerCase()
+    return (
+      opts.find((o) => clean(o.textContent).toLowerCase() === want) ||
+      opts.find((o) => clean(o.textContent).toLowerCase().startsWith(want)) ||
+      (want.length > 3 ? opts.find((o) => clean(o.textContent).toLowerCase().includes(want)) : undefined)
+    )
+  }
+
+  const isOpen = (el) => el.getAttribute('aria-expanded') === 'true'
+
+  /** Open a combobox's menu (a press toggles it, so only when it's shut). */
+  async function openCombo(el) {
     el.focus()
-    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    setNative(el, value)
-    for (let i = 0; i < 10; i++) {
-      await sleep(150)
-      const opts = [...document.querySelectorAll('[role="option"]')].filter(visible)
-      const want = value.toLowerCase()
-      const hit = opts.find((o) => clean(o.textContent).toLowerCase() === want) || opts.find((o) => clean(o.textContent).toLowerCase().startsWith(want))
-      if (hit) {
-        hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        hit.click()
-        return true
+    if (!isOpen(el)) press(el)
+    await sleep(120)
+    if (!isOpen(el)) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true }))
+  }
+
+  /** Shut it again: Escape, and if the menu is still open, the same toggle press. */
+  async function closeCombo(el) {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }))
+    await sleep(80)
+    if (isOpen(el)) press(el)
+    el.blur()
+  }
+
+  // "Boston, MA" against a place search's "Boston, Massachusetts, United States": the same city, and the state named
+// by its code or its name. "Cambridge, England" is not "Cambridge, MA".
+const STATE_NAMES = { AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california', CO: 'colorado', CT: 'connecticut', DE: 'delaware', DC: 'district of columbia', FL: 'florida', GA: 'georgia', HI: 'hawaii', ID: 'idaho', IL: 'illinois', IN: 'indiana', IA: 'iowa', KS: 'kansas', KY: 'kentucky', LA: 'louisiana', ME: 'maine', MD: 'maryland', MA: 'massachusetts', MI: 'michigan', MN: 'minnesota', MS: 'mississippi', MO: 'missouri', MT: 'montana', NE: 'nebraska', NV: 'nevada', NH: 'new hampshire', NJ: 'new jersey', NM: 'new mexico', NY: 'new york', NC: 'north carolina', ND: 'north dakota', OH: 'ohio', OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina', SD: 'south dakota', TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont', VA: 'virginia', WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming', PR: 'puerto rico' }
+function samePlace(option, value) {
+  const [city, state = ''] = value.split(',').map((x) => x.trim().toLowerCase())
+  const parts = option.toLowerCase().split(',').map((x) => x.trim())
+  if (parts[0] !== city || !state) return false
+  const name = STATE_NAMES[state.toUpperCase()] || state
+  return parts.slice(1).some((x) => x === state || x === name)
+}
+
+async function pickFromCombobox(el, value) {
+    await openCombo(el)
+    await sleep(100)
+    // a short list is picked from as it is; a long or searched one (countries, cities) gets the value typed first
+    let hit = matchOption(comboOptions(el), value)
+    if (!hit) setNative(el, value)
+    for (let i = 0; i < 12 && !hit; i++) {
+      await sleep(250)
+      hit = matchOption(comboOptions(el), value)
+    }
+    if (!hit && value.includes(',')) {
+      // a place search may know "Boston" but not "Boston, MA": try the city alone
+      const city = value.split(',')[0]
+      setNative(el, city)
+      for (let i = 0; i < 12 && !hit; i++) {
+        await sleep(250)
+        hit = matchOption(comboOptions(el), value) || comboOptions(el).find((o) => samePlace(clean(o.textContent), value))
       }
     }
-    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    if (hit) {
+      press(hit)
+      await sleep(100)
+      return true
+    }
     setNative(el, '')
+    await closeCombo(el)
     return false
   }
 
   /** The options of a combobox are only in the page once it's open: open, read, close. */
   async function readComboOptions(q) {
-    q.el.focus()
-    q.el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await openCombo(q.el)
     await sleep(200)
-    q.options = [...document.querySelectorAll('[role="option"]')].filter(visible).map((o) => clean(o.textContent)).slice(0, 300)
-    q.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    q.el.blur()
+    q.options = comboOptions(q.el).map((o) => clean(o.textContent)).slice(0, 300)
+    await closeCombo(q.el)
+    await sleep(100)
   }
 
   // --- CAPTCHAs and bot checks: detected, never touched ------------------------------------------------------
@@ -293,23 +467,34 @@
     jobId = pick?.job_id || null
     const blocked = challengeShowing()
     if (blocked) return finish(auto, { stopped: `${blocked} is showing; FreshJobs never touches one. Over to you.` })
+    if (STEPPED && auto) return finish(auto, { stopped: 'Workday and iCIMS forms are several steps behind a sign-in: they are yours to send.' })
+    if (signInPage()) {
+      fillBtn && (fillBtn.disabled = false)
+      return say('Sign in or create your account on this page first (FreshJobs never fills passwords). Then press Fill on each step.')
+    }
 
     // The resume first: Lever and Ashby read it and fill fields from it, which would overwrite ours.
     let attached = false
     const resumeInput = fileInputFor('resume')
-    if (resumeInput) {
+    const alreadyUploaded = STEPPED && (resumeInput?.files?.length ||
+      document.querySelector('[data-automation-id="file-upload-item"], [data-automation-id*="file-upload-successful"], [data-automation-id="fileUploadItem"]'))
+    if (alreadyUploaded) attached = true
+    else if (resumeInput) {
       const r = await send({ type: 'api', path: `/api/ext/resume${jobId ? `?job_id=${jobId}` : ''}` })
       if (r?.ok) {
         const bin = Uint8Array.from(atob(r.data.data_base64), (c) => c.charCodeAt(0))
         attach(resumeInput, bin, r.data.filename, r.data.mime)
         attached = true
         say('Resume attached. Waiting for the form to read it…')
-        await sleep(PLATFORM === 'greenhouse' ? 800 : 3500)
+        await sleep(PLATFORM === 'greenhouse' ? 800 : 3500) // Workday reads it into the next step's fields
       }
     }
 
     questions = readForm()
-    for (const q of questions) if (q.el.getAttribute?.('role') === 'combobox') await readComboOptions(q)
+    for (const q of questions) {
+      if (q.wd === 'list') await wdReadOptions(q)
+      else if (q.el.getAttribute?.('role') === 'combobox') await readComboOptions(q)
+    }
     const payload = questions.map((q) => ({ label: q.label.slice(0, 1000), kind: q.kind, options: q.options.slice(0, 300), required: q.required }))
     const got = await send({ type: 'api', path: '/api/ext/answers', method: 'POST', body: { url: location.href, job_id: jobId, questions: payload } })
     if (!got?.ok) return finish(auto, { stopped: got?.data?.detail || "FreshJobs didn't answer." })
@@ -360,7 +545,9 @@
         listEl.appendChild(li)
       }
     }
-    say(`Filled ${filled} of ${questions.length} fields${attached ? ' and attached your resume' : ''}. ${requiredLeft.length ? `${requiredLeft.length} required left (outlined).` : 'Check it over, then press Submit.'}`)
+    const next = STEPPED ? 'Check it over, then go to the next step and press Fill again.' : 'Check it over, then press Submit.'
+    say(`Filled ${filled} of ${questions.length} fields${attached ? ' and attached your resume' : ''}. ${requiredLeft.length ? `${requiredLeft.length} required left (outlined).` : next}`)
+    if (STEPPED) stepSeen = stepSignature()
     fillBtn && (fillBtn.disabled = false)
 
     if (!auto) return
@@ -374,12 +561,13 @@
     say('Everything is answered. Sending in 10 seconds… (close this tab to stop)')
     await sleep(10000)
     reported = true // the submit listener must not report this one as yours
+    await send({ type: 'pendingSubmit', result: { url: location.href, job_id: jobId, filled, missing: [], auto: true, stopped: '' } })
     submit.click()
     for (let i = 0; i < 40; i++) {
       await sleep(500)
       const c = challengeShowing()
       if (c) return finish(auto, { filled, submitted: false, stopped: `${c} appeared after Submit; it's yours to finish` })
-      if (CONFIRMED.test(document.body.innerText.slice(0, 20000)) || /confirmation|thank|success/i.test(location.pathname)) {
+      if (confirmedHere()) {
         return finish(auto, { filled, submitted: true, confirmed: true })
       }
     }
@@ -394,8 +582,13 @@
     )
   }
 
+  function confirmedHere() {
+    return CONFIRMED.test(document.body.innerText.slice(0, 20000)) || /confirmation|thank|success/i.test(location.pathname)
+  }
+
   async function finish(auto, result) {
     const body = { url: location.href, job_id: jobId, filled: 0, missing: [], submitted: false, confirmed: false, auto, stopped: '', ...result }
+    await send({ type: 'clearPending' })
     if (auto) {
       reported = true
       await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
@@ -408,19 +601,50 @@
 
   // When you press Submit yourself: tell FreshJobs (the job goes in your tracker as applied) and, if you ticked
   // "remember", send the answers you typed where FreshJobs had none. Visa answers are never learned.
+  let watching = false
   async function onUserSubmit() {
-    if (reported || !questions.length) return
-    reported = true
+    if (reported || watching || !questions.length) return
+    watching = true // the click and the form's submit event both arrive: watch once
     const learned = rememberBox?.checked
       ? leftBlank
           .filter((q) => q.filled())
           .map((q) => ({ label: q.label, value: currentValue(q) }))
           .filter((x) => x.value && !/sponsor|visa|authori[sz]ed|citizen/i.test(x.label))
       : []
-    await send({
-      type: 'api', path: '/api/ext/result', method: 'POST',
-      body: { url: location.href, job_id: jobId, filled: questions.length - leftBlank.length, missing: [], submitted: true, confirmed: false, auto: false, stopped: '', learned },
-    })
+    const body = { url: location.href, job_id: jobId, filled: questions.length - leftBlank.length, missing: [], submitted: true, confirmed: true, auto: false, stopped: '', learned }
+    // If the confirmation is a new page (Lever's /thanks), the next page reports it from the background's note.
+    await send({ type: 'pendingSubmit', result: body })
+    for (let i = 0; i < 40 && !reported; i++) {
+      await sleep(500)
+      if (reported) break
+      if (confirmedHere()) {
+        reported = true
+        await send({ type: 'clearPending' })
+        await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+        return
+      }
+    }
+    watching = false // not confirmed here (a field error?): a second Submit is watched again
+  }
+
+  // A page that loaded after a Submit (a confirmation page, or the form again with an error).
+  async function afterSubmit() {
+    const p = await send({ type: 'takePending' })
+    if (!p) return false
+    for (let i = 0; i < 10 && !confirmedHere(); i++) await sleep(500)
+    if (confirmedHere()) {
+      const body = { ...p, url: location.href, submitted: true, confirmed: true }
+      await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+      if (p.auto) await send({ type: 'trialDone', result: body })
+      return true
+    }
+    if (p.auto) {
+      const body = { ...p, url: location.href, submitted: false, stopped: 'no confirmation from the employer after Submit; check the tab' }
+      await send({ type: 'api', path: '/api/ext/result', method: 'POST', body })
+      await send({ type: 'trialDone', result: body })
+      return true
+    }
+    return false
   }
 
   function currentValue(q) {
@@ -431,7 +655,7 @@
       return checked.map(optionLabel).join(', ')
     }
     if (el.getAttribute?.('role') === 'combobox') {
-      return clean(el.closest('[class*="container"], .select')?.querySelector('[class*="single-value"], [class*="singleValue"]')?.textContent || '')
+      return clean(comboBox(el)?.querySelector('[class*="single-value"], [class*="singleValue"]')?.textContent || '')
     }
     return (el.value || '').trim().slice(0, 3000)
   }
@@ -448,12 +672,40 @@
 
   // --- start --------------------------------------------------------------------------------------------------
 
+  // Workday and iCIMS change step without loading a page: when the questions change, offer to fill again.
+  let stepSeen = ''
+  function stepSignature() {
+    const active = document.querySelector('[data-automation-id="progressBarActiveStep"]')
+    return clean(active?.textContent || '') + '|' + readForm().slice(0, 6).map((q) => q.label).join('|')
+  }
+  function watchSteps() {
+    setInterval(() => {
+      if (!panel || !fillBtn || fillBtn.disabled) return
+      const sig = stepSignature()
+      if (stepSeen && sig !== stepSeen) {
+        stepSeen = sig
+        fillBtn.textContent = 'Fill this step'
+        say(signInPage() ? 'Sign in first, then press Fill on each step.' : 'New step: press "Fill this step".')
+      }
+    }, 1500)
+  }
+
   async function start() {
-    for (let i = 0; i < 30 && !isApplicationPage(); i++) await sleep(500) // single-page apps draw the form late
+    if (await afterSubmit()) return
+    // single-page apps draw the form late, and Ashby opens it from a tab without loading a page: keep watching
+    for (let i = 0; i < 1800 && !isApplicationPage(); i++) await sleep(i < 30 ? 500 : 2000)
     if (!isApplicationPage()) return
-    for (let i = 0; i < 20 && !document.querySelector('form input, form textarea'); i++) await sleep(500)
+    const drawn = () => document.querySelector('form input, form textarea') ||
+      (PLATFORM === 'workday' && document.querySelector('[data-automation-id^="formField"]'))
+    for (let i = 0; i < 20 && !drawn(); i++) await sleep(500)
     const me = await send({ type: 'whoami' })
     if (window.top === window || document.querySelector('form')) makePanel()
+    if (STEPPED && panel) {
+      fillBtn.textContent = 'Fill this step'
+      stepSeen = stepSignature()
+      if (signInPage()) say('Sign in or create your account first (FreshJobs never fills passwords). Then press "Fill this step" on each step.')
+      watchSteps()
+    }
     if (me?.auto) {
       say('Hands-off trial: filling this one…')
       await sleep(1500)
@@ -462,6 +714,6 @@
   }
 
   // Exposed for the extension's own tests on a saved copy of a form (never on a live one).
-  window.__freshjobsTest = { readForm, challengeShowing, setNative, CONFIRMED }
+  window.__freshjobsTest = { readForm, challengeShowing, setNative, CONFIRMED, pickFromCombobox, readComboOptions, signInPage, isApplicationPage, PLATFORM }
   start()
 })()

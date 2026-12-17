@@ -52,11 +52,14 @@ YEARS_STRETCH = 2  # a posting's "N+ years" is often soft: up to 2 beyond the us
 SENIOR_YEARS = 5
 EMPLOYER_GAP_DAYS = 7
 PREPS_PER_DAY = 10  # prepared picks per user a day; the admin gets PREPS_PER_DAY_ADMIN (the free AI plan is shared)
-PREPS_PER_DAY_ADMIN = 20
+PREPS_PER_DAY_ADMIN = 10  # each takes 2-4 of the free plan's 100 requests a day per model, shared with the other AI tools
 COVER_MAX_WORDS = 250
 ANSWER_MAX_WORDS = 150
 MAX_OPEN_QUESTIONS = 5
-AUTOFILL_ATS = ("greenhouse", "lever", "ashby")  # the browser extension fills these forms
+AUTOFILL_ATS = ("greenhouse", "lever", "ashby", "workday", "icims")  # the browser extension fills these forms
+# ...and may press Submit itself (the hands-off trial) only on these one-page forms: Workday and iCIMS are several
+# steps behind a sign-in, filled step by step while the person moves through them.
+HANDS_OFF_ATS = ("greenhouse", "lever", "ashby")
 
 
 def today() -> date:
@@ -73,7 +76,10 @@ def apply_url(job: Job, company: Company) -> str:
         return f"https://jobs.lever.co/{quote(slug)}/{quote(ext)}/apply"
     if company.ats == "ashby" and ext:
         return f"https://jobs.ashbyhq.com/{quote(slug)}/{quote(ext)}/application"
-    return job.url or ""
+    url = job.url or ""
+    if company.ats == "workday" and "/job/" in url and not url.rstrip("/").endswith("/apply"):
+        return url.rstrip("/") + "/apply"  # Workday's own application flow for the posting
+    return url
 
 
 def autofill(company: Company | None) -> bool:
@@ -116,6 +122,19 @@ def pick_for(session: Session, user: User, n: int = PICKS_PER_DAY, day: date | N
         select(Job.company_name).join(ApplyPick, ApplyPick.job_id == Job.id)
         .where(ApplyPick.user_id == user.id, ApplyPick.day >= day - timedelta(days=EMPLOYER_GAP_DAYS),
                ApplyPick.status != "skipped"))}
+    # Roles the user removed from the Feed as "not a fit" / "not interested": quietly left out of the picks.
+    # Counted like the Feed's learned rules: the same role removed LEARN_AFTER times, never one of the user's roles
+    # ("Not interested" often means that one job or employer).
+    from collections import Counter
+
+    from app.hidden_api import LEARN_AFTER, role_of, too_broad
+    from app.models import HiddenJob
+    from app.prefs import get_prefs as _prefs
+
+    own = _prefs(session, user.id).include_keywords
+    removed = Counter(role_of(t) for t in session.scalars(select(Job.title).join(HiddenJob, HiddenJob.job_id == Job.id)
+                      .where(HiddenJob.user_id == user.id, HiddenJob.reason.in_(("not_a_fit", "not_interested")))))
+    unwanted_roles = {r for r, k in removed.items() if r and k >= LEARN_AFTER and not too_broad(r, own)}
     chosen: list[tuple[dict, list[str]]] = []
     employers = set()
     for hours in (FRESH_HOURS, WIDER_HOURS):
@@ -129,7 +148,8 @@ def pick_for(session: Session, user: User, n: int = PICKS_PER_DAY, day: date | N
             emp = (j.get("company") or "").strip().lower()
             if (j["id"] in tracked or j["id"] in picked_before or score < MIN_SCORE or emp in employers
                     or emp in {e.lower() for e in recent_employers if e}
-                    or any(c[0]["id"] == j["id"] for c in chosen)):
+                    or any(c[0]["id"] == j["id"] for c in chosen)
+                    or (unwanted_roles and role_of(j.get("title") or "") in unwanted_roles)):
                 continue
             if j.get("min_years") is not None and j["min_years"] > years + YEARS_STRETCH:
                 continue

@@ -94,14 +94,11 @@ def _take_request(lane: str) -> bool:
 
 
 def checkpoint() -> None:
-    """Fold the WAL back into the database (see main._checkpoint)."""
-    from app.db import engine, is_sqlite
+    """Fold the WAL back into the database without stalling writers (`db.checkpoint`)."""
+    from app import db
 
-    if not is_sqlite:
-        return
     try:
-        with engine.connect() as conn:
-            conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.checkpoint()
     except Exception:
         log.warning("WAL checkpoint failed", exc_info=True)
 

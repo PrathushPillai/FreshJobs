@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
-import { AccountCard, AlertsCard, PhoneNotificationsCard, VerifyEmailBanner } from './components/AccountSettings'
+import { AccountCard, AlertsCard, PhoneNotificationsCard, RemovedJobsCard, VerifyEmailBanner } from './components/AccountSettings'
+import { Toaster } from './components/ui'
 import AuthScreen from './components/AuthScreen'
 import DownScreen from './components/DownScreen'
 import Feed from './components/Feed'
@@ -138,7 +139,7 @@ export default function App() {
 
   // Any request answered 401 (session expired, logged out elsewhere): back to the login screen.
   useEffect(() => {
-    const out = () => queryClient.setQueryData(['me'], null)
+    const out = () => showLoginScreen(queryClient)  // drop every cached query: the next account must not see this one's data
     window.addEventListener('freshjobs:logged-out', out)
     return () => window.removeEventListener('freshjobs:logged-out', out)
   }, [queryClient])
@@ -233,7 +234,7 @@ export default function App() {
   return (
     <div className="min-h-screen">
       {user.viewing_as && (
-        <div className="sticky top-0 z-40 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-gradient-to-r from-fuchsia-600 via-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-lg">
+        <div className="relative z-40 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 bg-gradient-to-r from-fuchsia-600 via-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-lg">
           <span>👁 Viewing FreshJobs as <b>{user.name || user.email}</b> ({user.email}) · read-only: changes are blocked</span>
           <button onClick={stopViewing} disabled={leaving} className="rounded-full bg-white px-3.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-50 disabled:opacity-70">
             {leaving ? 'Leaving…' : 'Exit view'}
@@ -315,6 +316,7 @@ export default function App() {
               <PhoneNotificationsCard />
               <Profile onSeeMatches={() => goTo('Feed')} />
               <AlertsCard />
+              <RemovedJobsCard />
               <AccountCard user={user} />
             </div>
           )}
@@ -326,6 +328,7 @@ export default function App() {
           {tab === 'Admin' && user.is_admin && <Admin />}
         </Suspense>
       </main>
+      <Toaster />
       <nav
         aria-label="Tabs"
         className="no-scrollbar fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-white/10 bg-ink/95 pb-[env(safe-area-inset-bottom)] text-white backdrop-blur-xl sm:hidden"
@@ -335,7 +338,7 @@ export default function App() {
             key={t}
             onClick={() => goTo(t)}
             aria-current={tab === t ? 'page' : undefined}
-            className={`relative flex min-w-[4.5rem] flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-2 text-[11px] font-semibold ${tab === t ? 'text-white' : 'text-slate-400'}`}
+            className={`relative flex min-w-[3.3rem] flex-1 flex-col items-center gap-0.5 px-1 pb-2 pt-2 text-[10px] font-semibold ${tab === t ? 'text-white' : 'text-slate-400'}`}
           >
             {tab === t && <span className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-gradient-to-r from-brand-400 to-fuchsia-400" />}
             <span className="text-lg leading-none" aria-hidden>{PHONE_TABS[t][0]}</span>

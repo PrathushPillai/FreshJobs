@@ -147,12 +147,17 @@ def ask(name: str, titles: list[str], texts: list[str], http=None) -> dict | Non
             "response_format": {"type": "json_schema", "json_schema": {"name": "employer", "strict": True,
                                                                        "schema": SCHEMA}},
             "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": user}]}
+    from app import ai_budget
+
     post = (http or httpx).post
     for _attempt in range(3):  # gpt-oss sometimes answers a structured request with a tool call (400)
+        if not ai_budget.background_ok(MODEL):  # Groq's reserve is for people; the rest waits a night
+            return None
         try:
             r = post(GROQ_URL, json=body, timeout=120, headers={"Authorization": f"Bearer {settings.groq_api_key}"})
         except httpx.HTTPError:
             return None
+        ai_budget.note(MODEL, r, "staffing_review")
         if r.status_code == 400:
             continue
         if r.status_code != 200:

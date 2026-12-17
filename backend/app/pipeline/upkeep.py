@@ -18,8 +18,9 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, source_names, unseen, visa_reader
+    from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
+    from app import warn
 
     out: dict = {}
     # The AI visa reader first (about 6 minutes at most), naming last: a naming run asks each Workday board for
@@ -40,6 +41,8 @@ def run() -> dict:
                     ("location_blasting", lambda s: blasting.step(s)),
                     ("named_from_aggregators", lambda s: source_names.name_from_aggregators(s)),
                     ("named", lambda s: source_names.name_some(s, limit=100)),
+                    # boards whose own page gave no name: the spelling from their postings or CamelCase slug
+                    ("named_from_own_jobs", lambda s: source_names.name_from_own_jobs(s, limit=300)),
                     # once a day at night: new boards on the community lists (board_lists.refresh_step)
                     ("board_lists", lambda s: board_lists.refresh_step(s)),
                     # once a week at night: own boards of employers only aggregators list (coverage.step)
@@ -53,7 +56,10 @@ def run() -> dict:
                     # once a night: store/plant chains' vague titles hidden (their IT jobs stay), then the AI's
                     # staffing/consulting review of the boards with the most IT jobs (switch off, badge or clear)
                     ("store_boards", lambda s: store_boards.step(s)),
-                    ("staffing_review", lambda s: staffing_review.step(s))):
+                    ("staffing_review", lambda s: staffing_review.step(s)),
+                    # once a night, last: non-IT jobs closed 60+ days ago are deleted (pipeline/prune)
+                    ("warn_notices", lambda s: warn.step(s)),
+                    ("prune_closed_non_it", lambda s: prune.step(s))):
         try:
             with SessionLocal() as session:
                 out[key] = fn(session)

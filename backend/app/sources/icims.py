@@ -39,7 +39,10 @@ from app.sources.base import Adapter, NormalizedJob, parse_deadline, parse_iso
 # A capped scan is incomplete (closes nothing), and the portal's unseen jobs close after stale_days instead.
 MAX_PAGES = 100
 DETAIL_CONCURRENCY = 4
-_LINK = re.compile(r'<a\b[^>]*href="(https?://[^"/]+)?/jobs/(\d+)/([^"/?]*)/job[^"]*"[^>]*>(.*?)</a>', re.S | re.I)
+# A job link is /jobs/{id}/{title}/job, or on a hub portal (one listing for several portals) /jobs/{id}/job?hub=9 on
+# the other portal's host. Requiring the title part missed two thirds of International Motors' hub, so its jobs
+# closed and reopened all day (230 reopens in 24 h, 2026-12-16).
+_LINK = re.compile(r'<a\b[^>]*href="(https?://[^"/]+)?/jobs/(\d+)(?:/([^"/?]*))?/job[^"]*"[^>]*>(.*?)</a>', re.S | re.I)
 _TITLE_ATTR = re.compile(r'title="\d+\s*-\s*([^"]*)"')
 _PAGES = re.compile(r"Page\s+\d+\s+of\s+(\d+)", re.I)
 _LOCATION = re.compile(r'field-label">\s*(?:Job\s+)?Locations?\s*</span>\s*<span[^>]*>\s*([^<]+?)\s*<', re.I)

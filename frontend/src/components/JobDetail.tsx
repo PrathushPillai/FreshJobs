@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { CompanyReport } from './CompanyReport'
 import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
 
@@ -154,7 +155,11 @@ function NotItNote({ id }: { id: number }) {
 }
 
 export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawer?: boolean }) {
-  const job = useQuery({ queryKey: ['job', id], queryFn: () => api.job(id) })
+  const job = useQuery({
+    queryKey: ['job', id],
+    queryFn: () => api.job(id),
+    retry: (n, e) => n < 2 && !/not found|404/i.test(e instanceof Error ? e.message : ''),  // a deleted job: say so at once
+  })
   const [tab, setTab] = useState<Tab>('job')
   const [tabFor, setTabFor] = useState(id)
   if (tabFor !== id) {
@@ -185,7 +190,10 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
     queryKey: ['describe', id],
     queryFn: async () => {
       const got = await api.describe(id)
-      if (got.description) queryClient.setQueryData(['job', id], (old: JobDetailType | undefined) => (old ? { ...old, description: got.description! } : old))
+      if (got.description) {
+        queryClient.setQueryData(['job', id], (old: JobDetailType | undefined) => (old ? { ...old, description: got.description! } : old))
+        void queryClient.invalidateQueries({ queryKey: ['outreach', id] })  // its "description hasn't loaded" note
+      }
       return got
     },
     enabled: needsDescription,
@@ -209,7 +217,21 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
       </div>
     )
   }
-  if (!j) return null
+  if (!j) {
+    // A link to a job since deleted, a 404, or the server busy: say so rather than an empty panel.
+    const gone = job.error instanceof Error && /not found|404/i.test(job.error.message)
+    return (
+      <div className={`rounded-2xl bg-slate-50 p-6 text-center text-sm text-slate-600 ring-1 ring-slate-200 ${inDrawer ? "mt-12" : ""}`}>
+        <p className="font-semibold text-slate-800">{gone ? 'This job is no longer here.' : "Couldn't load this job."}</p>
+        <p className="mt-1">{gone ? 'It was closed and removed. Pick another job from the list.' : (job.error as Error | null)?.message ?? 'Try again in a moment.'}</p>
+        {!gone && (
+          <button onClick={() => void job.refetch()} className="mt-3 rounded-full bg-brand-600 px-4 py-1.5 font-semibold text-white hover:bg-brand-700">
+            Try again
+          </button>
+        )}
+      </div>
+    )
+  }
   const closed = !!j.closed_at || closedNow
   const role = j.h1b_roles?.match
   const vsH1b = payVsH1b(j, role)
@@ -264,7 +286,9 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             Apply on company site ↗
           </a>
           <TrackControl job={j} />
+          <RemoveJobButton job={j} />
         </div>
+        {j.removed && <RemovedNote job={j} />}
         {closed ? (
           <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700 ring-1 ring-rose-200">
             This job has closed{check.data?.detail ? ` (${check.data.detail})` : ''}. It's hidden from the feed now.
@@ -414,6 +438,8 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
 
       {tab === 'company' && (
         <div className="space-y-5">
+          <CompanyReport jobId={j.id} />
+          <h3 className="font-display text-base font-semibold text-slate-900">This posting</h3>
           {(j.momentum?.surge || j.employer_kind) && (
             <div className="flex flex-wrap items-center gap-1.5">
               <MomentumBadge m={j.momentum} />
@@ -793,5 +819,26 @@ function WhyMatch({ match }: { match: MatchDetail }) {
         </ul>
       )}
     </section>
+  )
+}
+
+/** On a job the user removed (opened from a link, a notification or the restore list): say so, with Restore. */
+function RemovedNote({ job }: { job: JobDetailType }) {
+  const queryClient = useQueryClient()
+  const restore = useMutation({
+    mutationFn: () => api.unhideJob(job.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['job', job.id] })
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      void queryClient.invalidateQueries({ queryKey: ['hidden'] })
+    },
+  })
+  return (
+    <p className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-700">
+      {job.removed?.employer ? `You removed every ${job.company} job from your feed.` : 'You removed this job from your feed.'}
+      <button onClick={() => restore.mutate()} disabled={restore.isPending} className="font-semibold text-brand-700 hover:underline">
+        Restore
+      </button>
+    </p>
   )
 }

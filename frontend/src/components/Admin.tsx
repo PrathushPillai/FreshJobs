@@ -369,6 +369,12 @@ export default function Admin() {
               <ul className="divide-y divide-rose-100">{o.problems.map((e) => <EventRow key={e.id} e={e} onUser={setOpen} />)}</ul>
             </section>
           )}
+          {(o.reports?.length ?? 0) > 0 && (
+            <section className="rounded-2xl bg-amber-50/60 px-4 py-2 ring-1 ring-amber-200">
+              <h3 className="pt-2 font-display text-sm font-bold text-amber-800">Reported by users (14 days): wrong IT label or fake</h3>
+              <ul className="divide-y divide-amber-100">{o.reports!.map((e) => <EventRow key={e.id} e={e} onUser={setOpen} />)}</ul>
+            </section>
+          )}
         </>
       )}
       <div className="flex gap-1 rounded-full bg-white p-1 ring-1 ring-slate-200 w-fit" role="tablist">

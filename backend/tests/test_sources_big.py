@@ -615,6 +615,19 @@ def test_icims_parse_listing():
     ]
 
 
+def test_icims_hub_portal_links_without_a_title_part_are_read():
+    card = ('<li class="iCIMS_JobCardItem"><div><span class="sr-only field-label">Job Locations</span><span >\nUS-IL-Lisle'
+            '</span></div><div class="col-xs-12 title"><a href="https://apply-salary-internationalmotors.icims.com/jobs/62838/'
+            'job?hub=9&amp;in_iframe=1" class="iCIMS_Anchor" title="62838 - Lead Software Engineer"><h3>Lead Software Engineer'
+            '</h3></a></div></li>')
+    other = ('<li class="iCIMS_JobCardItem"><div><span class="sr-only field-label">Job Locations</span><span >US-TX-San Antonio'
+             '</span></div><a href="https://apply-hourly-internationalmotors.icims.com/jobs/62588/entry-level-engineer/job?hub=9"'
+             ' title="62588 - Entry Level Engineer"><h3>Entry Level Engineer</h3></a></li>')
+    jobs, _ = parse_listing("<ul>" + card + other + "</ul>")
+    assert [(j["id"], j["title"], j["location"]) for j in jobs] == [
+        ("62838", "Lead Software Engineer", "US-IL-Lisle"), ("62588", "Entry Level Engineer", "US-TX-San Antonio")]
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_icims_pages_and_reads_json_ld():

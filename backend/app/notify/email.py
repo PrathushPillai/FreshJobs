@@ -95,6 +95,13 @@ def send_email(to: str, subject: str, text: str, html: str, headers: dict | None
     return True, ""
 
 
+def _link(url: str) -> str:
+    """A job's link as it goes in an href: http(s) only (a "javascript:" link from some feed would run in a mail
+    app or in the alert preview, and escaping doesn't stop it)."""
+    url = (url or "").strip()
+    return url if url.lower().startswith(("https://", "http://")) else "#"
+
+
 def _url(path: str) -> str:
     return settings.public_url.rstrip("/") + path
 
@@ -281,10 +288,10 @@ def _job_card(group: list[Job], match: dict | None, now: datetime) -> tuple[str,
 <tr><td style="padding:16px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
 {_avatar(company)}
 <td valign="top">
-  <a href="{escape(j.url)}" style="font-size:16px;font-weight:800;color:{INK};text-decoration:none;line-height:1.3;">{escape(j.title)}</a>
+  <a href="{escape(_link(j.url))}" style="font-size:16px;font-weight:800;color:{INK};text-decoration:none;line-height:1.3;">{escape(j.title)}</a>
   <div style="font-size:13px;color:{MUTED};margin:3px 0 10px;">{escape(company)} · {escape(_places(group))}{f" · <span style='color:#059669;font-weight:700;'>posted {escape(posted)}</span>" if posted else ""}</div>
   <div>{''.join(chips)}</div>
-  <div style="margin-top:6px;"><a href="{escape(j.url)}" style="display:inline-block;background:{BRAND};color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:8px 16px;border-radius:999px;">Apply ↗</a></div>
+  <div style="margin-top:6px;"><a href="{escape(_link(j.url))}" style="display:inline-block;background:{BRAND};color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:8px 16px;border-radius:999px;">Apply ↗</a></div>
 </td></tr></table></td></tr></table>"""
     text = f"{j.title} | {company} | {_places(group)}" + (f" | posted {posted}" if posted else "") + \
         (f" | {match['score']}% match" if match else "") + (f" | {pay}" if pay else "") + f"\n  {j.url}"
@@ -337,7 +344,7 @@ def build_follow_up_reminder(user, apps, total: int, today) -> tuple[str, str, s
         since = f"applied {days} day{'s' if days != 1 else ''} ago" if days is not None else a.status
         closed = a.job is not None and a.job.closed_at is not None
         note = " · the posting has closed since" if closed else ""
-        title = (f"<a href='{escape(a.url)}' style='color:{INK};font-weight:700;text-decoration:none;'>{escape(a.title)}</a>"
+        title = (f"<a href='{escape(_link(a.url))}' style='color:{INK};font-weight:700;text-decoration:none;'>{escape(a.title)}</a>"
                  if a.url else f"<b>{escape(a.title)}</b>")
         rows.append(f"<tr><td style='padding:10px 0;border-bottom:1px solid #ede9fe;'>{title}<br>"
                     f"<span style='color:{MUTED};font-size:13px;'>{escape(a.company)} · {escape(since)} · "

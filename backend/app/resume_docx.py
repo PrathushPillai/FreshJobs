@@ -115,30 +115,32 @@ def is_student_or_new_grad(r: dict, today: date | None = None) -> bool:
     return False
 
 
-def body_paragraphs(r: dict) -> list[str]:
-    """The document body as WordprocessingML paragraphs, in reading order."""
-    out: list[str] = []
+def blocks(r: dict) -> list[tuple[str, list[tuple[str, bool]], int | None]]:
+    """The resume as layout blocks in reading order, shared by the Word and PDF files: (kind, runs, space after),
+    kind one of name, contact, heading, para, bullet; runs are (text, bold); space after in twentieths of a point
+    (None: the default)."""
+    out: list[tuple[str, list[tuple[str, bool]], int | None]] = []
     c = r.get("contact") or {}
     if _clean(c.get("name")):
-        out.append(_para(_run(_clean(c["name"]), bold=True, size=NAME_SIZE), align="center", after=20))
+        out.append(("name", [(_clean(c["name"]), True)], 20))
     line = _join(c.get("location"), c.get("phone"), c.get("email"), *(c.get("links") or []), sep=" | ")
     if line:
-        out.append(_para(_run(line), align="center", after=80))
+        out.append(("contact", [(line, False)], 80))
 
     def heading(t: str) -> None:
-        out.append(_para(_run(t), style="Heading1"))
+        out.append(("heading", [(t, False)], None))
 
     if _clean(r.get("summary")):
         heading("Summary")
-        out.append(_para(_run(_clean(r["summary"]))))
+        out.append(("para", [(_clean(r["summary"]), False)], None))
 
     def education() -> None:
         heading("Education")
         for e in r["education"]:
-            out.append(_para(_run(_join(e.get("degree"), e.get("school"), e.get("location")), bold=True), after=0))
+            out.append(("para", [(_join(e.get("degree"), e.get("school"), e.get("location")), True)], 0))
             d = _dates(e.get("start"), e.get("end"))
             if d or _clean(e.get("detail")):
-                out.append(_para(_run(_join(d, e.get("detail"), sep=" | ")), after=40))
+                out.append(("para", [(_join(d, e.get("detail"), sep=" | "), False)], 40))
 
     # A student or new graduate leads with education (career-centre guidance: Harvard, MIT, NACE); everyone
     # else with experience.
@@ -150,26 +152,36 @@ def body_paragraphs(r: dict) -> list[str]:
         heading("Skills")
         for g in skills:
             items = ", ".join(_clean(i) for i in g["items"] if _clean(i))
-            out.append(_para((_run(_clean(g.get("group")) + ": ", bold=True) if _clean(g.get("group")) else "") + _run(items)))
+            out.append(("para", ([(_clean(g.get("group")) + ": ", True)] if _clean(g.get("group")) else []) + [(items, False)], None))
     if r.get("experience"):
         heading("Experience")
         for e in r["experience"]:
-            out.append(_para(_run(_join(e.get("title"), e.get("company"), e.get("location")), bold=True), after=0))
+            out.append(("para", [(_join(e.get("title"), e.get("company"), e.get("location")), True)], 0))
             d = _dates(e.get("start"), e.get("end"))
             if d:
-                out.append(_para(_run(d), after=20))
-            out.extend(_para(_run(_clean(b)), style="ListBullet") for b in e.get("bullets") or [] if _clean(b))
+                out.append(("para", [(d, False)], 20))
+            out.extend(("bullet", [(_clean(b), False)], None) for b in e.get("bullets") or [] if _clean(b))
     if r.get("projects"):
         heading("Projects")
         for p in r["projects"]:
-            out.append(_para(_run(_clean(p.get("name")), bold=True) + (_run(" – " + _clean(p["detail"])) if _clean(p.get("detail")) else ""), after=20))
-            out.extend(_para(_run(_clean(b)), style="ListBullet") for b in p.get("bullets") or [] if _clean(b))
+            out.append(("para", [(_clean(p.get("name")), True)] + ([(" – " + _clean(p["detail"]), False)] if _clean(p.get("detail")) else []), 20))
+            out.extend(("bullet", [(_clean(b), False)], None) for b in p.get("bullets") or [] if _clean(b))
     if r.get("education") and not early:
         education()
     certs = [_clean(x) for x in r.get("certifications") or [] if _clean(x)]
     if certs:
         heading("Certifications")
-        out.extend(_para(_run(x), style="ListBullet") for x in certs)
+        out.extend(("bullet", [(x, False)], None) for x in certs)
+    return out
+
+
+def body_paragraphs(r: dict) -> list[str]:
+    """The document body as WordprocessingML paragraphs, in reading order."""
+    out = []
+    for kind, runs, after in blocks(r):
+        text = "".join(_run(t, bold=b, size=NAME_SIZE if kind == "name" else None) for t, b in runs)
+        out.append(_para(text, style={"heading": "Heading1", "bullet": "ListBullet"}.get(kind),
+                         align="center" if kind in ("name", "contact") else None, after=after))
     return out
 
 

@@ -49,6 +49,8 @@ def test_only_browser_push_services_can_be_subscribed(session):
                                                 "device": "Android phone"})
         assert r.status_code == 200 and r.json()["push_alerts"] is True
         assert [d["device"] for d in r.json()["devices"]] == ["Android phone"]
+        import hashlib  # the page compares this hash with its own subscription: is *this* browser one of them?
+        assert r.json()["devices"][0]["endpoint_key"] == hashlib.sha256(FCM.encode()).hexdigest()[:16]
         assert c.get("/api/push/key").json()["public_key"] == webpush.keys()["public"]
         assert c.post("/api/push/unsubscribe", json={"endpoint": FCM}).json()["devices"] == []
 

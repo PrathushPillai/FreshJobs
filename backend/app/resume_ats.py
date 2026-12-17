@@ -81,23 +81,31 @@ def _groq(messages: list[dict], schema: dict, name: str, max_tokens: int = 6000,
     own = http is None
     http = http or httpx.Client(timeout=120)
     try:
+        from app import ai_budget
+
         models = [payload["model"]] + [m for m in FALLBACK_MODELS if m != payload["model"]]
+        # A model whose daily requests are (nearly) gone goes last, so a person isn't sent into a 429 and a wait.
+        models.sort(key=lambda mod: (ai_budget.remaining(mod) if ai_budget.remaining(mod) is not None else 99) < 2)
         m = 0
+        waits: dict[int, float | None] = {}
         for attempt in range(6):
             payload["model"] = models[m]
             resp = http.post(GROQ_URL, json=payload, headers={"Authorization": f"Bearer {settings.groq_api_key}"})
+            ai_budget.note(models[m], resp, name)
             if resp.status_code == 400 and "tool_use_failed" in resp.text and attempt < 5:
                 continue  # gpt-oss sometimes answers with a tool call; the same request usually works again
             if resp.status_code == 429 and attempt < 5:
-                # The free plan's per-minute token limit is per model: try the next model first, then wait as
-                # long as Groq says. A daily limit asks for far longer; that one is passed on.
-                if m + 1 < len(models):
+                # The free plan's limits are per model: try the next model first, then wait on the model whose
+                # limit clears soonest (a per-minute limit: seconds; a daily one: far longer, passed on).
+                waits[m] = _retry_after(resp)
+                if m + 1 < len(models) and (m + 1) not in waits:
                     m += 1
                     continue
-                wait = _retry_after(resp)
-                if wait is not None and wait <= MAX_WAIT_SECONDS:
+                soon = [(w, i) for i, w in waits.items() if w is not None and w <= MAX_WAIT_SECONDS]
+                if soon:
+                    wait, m = min(soon)
                     time.sleep(wait + 0.5)
-                    m = 0
+                    waits.pop(m)
                     continue
             break
         resp.raise_for_status()
@@ -700,7 +708,9 @@ def file_checks(filename: str, data: bytes | None) -> list[dict]:
 
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
-            doc = z.read("word/document.xml").decode("utf-8", "ignore")
+            from app.matching import docx_part
+
+            doc = docx_part(z, "word/document.xml").decode("utf-8", "ignore")
         except Exception:  # noqa: BLE001
             return [{"id": "docx_unreadable", "level": "fail", "text": "The Word file can't be opened."}]
         if re.search(r"<w:tbl[\s>/]", doc):
@@ -711,7 +721,10 @@ def file_checks(filename: str, data: bytes | None) -> list[dict]:
             out.append({"id": "columns", "level": "warn", "text": "Laid out in columns: the reading order can come out mixed."})
         for part in z.namelist():
             if re.match(r"word/(header|footer)\d*\.xml", part):
-                t = re.sub(r"<[^>]+>", " ", z.read(part).decode("utf-8", "ignore"))
+                try:
+                    t = re.sub(r"<[^>]+>", " ", docx_part(z, part).decode("utf-8", "ignore"))
+                except ValueError:
+                    continue
                 if _EMAIL.search(t) or _PHONE.search(t):
                     out.append({"id": "contact_in_header", "level": "fail",
                                 "text": "Your contact details are in the page header or footer, which parsers often skip."})

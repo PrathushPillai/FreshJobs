@@ -8,11 +8,17 @@
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		X-Frame-Options "SAMEORIGIN"
+		# Only our own scripts and connections; images from anywhere (employer logos via Google's favicon service).
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; worker-src 'self'; manifest-src 'self'"
 		-Server
 	}
 
 	# The API (and the one-click unsubscribe links in emails) go to the backend.
 	handle /api/* {
+		# A resume upload is at most ~7 MB of base64; nothing needs more. Without a cap a 500 MB body was read whole.
+		request_body {
+			max_size 10MB
+		}
 		reverse_proxy 127.0.0.1:8000
 	}
 

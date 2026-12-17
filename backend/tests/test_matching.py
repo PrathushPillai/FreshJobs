@@ -254,3 +254,39 @@ def test_best_match_lists_jobs_their_board_stopped_listing_last(client, session,
     assert unseen.refresh(session) == {"unseen": 0, "added": 0, "removed": 1}
     params["limit"] = 49  # another query string: the response cache keeps pages for 60 s
     assert client.get("/api/jobs", params=params).json()["items"][0]["title"] == "Data Engineer"
+
+
+def test_newest_it_jobs_get_embeddings_ahead_so_all_jobs_scores_are_quick(session, now, monkeypatch):
+    """Embeddings don't depend on the user: the scoring process prepares new IT jobs outside For you too, so a
+    page of All jobs scores in a moment instead of embedding while the person waits (~7 s for 20)."""
+    from datetime import timedelta
+
+    from app.models import Company, Job, JobVector, User, UserProfile
+    from app.pipeline import scoring
+    from app.pipeline.poller import process_company
+    from app.prefs import get_prefs
+    from tests.test_api import nj
+
+    monkeypatch.setattr(matching, "embed", fake_embed)
+    c = Company(name="Acme", ats="lever", slug="acme-prep")
+    session.add(c)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, c, [], prefs, now - timedelta(hours=3))
+    process_company(session, c, [nj("p1", "Platform Engineer", "Austin, TX"), nj("p2", "Line Cook", "Austin, TX")],
+                    prefs, now - timedelta(hours=1))
+    session.commit()
+    by = {j.external_id: j for j in session.query(Job).filter(Job.company_id == c.id)}
+    by["p1"].it_role, by["p2"].it_role = "tech", "other"
+    session.commit()
+    assert scoring.prepare_vectors(hours=24 * 3650) == 0  # nobody has a resume yet: nothing needs them
+    u = User(email="prep@example.test", password_hash="x", unsubscribe_token="prep-token")
+    session.add(u)
+    session.flush()
+    session.add(UserProfile(user_id=u.id, resume_text=RESUME))
+    session.commit()
+    wide = 24 * 3650  # the fixture's fixed date is far from today
+    assert scoring.prepare_vectors(hours=wide) >= 1
+    have = {v.job_id for v in session.query(JobVector)}
+    assert by["p1"].id in have and by["p2"].id not in have  # non-IT jobs are left out
+    assert scoring.prepare_vectors(hours=wide) == 0  # done once

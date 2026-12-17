@@ -15,6 +15,10 @@ from __future__ import annotations
 
 import re
 
+from app.pipeline.filters import US_STATES as _STATE_CODES
+
+_STATE_NAMES = {k: v.title() for k, v in _STATE_CODES.items()}
+
 # key: (label, kind, help)
 FIELDS: dict[str, tuple[str, str, str]] = {
     "first_name": ("First name", "text", ""),
@@ -84,7 +88,8 @@ def defaults(profile=None, resume: dict | None = None, email: str = "") -> dict:
         c["links"] = re.findall(r"(?:https?://)?(?:www\.)?(?:linkedin\.com/in|github\.com)/[\w-]+", head)
         if m := re.search(r"([A-Z][a-z]+(?: [A-Z][a-z]+)?), ([A-Z]{2})\b", head):
             c["location"] = f"{m.group(1)}, {m.group(2)}"
-    name = (c.get("name") or "").split()
+    # A run-together PDF gives "PrathushPillai": split it where a capital follows a small letter.
+    name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", (c.get("name") or "").strip()).split()
     if name:
         out["first_name"], out["last_name"] = name[0], " ".join(name[1:])
     out["email"] = c.get("email") or email
@@ -164,11 +169,21 @@ def _has(label: str, *pats: str) -> bool:
     return any(re.search(p, label) for p in pats)
 
 
-_SPONSOR = (r"sponsor", r"h-?1-?b", r"visa (?:status|support)", r"immigration (?:support|case|petition)")
+_SPONSOR = (r"sponsor", r"h-?1-?b", r"visa (?:status|support)", r"immigration (?:support|case|petition)",
+            r"(?:require|need)s? (?:an? )?(?:\w+ )?visa\b")
 _AUTHORIZED = (r"(?:legally |lawfully )?(?:authori[sz]ed|eligible|permitted) to work", r"right to work",
                r"work authori[sz]ation", r"employment authori[sz]ation")
 _FUTURE = (r"future", r"now or (?:at any time|later)", r"at any (?:point|time)", r"\bever\b")
 _NOW_ONLY = (r"\bcurrently\b", r"\bat this time\b", r"\bto (?:start|begin)\b", r"\bright now\b")
+# Questions that ask whether you can work WITHOUT sponsorship: the honest answer is the opposite of "do you need it".
+_WITHOUT = (r"without (?:the need (?:for|of) |needing |requiring |any )?(?:[\w-]+ ){0,5}(?:sponsorship|restriction|support)", r"no (?:need|requirement) for (?:\w+ ){0,2}sponsorship",
+            r"permanent (?:work |employment )?authori[sz]ation", r"authori[sz]ed to work permanently", r"on a permanent basis",
+            r"permanently authori[sz]ed",
+            r"unrestricted (?:work|right|authori)", r"for any employer", r"indefinitely")
+# "... and do not require sponsorship?", "authorization that does not depend on employer sponsorship": the need,
+# negated, inside the question itself (read only up to its first "?", so a note after it such as "(if you do not
+# need sponsorship, select No)" doesn't count).
+_NEGATED_NEED = r"(?:\bnot|n.t|no longer)\s+(?:\w+\s+){0,2}(?:require|need|depend(?:ent)?\s+(?:up)?on)\w*\s+(?:[\w-]+\s+){0,4}(?:sponsor|support)"
 _US_WORDS = r"(?:united states|\bu\.?s\.?a?\b|\bamerica\b)"
 _REGION = (r"(?:based|located|living|reside|residing|live) in", r"(?:are you|currently) in (?:the )?")
 
@@ -195,8 +210,14 @@ def _pick(options: list[str], want: str) -> str | None:
     w = want.lower().strip()
     if not w:
         return None
+    if re.search(r"decline|prefer not|don.?t wish|not to (?:say|answer|disclose)", w):
+        return _pick(options, DECLINE)
     for o, l in zip(options, low):
         if l == w:
+            return o
+    plain = lambda t: re.sub(r"[^a-z0-9]+", " ", t).strip()  # noqa: E731  "self-identify" = "Self Identify"
+    for o, l in zip(options, low):
+        if plain(l) == plain(w):
             return o
     for o, l in zip(options, low):
         if w in l or (len(l) > 3 and l in w):
@@ -226,7 +247,46 @@ def _visa_option(options: list[str], status: str) -> str | None:
         for o in options:
             if k in o.lower():
                 return o
+    if "citizen" not in s and "green" not in s and "permanent" not in s:
+        for pat in (r"^i am not a u\.?s\.? citizen", r"not a (?:u\.?s\.? )?citizen", r"^visa,? other|^other visa",
+                    r"^(?:\d+\) *)?other\b", r"^none\b"):
+            for o in options:
+                if re.search(pat, o.lower()):
+                    return o
     return None
+
+
+def _statement_option(options: list[str], answers: dict) -> str | None:
+    """For options that are whole sentences about authorization and sponsorship, the one that fits the saved
+    answers ("I am authorized to work ... but will require employer sponsorship in the future")."""
+    if len(options) < 2 or not all(len(o) > 25 for o in options):
+        return None
+    need_now = (answers.get("sponsorship_now") or "").lower() == "yes"
+    need_future = (answers.get("sponsorship_future") or "").lower() == "yes"
+    authorized = (answers.get("authorized_us") or "").lower() == "yes"
+    if not (answers.get("sponsorship_future") and answers.get("authorized_us")):
+        return None
+    best, best_score = None, 0
+    for o in options:
+        t = o.lower()
+        no_need = bool(re.search(r"never require|will not require|not require|do not (?:need|require)|don.?t (?:need|require)|"
+                                 r"without (?:the need|requiring|needing)", t))
+        need = bool(re.search(r"require|need", t)) and bool(re.search(r"sponsor", t)) and not no_need
+        not_auth = bool(re.search(r"not authori[sz]ed|do not have [^.]{0,30}authori|don.?t have [^.]{0,30}authori|currently do not", t))
+        auth = bool(re.search(r"authori[sz]ed|have [^.]{0,30}authori", t)) and not not_auth
+        present_only = bool(re.search(r"present employer|current employer|transfer", t))
+        future = "future" in t
+        now = bool(re.search(r"currently require|require[^.]{0,30}\bnow\b|to begin|currently need", t))
+        score = 0
+        if not need_future:
+            score = 3 if no_need and auth else (1 if no_need else 0)
+        elif need_now:
+            score = 3 if need and (now or not future) and not present_only else (1 if need else 0)
+        elif authorized:
+            score = 3 if need and auth and future else (2 if need and not not_auth and not present_only else 0)
+        if score > best_score:
+            best, best_score = o, score
+    return best if best_score >= 2 else None
 
 
 def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
@@ -259,7 +319,42 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
         hu = "Your honest answer here may screen the application out." if heads_up_if and v == heads_up_if else ""
         return give(key, _pick(opts, v) if opts else v.capitalize(), heads_up=hu)
 
+    def without_sponsorship() -> dict:
+        """Can you work without sponsorship (or permanently, for any employer)? Yes only when you never need it."""
+        need = (answers.get("sponsorship_future") or "").lower()
+        if not need:
+            return give("sponsorship_future", None, f"Fill in “{FIELDS['sponsorship_future'][0]}” in your application answers.")
+        if need == "yes":
+            return give("sponsorship_future", _pick(opts, "no") if opts else "No",
+                        heads_up="Your honest answer here may screen the application out.")
+        if (answers.get("authorized_us") or "").lower() != "yes":
+            return give("authorized_us", None, "Answer this one yourself.")
+        return give("sponsorship_future", _pick(opts, "yes") if opts else "Yes")
+
     # Sponsorship and work authorization: only the user's own answers.
+    asks_need = _has(lab, r"(?:will|do|would|does|shall) you(?:r)?\b[^?.]{0,60}?\b(?:require|need)",
+                     r"^(?:are you )?(?:now,? or in the future,? )?requiring")
+    abroad = _has(lab, r"canada|\buk\b|united kingdom|europe|\beu\b|india|mexico|brazil|australia|germany|ireland")
+    if abroad and _has(lab, *_SPONSOR, *_AUTHORIZED, *_WITHOUT) and not re.search(_US_WORDS, lab):
+        return give("", None, "This asks about working outside the US: answer it yourself.",
+                    heads_up="This posting asks about work authorization outside the US.")
+    # "Are you (currently) on OPT / F-1 / CPT?": from the saved visa status.
+    if _has(lab, r"(?:are you|currently)\b[^?]{0,50}\b(?:on|in|hold(?:ing)?)\b[^?]{0,40}"
+                 r"(?:\bopt\b|optional practical training|\bcpt\b|\bf-?1\b)") and opts and _pick(opts, "yes"):
+        v = (answers.get("visa_status") or "").lower()
+        if not v:
+            return give("visa_status", None, "Fill in your current work authorization in your application answers.")
+        on = ("opt" in v or "optional practical" in v) if _has(lab, r"\bopt\b|optional practical") else \
+            ("cpt" in v if _has(lab, r"\bcpt\b") else ("f-1" in v or "f1" in v or "opt" in v or "cpt" in v))
+        return give("visa_status", _pick(opts, "yes" if on else "no"))
+    # Options that are whole statements ("I am authorized ... but will require sponsorship in the future")
+    statement = _statement_option(opts, answers) if _has(lab, *_SPONSOR, *_AUTHORIZED, *_WITHOUT) else None
+    if statement:
+        need = (answers.get("sponsorship_future") or "").lower() == "yes"
+        return give("sponsorship_future", statement, heads_up="Your honest answer here may screen the application out." if need else "")
+    negated = bool(re.search(_NEGATED_NEED, lab.split("?")[0]))
+    if (negated or _has(lab, *_WITHOUT) and not asks_need) and not abroad and _has(lab, *_SPONSOR, *_AUTHORIZED, r"work", r"employ"):
+        return without_sponsorship()
     if _has(lab, *_SPONSOR):
         if _has(lab, r"status", r"which visa", r"what (?:type|kind) of") and not _has(lab, r"require|need|will you"):
             v = answers.get("visa_status") or ""
@@ -275,8 +370,24 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
         return give("opt_end", answers.get("opt_end") or None)
 
     # US citizen / green card / "protected individual" (export control): from the saved visa status.
-    if _has(lab, r"citizen", r"permanent resident", r"green card", r"protected individual") and \
+    # "Can you prove you're a citizen, permanent resident, or a foreign national with authorization to work?"
+    if _has(lab, r"citizen") and _has(lab, r"(?:foreign national|non-?citizen|other)\b[^?]{0,40}authori[sz]",
+                                       r"authori[sz](?:ed|ation) to work|employment eligibility|eligible to work"):
+        return yesno("authorized_us", heads_up_if="no")
+    if _has(lab, r"cuba|iran|north korea|syria|crimea|belarus"):
+        if _has(lab, r"citizen|national"):  # where you were born is yours to say
+            return give("", None, "Answer this one yourself.")
+        if _has(lab, r"located|resid|live"):
+            return give("", _pick(opts, "no") if opts else "No", note="You live in the US: not one of the listed countries.")
+    if _has(lab, r"citizen", r"permanent resident", r"green card", r"protected individual", r"u\.?s\.? persons?\b") and \
             not _has(lab, r"sponsor", r"authori[sz]ed to work"):
+        v0 = (answers.get("visa_status") or "")
+        if opts and v0 and not _pick(opts, "yes"):  # a list of statuses: theirs, else "Other" / "None"
+            got = _visa_option(opts, v0)
+            if got:
+                return give("visa_status", got)
+        if _has(lab, r"explain|specify|describe|which|what type") and not opts:
+            return give("visa_status", v0 or None)
         v = (answers.get("visa_status") or "").lower()
         if not v:
             return give("visa_status", None, "Fill in your current work authorization in your application answers.")
@@ -285,8 +396,6 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
                     heads_up="" if yes else "This posting may be open only to US citizens or permanent residents.")
     if _has(lab, r"work permit (?:to work )?in the country in which the role", r"authori[sz]ed to work in the country"):
         return yesno("authorized_us", heads_up_if="no")
-    if _has(lab, r"cuba|iran|north korea|syria|crimea|belarus") and _has(lab, r"located|resid|citizen|national"):
-        return give("", _pick(opts, "no") if opts else "No", note="You live in the US: not one of the listed countries.")
     if _has(lab, r"^country(?: of residence)?$", r"^country / place of residence", r"country of residence"):
         return give("", (_pick(opts, "united states") or _pick(opts, "usa") or _pick(opts, "us")) if opts else "United States")
     if _has(lab, r"work permit", r"right to work") and _has(lab, r"\beu\b|europe|uk\b|united kingdom|canada"):
@@ -335,10 +444,21 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
                        r"^source$")),
         ("years", (r"years of (?:professional |relevant |work )?experience", r"how many years")),
     ]
-    if _has(lab, r"^(?:full )?name$", r"^your name$", r"^full name"):
+    if _has(lab, r"(?:what|which) state do you (?:currently )?(?:reside|live)", r"in which state do you (?:currently )?(?:reside|live)",
+            r"^state of residence", r"^current state"):
+        st = answers.get("state") or ""
+        return give("state", (_pick(opts, st) or _pick(opts, _STATE_NAMES.get(st.upper(), ""))) if opts else (st or None))
+    if lab in ("city", "city town", "town city"):  # an address form's own City field (Workday), next to a State field
+        return give("city", answers.get("city") or None)
+    if _has(lab, r"(?:what|which) city do you (?:currently )?(?:reside|live)", r"^current city"):
+        return give("city", (_pick(opts, answers.get("city") or "") if opts else answers.get("city")) or None)
+    if _has(lab, r"country of (?:legal )?residence", r"which country do you (?:currently )?(?:reside|live)"):
+        return give("", (_pick(opts, "united states") or _pick(opts, "usa") or _pick(opts, "us")) if opts else "United States")
+    if _has(lab, r"^(?:full )?name$", r"^your name$", r"^full name", r"^full legal name", r"^legal name"):
         full = f"{answers.get('first_name', '')} {answers.get('last_name', '')}".strip()
         return give("first_name", full or None)
-    if _has(lab, r"^(?:current )?location$", r"^city$", r"where are you (?:located|based)", r"current (?:city|location)"):
+    if _has(lab, r"^(?:current )?location(?: \((?:city|city, state)\))?$", r"^city(?:,? state)?$", r"^location \(city\)",
+            r"where (?:are you|do you) (?:currently )?(?:located|live|based|reside)", r"^where do you live", r"where are you (?:located|based)", r"current (?:city|location)"):
         city = ", ".join(x for x in (answers.get("city"), answers.get("state")) if x)
         return give("city", city or None)
     if _has(lab, r"18 years", r"at least 18", r"over 18", r"legal age", r"age of 18", r"18 or older"):
@@ -372,7 +492,8 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
         except ValueError:
             return give("years", None)
     if _has(lab, r"privacy (?:notice|policy)", r"data (?:privacy )?consent", r"i (?:acknowledge|agree|consent|confirm)",
-            r"by submitting", r"background check", r"acknowledg") and not _has(lab, r"text message|\bsms\b|marketing"):
+            r"by submitting", r"background check", r"acknowledg",
+            r"^terms (?:and|&) conditions", r"^privacy (?:statement|notice)", r"privacy act notice") and not _has(lab, r"text message|\bsms\b|marketing"):
         for pat in (r"^(?:yes|i agree|i acknowledge|i consent|agree|acknowledge|i understand|i confirm)", r"agree|acknowledge|consent"):
             for o in opts:
                 if re.search(pat, o.lower()):
@@ -388,7 +509,7 @@ def answer(label: str, kind: str, options: list[str], answers: dict) -> dict:
     if _has(lab, r"notice period"):
         v = answers.get("notice_days") or ""
         return give("notice_days", (v if "day" in lab or not v.isdigit() else f"{v} days") if v else None)
-    if _has(lab, r"highest (?:level of )?(?:degree|education)", r"^degree", r"education level"):
+    if _has(lab, r"highest (?:completed )?(?:level of )?(?:degree|education)", r"highest level of (?:completed )?education", r"^degree", r"education level"):
         v = answers.get("degree") or ""
         return give("degree", (_pick(opts, v) or _pick(opts, v.replace("'", ""))) if opts else v)
     if _has(lab, r"how did you (?:hear|find|learn)", r"where did you (?:hear|find|see)", r"referral source", r"^source$"):

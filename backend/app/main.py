@@ -24,17 +24,19 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app.config import settings
-from app.db import SessionLocal, engine, get_session, indexed_by, init_db, is_sqlite
+from app.db import INT64_MAX, SessionLocal, engine, checkpoint as db_checkpoint, get_session, indexed_by, init_db, is_sqlite
 from app.everify import lookup as everify_lookup
 from app.logos import logo_domain
 from app.uscis import lookup as uscis_lookup
 from app import employer_signals
 from app.h1b import role_history, sponsor_index
-from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, Job, JobEvent, JobLocation, JobMatch, UnseenJob, User, UserProfile
+from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, HiddenEmployer, HiddenJob, Job, JobEvent, JobLocation, JobMatch, UnseenJob, User, UserProfile
 from app.notify.email import email_configured, email_mode, send_test
 from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
 from app import matching
+from app import warm_pages
+from app import api_timings
 from app.pipeline import scoring
 from app.pipeline.alerts import EASTERN, deliver_alerts
 from app.pipeline.reminders import ACTIVE_STATUSES, FOLLOW_UP_DAYS, deliver_reminders
@@ -49,6 +51,8 @@ from app.ask import router as ask_router
 from app.push_api import router as push_router
 from app.outreach_api import router as outreach_router
 from app.apply_api import router as apply_router
+from app.hidden_api import router as hidden_router
+from app.company_report import router as company_report_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
     MIN_DESCRIPTION_CHARS, USER_AGENT, apply_flags, backfill, poll_once, refresh_role_match, refresh_role_match_for,
@@ -57,6 +61,7 @@ from app.pipeline.search import distinct_roles, expand_query, fts_all_words, fts
 from app.prefs import get_prefs, sync_companies
 from app.recruiters import hiring_posts_url, hunter_configured, hunter_lookup, search_links
 from app.sources import ADAPTERS
+from app.sources.http_util import public_client
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -86,6 +91,14 @@ def _lane_busy(lane: str) -> bool:
     return bool(st.get("polling")) and fresh
 
 
+WARM_AFTER_START_SECONDS = 20  # the server answers by then; the index warm-up runs alongside
+
+
+def _warm_first_pages_soon() -> None:
+    time.sleep(WARM_AFTER_START_SECONDS)
+    log.info("first pages warmed after startup: %s", warm_pages.warm())
+
+
 def _after_poll(lane: str, summary: dict) -> None:
     """The API process's share of a finished poll (the worker does scoring and alerts)."""
     _last_poll[lane] = summary
@@ -95,6 +108,7 @@ def _after_poll(lane: str, summary: dict) -> None:
         _jobs_cache.clear()
         _refresh_place_counts_if_old()  # location picker counts catch up with new jobs, at most every 20 minutes
         threading.Thread(target=_warm_suggestions, daemon=True).start()
+        threading.Thread(target=warm_pages.warm, daemon=True).start()  # people's first pages read ahead
 
 
 # Counting stops here ("2,000+"): counting further meant reading up to 10,000 matching jobs (42 s cold).
@@ -116,11 +130,8 @@ def _match_recent():
 def _checkpoint() -> None:
     """Fold the WAL back into the database. With the API reading nonstop, SQLite's automatic checkpoints
     never get to reset it, and a WAL that grows to gigabytes slows every read."""
-    if not is_sqlite:
-        return
     try:
-        with engine.connect() as conn:
-            conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        db_checkpoint()  # never stalls writers (app.db.checkpoint)
     except Exception:
         log.warning("WAL checkpoint failed", exc_info=True)
 
@@ -217,11 +228,13 @@ async def lifespan(app: FastAPI):
         threading.Thread(target=keep_indexes_warm, daemon=True).start()  # first searches fast, not cold disk reads
         threading.Thread(target=employer_signals.keep_cap_exempt_keys_fresh, daemon=True).start()  # cap-exempt filter never waits
         threading.Thread(target=_place_counts, daemon=True).start()  # location picker counts, off the startup path
+        threading.Thread(target=matching.model, daemon=True).start()  # the embedding model (1.7 s): late scores never wait for it
         with SessionLocal() as s:
             p = get_prefs(s)
             include, exclude = list(p.include_keywords), list(p.exclude_keywords)
         threading.Thread(target=refresh_role_match, args=(include, exclude), daemon=True).start()  # rules may have changed
         threading.Thread(target=_warm_suggestions, daemon=True).start()  # the "Your roles" bar's counts
+        threading.Thread(target=_warm_first_pages_soon, daemon=True).start()  # each person's first page
         scoring.refresh_in_background()  # jobs found while the backend was off
         _open_counts_lock.acquire()
         threading.Thread(target=_recount_open_jobs, daemon=True).start()  # the Sources page's counts
@@ -249,7 +262,16 @@ async def lifespan(app: FastAPI):
         lanes.stop_workers()
 
 
-app = FastAPI(title="Job Portal", lifespan=lifespan, dependencies=[Depends(require_login)],
+def ids_in_range(request: Request) -> None:
+    """App-wide: a numeric path id too big for the database names nothing (404). Binding it raised
+    OverflowError, a 500, on every route with an id ({job_id}, {app_id}, {user_id}, ...)."""
+    for value in request.path_params.values():
+        digits = str(value).strip().lstrip("+-")
+        if digits.isdigit() and (len(digits) > 19 or int(digits) > INT64_MAX):
+            raise HTTPException(404, "not found")
+
+
+app = FastAPI(title="Job Portal", lifespan=lifespan, dependencies=[Depends(ids_in_range), Depends(require_login)],
               # The automatic API pages (/docs, /openapi.json) show every route: off unless API_DOCS=true.
               docs_url="/docs" if settings.api_docs else None, redoc_url=None,
               openapi_url="/openapi.json" if settings.api_docs else None)
@@ -261,6 +283,8 @@ app.include_router(ask_router)
 app.include_router(push_router)
 app.include_router(outreach_router)
 app.include_router(apply_router)
+app.include_router(hidden_router)
+app.include_router(company_report_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 # GET /api/jobs responses by query string. The Feed asks for the same pages again and again (its
@@ -268,6 +292,22 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_me
 # 1.6M jobs. Cleared after every poll and by any change the user makes (tracking a job, editing prefs).
 JOBS_CACHE_SECONDS = 60
 _jobs_cache: dict[str, tuple[float, bytes]] = {}
+
+
+SLOW_REQUEST_SECONDS = 3.0
+
+
+@app.middleware("http")
+async def _log_slow(request: Request, call_next):
+    """A warning for any API request slower than SLOW_REQUEST_SECONDS, with its path and query, so a slow page a
+    user reports can be found in the journal (uvicorn's access log has no timings). No user is named."""
+    start = time.monotonic()
+    response = await call_next(request)
+    took = time.monotonic() - start
+    api_timings.record(request.method, request.url.path, str(request.url.query), took)  # the health check's speed line
+    if took > SLOW_REQUEST_SECONDS and request.url.path.startswith("/api/"):
+        log.warning("slow request %.1fs %s %s?%s", took, request.method, request.url.path, str(request.url.query)[:400])
+    return response
 
 
 @app.middleware("http")
@@ -285,11 +325,18 @@ async def _rate_limit(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path != "/api/status" and settings.api_requests_per_minute > 0:
         cookie = request.cookies.get(COOKIE)
+        ip_key = "api:ip:" + (request.client.host if request.client else "?")
         if cookie:
+            # The cookie isn't checked here, so a script sending a new made-up cookie each time would never hit the
+            # per-visitor limit: the address is counted too, at 3x (several people behind one network address).
             key = "api:s:" + hashlib.sha256(cookie.encode()).hexdigest()[:24]
+            ok = limits.allow(key, settings.api_requests_per_minute, 60)
+            if ok and not limits.allow(ip_key + ":cookies", settings.api_requests_per_minute * 3, 60):
+                ok, key = False, ip_key + ":cookies"
         else:
-            key = "api:ip:" + (request.client.host if request.client else "?")
-        if not limits.allow(key, settings.api_requests_per_minute, 60):
+            key = ip_key
+            ok = limits.allow(key, settings.api_requests_per_minute, 60)
+        if not ok:
             return JSONResponse({"detail": "Too many requests. Please wait a minute and try again."}, status_code=429,
                                 headers={"Retry-After": str(limits.retry_after(key, 60))})
     return await call_next(request)
@@ -306,6 +353,10 @@ async def _cache_job_lists(request: Request, call_next):
     if request.url.path != "/api/jobs":
         return await call_next(request)
     key = request.cookies.get(COOKIE, "") + "|" + request.url.query  # pages are personal: one cache per login
+    if settings.scheduler_enabled and warm_pages.changed(request.cookies.get(COOKIE, ""), request.url.query):
+        # This person's first page, replayed after restarts and polls so it opens warm (app/warm_pages.py)
+        threading.Thread(target=warm_pages.remember, args=(request.cookies[COOKIE], request.url.query),
+                         daemon=True).start()
     hit = _jobs_cache.get(key)
     if hit and time.monotonic() - hit[0] < JOBS_CACHE_SECONDS:
         return Response(content=hit[1], media_type="application/json", headers={"X-Cache": "hit"})
@@ -495,6 +546,7 @@ class JobDetailOut(JobOut):
     # The AI visa reader's verdict (pipeline/visa_reader.py): sponsorship, opt_cpt, us_persons_only,
     # clearance_required, evidence (the sentence it relied on) and model. None until the job has been read.
     visa_ai: dict | None = None
+    removed: dict | None = None  # {"reason", "employer"} when the user removed this job or its employer
     freshness: dict | None = None  # employer_signals.freshness: verdict, reasons, open days, usual time to close
 
 
@@ -572,20 +624,20 @@ class ApplicationOut(BaseModel):
 
 
 class ApplicationIn(BaseModel):
-    job_id: int | None = None
-    company: str | None = None
-    title: str | None = None
-    url: str = ""
-    location: str = ""
-    status: str = "applied"
-    notes: str = ""
-    contact: str = ""
+    job_id: int | None = Field(None, ge=1, le=INT64_MAX)
+    company: str | None = Field(None, max_length=500)
+    title: str | None = Field(None, max_length=500)
+    url: str = Field("", max_length=3000)
+    location: str = Field("", max_length=500)
+    status: str = Field("applied", max_length=40)
+    notes: str = Field("", max_length=20_000)
+    contact: str = Field("", max_length=3000)
 
 
 class ApplicationPatch(BaseModel):
-    status: str | None = None
-    notes: str | None = None
-    contact: str | None = None
+    status: str | None = Field(None, max_length=40)
+    notes: str | None = Field(None, max_length=20_000)
+    contact: str | None = Field(None, max_length=3000)
     applied_at: datetime | None = None
     follow_up_on: date | None = None
 
@@ -728,6 +780,7 @@ FTS_FIRST_MAX = 20_000
 # each job's row past its description (it_role is stored after it), so California took 54 s (2026-11-19).
 PLACE_WALK_MIN = 3_000
 ID_FEED_SORTS = ("newest", "posted", "sponsor", "match")  # ix_jobs_id_feed has their columns (match: + scores)
+WALK_INDEX = {"newest": "ix_jobs_by_found_v2", "posted": "ix_jobs_by_listed_v2"}  # a broad search's page: walk these
 NARROW_SORTS = ("newest", "posted", "sponsor", "match", "company")  # sorts a narrowed search's page is taken in
 
 
@@ -812,6 +865,19 @@ def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
     return out
 
 
+def _learned(session: Session, user_id: int) -> dict:
+    """What the user accepted from "Remove from my feed": states to leave out and whether to hide senior roles."""
+    from app.models import UserPrefs
+
+    row = session.execute(select(UserPrefs.exclude_states, UserPrefs.hide_senior).where(UserPrefs.user_id == user_id)).first()
+    return {"states": list(row[0] or []) if row else [], "hide_senior": bool(row[1]) if row else False}
+
+
+def _hidden_keys(session: Session, user_id: int) -> list[str]:
+    """The employers a user removed from their feed (company_key)."""
+    return list(session.scalars(select(HiddenEmployer.company_key).where(HiddenEmployer.user_id == user_id)))
+
+
 # ---------- jobs ----------
 
 @app.get("/api/jobs", response_model=JobPage)
@@ -829,7 +895,7 @@ def list_jobs(
     cities: list[str] = Query([]),
     include_unplaced_remote: bool = True,
     exp_levels: list[str] = Query([]),
-    max_years: int | None = None,
+    max_years: int | None = Query(None, ge=0, le=100),
     remote_only: bool = False,
     sponsors_only: bool = False,
     sponsor_likely: str | None = None,  # "likely": likely only; "possible": likely or possible (sponsor_likelihood)
@@ -846,13 +912,16 @@ def list_jobs(
     # The Feed sends true (2026-12-11, the user's request): a job you've applied to (tracker status past "saved")
     # leaves the feed, as on other job sites; More → "Show jobs I've applied to" brings them back.
     hide_applied: bool = False,
+    # Jobs and employers the user removed from their feed stay out unless asked (My profile → Removed jobs).
+    hide_removed: bool = True,
     pay_stated: bool = False,  # only jobs whose posting states pay
     min_pay: int | None = Query(None, ge=0, le=2_000_000),  # ... reaching at least this a year (top of the range)
-    since_hours: float | None = None,
-    posted_within_hours: float | None = None,
-    company_id: int | None = None,
+    # Bounded: NaN, infinity or a 30-digit number used to fail converting to a time span or binding (500).
+    since_hours: float | None = Query(None, ge=0, le=24 * 366 * 30),
+    posted_within_hours: float | None = Query(None, ge=0, le=24 * 366 * 30),
+    company_id: int | None = Query(None, ge=0, le=INT64_MAX),
     limit: int = Query(50, le=200),
-    offset: int = 0,
+    offset: int = Query(0, ge=0, le=1_000_000),
     fresh_counts: bool = False,  # instead of a page: how many matches were posted in the last 1, 6, 24 hours
 ):
     if q.strip() and not re.search(r"\w", q):
@@ -1035,6 +1104,20 @@ def list_jobs(
             applied = select(Application.job_id).where(
                 Application.user_id == user.id, Application.job_id.is_not(None), Application.status != "saved")
             stmt = stmt.where(literal_column("+jobs.id").not_in(applied))
+        if hide_removed and user is not None:
+            removed = select(HiddenJob.job_id).where(HiddenJob.user_id == user.id)
+            stmt = stmt.where(literal_column("+jobs.id").not_in(removed))
+            keys = _hidden_keys(session, user.id)
+            if keys:  # every job of the employers they removed, from any source: ix_jobs_company_key, index-only
+                stmt = stmt.where(literal_column("+jobs.id").not_in(select(Job.id).where(Job.company_key.in_(keys))))
+            learned = _learned(session, user.id)
+            if learned["states"]:  # states they chose to leave out: their jobs, except remote ones
+                in_states = select(JobLocation.job_id).where(JobLocation.country == "United States",
+                                                            JobLocation.state.in_(learned["states"]))
+                stmt = stmt.where(or_(literal_column("+jobs.remote") == true(),
+                                      literal_column("+jobs.id").not_in(in_states)))
+            if learned["hide_senior"] and "senior" not in exp_levels:
+                stmt = stmt.where(literal_column("+jobs.exp_level").is_distinct_from("senior"))
         if tracked != "any":
             mine_tracked = select(Application.job_id).where(Application.user_id == user.id, Application.job_id.is_not(None))
             if tracked == "tracked":  # the tracker's few jobs: an IN, not an EXISTS on every open job (5.6 s)
@@ -1101,11 +1184,19 @@ def list_jobs(
                   Job.listed_at.desc(), Job.id.desc()),
         "pay": (Job.pay_year.desc(), Job.first_seen_at.desc()),
     }[sort]
-    def by_id(stmt, from_matches: bool):
+    def by_id(stmt, from_matches: bool, walk: bool = False):
         """A page that starts from full-text matches reads its sort column from ix_jobs_id_feed, never the job rows
         (which sit past the description): "tableau developer" in CA spent 29 of 33 s on its related-roles tier's
-        rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan."""
-        return indexed_by(stmt, "ix_jobs_id_feed") if from_matches and sort in ID_FEED_SORTS else stmt
+        rows (2026-12-14). Only sorts that index covers; others keep SQLite's own plan.
+
+        walk: a broad search (too many matches to start from) walks the newest/posted sort index and stops after a
+        page. Left alone, SQLite looked every match up by rowid and read its row: "software engineer" 5-11 s, and
+        with a hidden state 138 s (2026-12-15); walking, 0.7 s."""
+        if from_matches and sort in ID_FEED_SORTS:
+            return indexed_by(stmt, "ix_jobs_id_feed")
+        if walk and sort in WALK_INDEX and not show_reposts:
+            return indexed_by(stmt, WALK_INDEX[sort])
+        return stmt
 
     if not tiers and profile_version is not None:
         # Best match: walk ix_job_matches_version_score from the top and check each job's filters, stopping
@@ -1136,7 +1227,8 @@ def list_jobs(
         page_ids = repeats_page(session, [build(False, repeats_part=p).with_only_columns(Job.id) for p in ("normal", "chosen")],
                                 order, sort, limit, offset)
     elif not tiers:
-        page_ids = list(session.scalars(by_id(ids, fts_first).order_by(*order).limit(limit).offset(offset)))
+        page_ids = list(session.scalars(by_id(ids, fts_first, walk=bool(q and q.strip()) and not (states or cities))
+                                        .order_by(*order).limit(limit).offset(offset)))
     else:
         # Ranked search: exact phrase, then every word, then related roles, each in the chosen sort. Ranking
         # every match before taking a page sorted tens of thousands of rows ("software engineer" 7-14 s), so
@@ -1159,7 +1251,7 @@ def list_jobs(
                     continue
             # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
             # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
-            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities))
+            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities), walk=True)
                                        .order_by(*order).limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)
@@ -1212,6 +1304,10 @@ def get_job(job_id: int, session: Session = Depends(get_session), user: User = D
     data["visa_ai"] = {**read.verdict, "model": read.model} if read and read.verdict else None
     full = ensure_scores(session, [job.id], user.id).get(job.id)
     data["match"] = full.detail if full else None
+    hidden = session.get(HiddenJob, (user.id, job.id))
+    by_employer = bool(job.company_key) and session.get(HiddenEmployer, (user.id, job.company_key)) is not None
+    data["removed"] = {"reason": hidden.reason if hidden else "employer", "employer": by_employer} \
+        if hidden or by_employer else None
     return data
 
 
@@ -1249,7 +1345,14 @@ def _record_check(job_id: int, is_open: bool | None, why: str) -> dict:
         newly_closed = is_open is False and job.closed_at is None
         if newly_closed:
             liveness.close(session, job, why, now)
-        session.commit()
+        try:
+            session.commit()
+        except OperationalError as e:
+            # A long write elsewhere held the lock past the busy timeout (a 500 on opening a job, 2026-12-16):
+            # the page check's answer still stands for the panel; the background liveness check saves it later.
+            session.rollback()
+            log.warning("verify %s: not saved (%s)", job_id, e)
+            return {"open": is_open, "detail": why, "checked_at": now, "closed_at": None, "saved": False}
         if newly_closed:
             _jobs_cache.clear()  # cached pages still list it: the next feed request must not
         return {"open": is_open, "detail": why, "checked_at": now, "closed_at": job.closed_at}
@@ -1263,7 +1366,7 @@ async def verify_job(job_id: int):
     (up to the 120 s busy timeout while a poll saved) and froze every other request, the whole site with it.
     """
     url = await asyncio.to_thread(_job_url, job_id)
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with public_client(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         is_open, why = await liveness.check(client, url)
     return await asyncio.to_thread(_record_check, job_id, is_open, why)
 
@@ -1302,12 +1405,23 @@ async def describe_job(job_id: int):
     url, has_one = await asyncio.to_thread(_description_state, job_id)
     if has_one:
         return {"description": None, "fetched": False}
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with public_client(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         pay: dict = {}
         text = await fetch_description(client, url, pay)
     if not text:
         return {"description": None, "fetched": False}
     return await asyncio.to_thread(_save_description, job_id, text, pay)
+
+
+IT_FLAGS_PER_DAY = 20  # per ordinary user: "kept" shows a job to everyone, so one account can't relabel thousands
+
+
+def _flags_today(session: Session, user_id: int) -> int:
+    from app.models import Activity
+
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    return session.scalar(select(func.count()).select_from(Activity).where(
+        Activity.user_id == user_id, Activity.kind == "it_role_flagged", Activity.at >= since)) or 0
 
 
 @app.post("/api/jobs/{job_id}/it-role")
@@ -1318,6 +1432,8 @@ def mark_it_job(job_id: int, session: Session = Depends(get_session), user: User
     job = session.get(Job, job_id)
     if job is None:
         raise HTTPException(404, "No such job")
+    if not user.is_admin and _flags_today(session, user.id) >= IT_FLAGS_PER_DAY:
+        raise HTTPException(429, f"You've marked {IT_FLAGS_PER_DAY} jobs as IT today. Thanks! Try again tomorrow.")
     before = job.it_role
     job.it_role = "kept"
     session.commit()
@@ -1338,8 +1454,19 @@ def _hunter_lookups_today(user_id: int) -> int:
 
 
 @app.get("/api/jobs/{job_id}/recruiters")
-async def job_recruiters(job_id: int, lookup: bool = False, refresh: bool = False, user: User = Depends(current_user)):
-    """Search links for the job's recruiters; with lookup=true, also Hunter.io emails (uses quota, cached)."""
+async def job_recruiters(job_id: int, user: User = Depends(current_user)):
+    """Search links for the job's recruiters."""
+    return await _recruiters(job_id, False, False, user)
+
+
+@app.post("/api/jobs/{job_id}/recruiters")
+async def job_recruiters_lookup(job_id: int, refresh: bool = False, user: User = Depends(current_user)):
+    """The same plus Hunter.io emails (spends credits, cached). A POST: as a GET, a link on another site could
+    spend a logged-in person's lookups (the login cookie goes along with top-level links)."""
+    return await _recruiters(job_id, True, refresh, user)
+
+
+async def _recruiters(job_id: int, lookup: bool, refresh: bool, user: User) -> dict:
     company, title = await asyncio.to_thread(_company_and_title, job_id)  # off the event loop (see verify_job)
     hunter = None
     if lookup:  # a click on "Look up", rare: its cache reads and writes stay inline
@@ -1498,7 +1625,9 @@ def update_application(app_id: int, body: ApplicationPatch, session: Session = D
     if app_ is None or app_.user_id != user.id:
         raise HTTPException(404, "application not found")
     _check_status(body.status)
-    changes = body.model_dump(exclude_unset=True)
+    # Status, notes and contact can't be null in the table: a null there means "leave as is".
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items()
+               if v is not None or k in ("applied_at", "follow_up_on")}
     if changes.get("status") not in (None, "saved") and app_.applied_at is None and "applied_at" not in changes:
         changes["applied_at"] = datetime.now(timezone.utc)
     if "status" in changes and "follow_up_on" not in changes:
@@ -1601,7 +1730,13 @@ async def add_company_from_url(body: CareersUrlIn, session: Session = Depends(ge
     url = body.url.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    try:
+        host = httpx.URL(url).host
+    except (httpx.InvalidURL, ValueError):
+        host = ""
+    if not host or "." not in host:
+        raise HTTPException(400, "That doesn't look like a web address.")
+    async with public_client(timeout=20, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         try:
             found = await detect_from_page(client, url)
             if found is None:
@@ -1611,7 +1746,7 @@ async def add_company_from_url(body: CareersUrlIn, session: Session = Depends(ge
                         found = ("website", url)
                 except (httpx.HTTPError, ValueError):
                     pass
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:  # ValueError: a redirect to a junk address
             raise HTTPException(400, f"Couldn't open that page ({type(e).__name__}).")
     if found is None:
         raise HTTPException(
@@ -1714,11 +1849,18 @@ def _refresh_suggestions(roles: list[str]) -> None:
 
 
 def _warm_suggestions() -> None:
-    """Count the suggestions for the user's own roles ahead of time (startup, after each fast poll)."""
+    """Count the suggestions ahead of time (startup, after each fast poll) for every user's own role list: the
+    Roles bar asks with the person's own roles, so warming only everyone's roles combined left each person's
+    first load after a restart counting from scratch (10-11 s, 2026-12-15)."""
+    from app.models import UserPrefs
+
     with SessionLocal() as s:
-        roles = [r.strip().lower() for r in get_prefs(s).include_keywords if r.strip()]
-    if roles:
-        _refresh_suggestions(roles)
+        lists = {tuple(sorted({r.strip().lower() for r in (p or []) if r.strip()}))
+                 for p in s.scalars(select(UserPrefs.include_keywords))}
+    for roles in sorted(lists, key=len):
+        if roles and roles not in _suggestions_refreshing:
+            _suggestions_refreshing.add(roles)
+            _refresh_suggestions(list(roles))
 
 
 def _compute_suggestions(session: Session, picked: set[str]) -> list[dict]:
@@ -1744,19 +1886,24 @@ def _compute_suggestions(session: Session, picked: set[str]) -> list[dict]:
 
 
 class ResumeIn(BaseModel):
-    filename: str
-    data_base64: str  # the file's bytes (PDF, .docx or .txt), base64-encoded by the browser
+    filename: str = Field(max_length=300)
+    data_base64: str = Field(max_length=7_000_000)  # the file's bytes (PDF, .docx or .txt), base64; 5 MB at most
 
 
 class ProfileIn(BaseModel):
-    skills: list[str] | None = None
-    years: float | None = None
-    degree: str | None = None
-    target_roles: list[str] | None = None
+    # Bounded like the form (years 0-60, short labels): an infinite or NaN years value was saved and then broke
+    # every later answer ("Out of range float values are not JSON compliant").
+    skills: list[str] | None = Field(None, max_length=500)
+    years: float | None = Field(None, ge=0, le=60)
+    degree: str | None = Field(None, max_length=20)
+    target_roles: list[str] | None = Field(None, max_length=100)
     needs_sponsorship: bool | None = None
-    visa_status: str | None = None
+    visa_status: str | None = Field(None, max_length=30)
     opt_end: date | None = None
-    locations: list[str] | None = None
+    locations: list[str] | None = Field(None, max_length=100)
+
+
+_PROFILE_NULLABLE = ("years", "opt_end")  # null clears these; for the rest null means "leave as is"
 
 
 _SITUATION = ("needs_sponsorship", "visa_status", "opt_end", "locations")  # profile fields that need no resume
@@ -1838,7 +1985,7 @@ def upload_resume(body: ResumeIn, session: Session = Depends(get_session), user:
 def update_profile(body: ProfileIn, session: Session = Depends(get_session), user: User = Depends(current_user)):
     """Correct what was read from the resume, or set visa status and places; the feed is rescored."""
     profile = get_profile(session, user.id)
-    changes = body.model_dump(exclude_unset=True)
+    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None or k in _PROFILE_NULLABLE}
     if not profile or not profile.resume_text:
         # Visa status, sponsorship need, OPT end and places don't need a resume (a student may have none yet);
         # what's read from a resume does.

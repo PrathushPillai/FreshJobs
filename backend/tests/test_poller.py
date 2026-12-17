@@ -896,3 +896,31 @@ def test_a_full_scan_missing_many_open_jobs_closes_nothing_until_it_repeats(sess
         process_company(session, company, half, prefs, t)
     assert session.query(Job).filter(Job.closed_at.is_not(None)).count() == 20
     poller._shrinks.clear()
+
+def test_a_board_that_keeps_reopening_jobs_closes_them_only_after_a_day_of_misses(session, now, monkeypatch):
+    """Ten reopens in a week make a board "flappy": a job then closes only after FLAP_HOURS of full scans in a row
+    without it (Greenhouse every 5 minutes: 288 scans, capped at FLAP_MAX_MISSES), counted hourly per process."""
+    from app.pipeline import poller
+
+    company, prefs = make_company(session), get_prefs(session)
+    jobs = process_company(session, company, [nj(str(i)) for i in range(12)], prefs, now)
+    t = now
+    for _ in range(2):  # close all twelve, then list them again: twelve reopens
+        t += timedelta(minutes=5)
+        process_company(session, company, [], prefs, t)
+    t += timedelta(minutes=5)
+    process_company(session, company, [nj(str(i)) for i in range(12)], prefs, t)
+    session.commit()
+    assert poller.misses_to_close(company) == 2  # not counted yet
+    monkeypatch.setattr(poller, "_flaps", poller.load_flaps(session, t + timedelta(minutes=1)))
+    assert poller._flaps[company.id] == 12
+    assert poller.misses_to_close(company) == poller.FLAP_MAX_MISSES
+    monkeypatch.setattr(poller, "FLAP_MAX_MISSES", 5)
+    for _ in range(4):
+        t += timedelta(minutes=5)
+        process_company(session, company, [nj(str(i)) for i in range(1, 12)], prefs, t)
+    assert jobs[0].closed_at is None and jobs[0].missed_polls == 4
+    t += timedelta(minutes=5)
+    process_company(session, company, [nj(str(i)) for i in range(1, 12)], prefs, t)
+    assert jobs[0].closed_at is not None
+

@@ -10,13 +10,16 @@ import threading
 import time
 from collections import defaultdict, deque
 
-_MAX_KEYS = 50_000  # past this many keys, empty ones are dropped (memory stays bounded)
+_MAX_KEYS = 50_000  # past this many keys, every key with no hit in the last hour is dropped
+_KEEP_SECONDS = 3600  # the longest window any caller uses
+_PRUNE_EVERY = 300  # and that cleanup also runs every 5 minutes, so made-up keys (random cookies) don't pile up
 
 
 class SlidingWindow:
     def __init__(self) -> None:
         self._hits: dict[str, deque] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._pruned = time.monotonic()
 
     def allow(self, key: str, limit: int, seconds: float) -> bool:
         """Count one hit for `key` and say whether it's within `limit` hits per `seconds`. limit <= 0: no limit."""
@@ -30,8 +33,9 @@ class SlidingWindow:
             if len(hits) >= limit:
                 return False
             hits.append(now)
-            if len(self._hits) > _MAX_KEYS:
-                for k in [k for k, q in self._hits.items() if not q]:
+            if len(self._hits) > _MAX_KEYS or now - self._pruned > _PRUNE_EVERY:
+                self._pruned = now
+                for k in [k for k, q in self._hits.items() if not q or now - q[-1] >= _KEEP_SECONDS]:
                     del self._hits[k]
             return True
 

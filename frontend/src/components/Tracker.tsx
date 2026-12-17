@@ -104,10 +104,10 @@ function FollowUpCell({ app }: { app: Application }) {
 
 function RemindersSwitch() {
   const queryClient = useQueryClient()
-  const settings = useQuery({ queryKey: ['alertSettings'], queryFn: api.alertSettings })
+  const settings = useQuery({ queryKey: ['alert-settings'], queryFn: api.alertSettings })
   const save = useMutation({
     mutationFn: (on: boolean) => api.saveAlertSettings({ tracker_reminders: on }),
-    onSuccess: (data) => queryClient.setQueryData(['alertSettings'], data),
+    onSuccess: (data) => queryClient.setQueryData(['alert-settings'], data),
   })
   if (!settings.data) return null
   const on = settings.data.tracker_reminders

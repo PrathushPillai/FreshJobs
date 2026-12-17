@@ -61,8 +61,24 @@ def jobs_for(session, user: User, prefs: UserPrefs, now: datetime, since: dateti
                           Job.role_match.is_(True), Job.us_eligible.is_(True), Job.baseline.is_(False),
                           Job.it_role.is_distinct_from("other"))  # an IT job feed: never alert on clearly non-IT
         .order_by(Job.first_seen_at.desc()).limit(2000).options(selectinload(Job.company)))
+    from app.models import HiddenEmployer, HiddenJob
+
+    removed = set(session.scalars(select(HiddenJob.job_id).where(HiddenJob.user_id == user.id)))
+    removed_keys = set(session.scalars(select(HiddenEmployer.company_key).where(HiddenEmployer.user_id == user.id)))
+    states = set(prefs.exclude_states or [])
+    in_states = set()
+    if states:
+        from app.models import JobLocation
+
+        ids = [j.id for j in candidates]
+        in_states = set(session.scalars(select(JobLocation.job_id).where(
+            JobLocation.job_id.in_(ids), JobLocation.country == "United States", JobLocation.state.in_(states)))) if ids else set()
     out = []
     for j in candidates:
+        if j.id in removed or (j.company_key and j.company_key in removed_keys):
+            continue  # the user removed this job or employer from their feed
+        if (j.id in in_states and not j.remote) or (prefs.hide_senior and j.exp_level == "senior"):
+            continue  # learned from their removals, and accepted by them
         if not role_matches(j.title or "", prefs.include_keywords, prefs.exclude_keywords):
             continue
         if prefs.hide_no_sponsor and j.no_sponsor:

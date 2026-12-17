@@ -227,6 +227,40 @@ def sitemap_job_links(xml: str, sitemap_url: str) -> list[str]:
     return sorted(links, key=lambda u: rank.get(classify(_url_title(u)), 2))
 
 
+_NUMBERED_SITEMAP = re.compile(r"^(.*?sitemap[-_]?)(\d+)(\.xml)$", re.I)
+SITEMAP_PARTS_MAX = 20
+
+
+async def sitemap_parts(client: httpx.AsyncClient, url: str) -> list[tuple[str, str]]:
+    """(text, url) of every part of a job sitemap. A sitemap index is read child by child; a numbered sitemap
+    (".../sitemap1.xml") also brings its siblings 2, 3... until one lists nothing. Bright Horizons' Phenom site splits
+    its ~570 jobs between sitemap1 and sitemap2 and moves jobs between them, so reading only sitemap1 closed and
+    reopened ~40 jobs every few hours (2026-12-16). A part that answers an error fails the whole fetch, so a missing
+    part never closes the jobs it lists."""
+    resp = await client.get(url, follow_redirects=True)
+    resp.raise_for_status()
+    if "<sitemapindex" in resp.text[:3000].lower():
+        out = []
+        children = [htmllib.unescape(u) for u in _LOC.findall(resp.text)]
+        for child in [u for u in children if urlparse(u).path.lower().endswith(".xml") and _same_site(u, url)][:SITEMAP_PARTS_MAX]:
+            r = await client.get(child, follow_redirects=True)
+            r.raise_for_status()
+            out.append((r.text, str(r.url)))
+        return out
+    out = [(resp.text, str(resp.url))]
+    m = _NUMBERED_SITEMAP.match(url)
+    if m:
+        for n in range(int(m.group(2)) + 1, int(m.group(2)) + SITEMAP_PARTS_MAX):
+            r = await client.get(f"{m.group(1)}{n}{m.group(3)}", follow_redirects=True)
+            if r.status_code == 404:
+                break
+            r.raise_for_status()
+            if "<urlset" not in r.text[:3000].lower() or not _LOC.search(r.text):
+                break  # an empty part (or the home page a missing part redirects to): the last one was the end
+            out.append((r.text, str(r.url)))
+    return out
+
+
 # Sitemap pages read that weren't a job (a role overview, a blog post) or that robots.txt disallows: not read again
 # while this process runs (Publix's sitemap lists ~430 store-role pages beside its corporate jobs).
 _not_jobs: set[str] = set()
@@ -267,9 +301,11 @@ class WebsiteAdapter(Adapter):
         return jobs or inline_jobs(page, page_url)
 
     async def _from_sitemap(self, client: httpx.AsyncClient, url: str, known_ids: Set[str]) -> list[NormalizedJob]:
-        resp = await client.get(url, follow_redirects=True)
-        resp.raise_for_status()
-        links = sitemap_job_links(resp.text, str(resp.url))
+        links = []
+        for text, final_url in await sitemap_parts(client, url):
+            links += [u for u in sitemap_job_links(text, final_url) if u not in links]
+        rank = {"tech": 0, "edge": 1, "other": 2}
+        links.sort(key=lambda u: rank.get(classify(_url_title(u)), 2))
         if not links:
             raise ValueError(f"{url}: the sitemap lists no job pages")
         known = [NormalizedJob(external_id=u, title=_url_title(u), url=u) for u in links if u in known_ids]

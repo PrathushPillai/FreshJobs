@@ -45,12 +45,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--closed", action="store_true", help="closed jobs too (not shown in the feed)")
+    ap.add_argument("--unlabelled", action="store_true",
+                    help="only jobs with no label yet (it_role NULL): 495k jobs that closed before labelling began "
+                         "(2026-11-19) kept ~4 KB descriptions each, ~2 GB, mostly non-IT (2026-12-16)")
     args = ap.parse_args()
     done_up_to = json.loads(PROGRESS.read_text()).get("last_id", 0) if args.resume and PROGRESS.exists() else 0
     t0 = time.time()
     with SessionLocal() as s:
         where = "" if args.closed else "WHERE closed_at IS NULL"
         rows = sorted(s.execute(text(f"SELECT id, title FROM jobs INDEXED BY ix_jobs_company_titles {where}")).all())
+        if args.unlabelled:  # index-only: ix_jobs_by_sponsor carries it_role
+            unlabelled = set(s.execute(text(
+                "SELECT id FROM jobs INDEXED BY ix_jobs_by_sponsor WHERE it_role IS NULL")).scalars())
+            rows = [r for r in rows if r[0] in unlabelled]
     rows = [r for r in rows if r[0] > done_up_to]
     print(f"{len(rows):,} jobs to label ({time.time() - t0:.0f} s)", flush=True)
     counts = {"tech": 0, "edge": 0, "other": 0, "rescued": 0}

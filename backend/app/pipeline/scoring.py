@@ -264,6 +264,41 @@ def _refresh_user(user_id: int) -> int:
         return scored
 
 
+PREPARE_HOURS = 48  # newest IT jobs prepared ahead (their embeddings), so All jobs' rings fill in fast
+PREPARE_PER_RUN = 1500  # a run at the lowest CPU priority; the next fast poll starts another
+
+
+def prepare_vectors(hours: float = PREPARE_HOURS, limit: int = PREPARE_PER_RUN) -> int:
+    """Embed the newest open US IT jobs that have no embedding yet. Embeddings don't depend on the user, and the
+    For-you scoring above covers only people's own roles, so a job opened from All jobs was embedded while the
+    person waited: 20 such jobs took ~7 s on the server (scoring them once embedded: 0.4 s), 2026-12-16."""
+    from datetime import datetime, timedelta, timezone
+
+    with SessionLocal() as session:
+        if not session.scalar(select(UserProfile.user_id).where(UserProfile.user_id.is_not(None),
+                                                                UserProfile.resume_text != "").limit(1)):
+            return 0  # nobody has a resume: no score needs them
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+        ids = [r[0] for r in session.execute(
+            select(Job.id).where(Job.closed_at.is_(None), Job.is_repost.is_(False), Job.first_seen_at >= cutoff,
+                                 or_(Job.it_role.is_(None), Job.it_role != "other"))  # index-only (by_found_v2)
+            .order_by(Job.first_seen_at.desc()).limit(limit * 4))]
+        have: set[int] = set()
+        for i in range(0, len(ids), 500):
+            have |= {r[0] for r in session.execute(select(JobVector.job_id).where(JobVector.job_id.in_(ids[i:i + 500])))}
+        todo = [i for i in ids if i not in have][:limit]
+    done = 0
+    for start in range(0, len(todo), BATCH):
+        with SessionLocal() as session:
+            jobs = list(session.scalars(select(Job).where(Job.id.in_(todo[start:start + BATCH]))))
+            _vectors(session, jobs)
+            session.commit()
+            done += len(jobs)
+    if done:
+        log.info("Prepared embeddings for %d new IT jobs", done)
+    return done
+
+
 def refresh_in_background() -> None:
     """Start the scoring process unless it's already running (it picks up new work before it exits)."""
     lock = _try_lock()
@@ -369,6 +404,7 @@ def main() -> None:
             reembed_resumes(session)  # resumes embedded with their name and contact lines
         while refresh() > 0:  # again, for jobs found or a profile changed while scoring
             pass
+        prepare_vectors()  # then the newest IT jobs outside everyone's For you (All jobs, searches)
     finally:
         _release(lock)
 

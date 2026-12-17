@@ -138,7 +138,7 @@ def test_recruiter_links_without_hunter(client, monkeypatch):
     data = client.get(f"/api/jobs/{job['id']}/recruiters").json()
     assert data["hunter_configured"] is False and data["hunter"] is None
     assert any("linkedin.com/search/results/people" in link["url"] and "Acme" in link["url"] for link in data["links"])
-    looked_up = client.get(f"/api/jobs/{job['id']}/recruiters", params={"lookup": True}).json()
+    looked_up = client.post(f"/api/jobs/{job['id']}/recruiters").json()
     assert "HUNTER_API_KEY" in looked_up["hunter"]["error"]
 
 
@@ -269,6 +269,24 @@ def test_verify_closes_a_job_whose_apply_page_is_gone(client):
         resp = client.post(f"/api/jobs/{job['id']}/verify").json()
     assert resp["open"] is False and resp["closed_at"]
     assert job["id"] not in [j["id"] for j in client.get("/api/jobs").json()["items"]]
+
+
+def test_verify_answers_even_when_the_database_is_locked(client, monkeypatch):
+    import httpx
+    import respx
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
+
+    def locked(self):
+        raise OperationalError("COMMIT", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(Session, "commit", locked)
+    with respx.mock:
+        respx.get(job["url"]).mock(return_value=httpx.Response(404))
+        resp = client.post(f"/api/jobs/{job['id']}/verify")
+    assert resp.status_code == 200 and resp.json()["open"] is False and resp.json()["saved"] is False
 
 
 def test_job_list_reports_when_its_count_is_capped(client, monkeypatch):
@@ -771,6 +789,34 @@ def test_search_count_reads_the_id_index_not_job_rows(client, session):
     assert pages and all("FROM jobs INDEXED BY ix_jobs_id_feed" in st for st in pages)
 
 
+def test_broad_search_walks_the_sort_index_for_its_page(client, session, monkeypatch):
+    """A search with too many matches to start from walks the newest/posted sort index and stops after a page:
+    SQLite's own plan looked every match up by rowid and read its row ("software engineer" 5-11 s, with a hidden
+    state 138 s on the server, 2026-12-15)."""
+    from sqlalchemy import event
+
+    import app.db as db
+    from app import main as m
+
+    monkeypatch.setattr(m, "FTS_FIRST_MAX", 0)  # every search here counts as broad
+    sent = []
+
+    def grab(conn, cursor, statement, *args):
+        sent.append(statement)
+
+    event.listen(db.engine, "after_cursor_execute", grab)
+    try:
+        newest = client.get("/api/jobs", params={"q": "data analyst", "alert_roles_only": False, "sort": "newest"})
+        posted = client.get("/api/jobs", params={"q": "data analyst", "alert_roles_only": False, "sort": "posted"})
+    finally:
+        event.remove(db.engine, "after_cursor_execute", grab)
+    assert newest.status_code == posted.status_code == 200 and newest.json()["items"]
+    assert {j["id"] for j in newest.json()["items"]} == {j["id"] for j in posted.json()["items"]}
+    pages = [st for st in sent if "jobs_fts" in st and "ORDER BY" in st and "count_1" not in st]
+    assert any("INDEXED BY ix_jobs_by_found_v2" in st for st in pages)
+    assert any("INDEXED BY ix_jobs_by_listed_v2" in st for st in pages)
+
+
 def test_broad_search_in_a_state_reads_its_matches_once(client, session, monkeypatch, now):
     """A broad search in a state reads its full-text matches once, narrowed to the place, into a temp table, and
     takes the count and every tier from it ("tableau developer" in CA: related roles matched 475k jobs, read twice,
@@ -828,3 +874,17 @@ def test_narrowed_search_keeps_results_in_every_sort(client, session, monkeypatc
     after = client.get("/api/jobs", params={**params, "limit": 49}).json()
     assert before["items"] and after["total"] == before["total"]
     assert [j["id"] for j in after["items"]] == [j["id"] for j in before["items"]][:49]
+
+
+def test_role_suggestions_are_warmed_for_each_users_own_roles(client, session):
+    """The Roles bar asks with the person's own roles; warming only the combined list left each person's first
+    load after a restart counting from scratch (10 s)."""
+    from app import main
+    from app.models import UserPrefs
+
+    session.add(UserPrefs(user_id=None, include_keywords=["Data Analyst", "qa engineer"], exclude_keywords=[]))
+    session.commit()
+    main._suggestion_cache.clear()
+    main._warm_suggestions()
+    assert ("data analyst", "qa engineer") in main._suggestion_cache
+    assert not main._suggestions_refreshing

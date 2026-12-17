@@ -312,7 +312,25 @@ def check_disk(now: datetime) -> list[Check]:
             level = "fail" if age_h > BACKUP_MAX_HOURS else "ok"
             out.append(Check("backups", level, f"newest {backups[-1].name}, {age_h:.0f} h old "
                              f"({backups[-1].stat().st_size / 1024**3:.1f} GB); {len(backups)} kept"))
+        out.append(check_offsite(db.parent, now))
     return out
+
+
+def check_offsite(data, now: datetime) -> Check:
+    """The nightly backup's copy in Cloud Storage (deploy/freshjobs-backup.sh writes backups/offsite.json). Until a
+    bucket is set up it only says so: both copies above sit on the server's own disk."""
+    if not (data / "backup-bucket").exists():
+        return Check("off-site backup", "ok", "not set up yet: every backup is on the server's own disk")
+    try:
+        info = json.loads((data / "backups" / "offsite.json").read_text())
+    except (OSError, ValueError):
+        return Check("off-site backup", "warn", "set up, but no upload recorded yet (the nightly backup runs at 09:15 UTC)")
+    age_h = (now.timestamp() - info.get("at", 0)) / 3600
+    if not info.get("ok"):
+        return Check("off-site backup", "warn", f"the last upload failed {age_h:.0f} h ago: {info.get('error', '')[:200]}")
+    level = "warn" if age_h > BACKUP_MAX_HOURS else "ok"
+    return Check("off-site backup", level, f"{info.get('file')} uploaded {age_h:.0f} h ago "
+                 f"({info.get('bytes', 0) / 1024**3:.1f} GB in {info.get('seconds', 0)} s)")
 
 
 def check_memory() -> Check:
@@ -378,6 +396,27 @@ def _feed_sample(session) -> list:
         "c.name, c.slug, c.ats, j.baseline, j.listing_flag FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
         "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.us_eligible = 1 AND j.it_role IS NOT 'other' "
         "ORDER BY j.first_seen_at DESC LIMIT :n"), {"n": FEED_SAMPLE}).all()
+
+
+AI_LOW = 5  # requests left on the best model below which people's AI features (Ask, tailoring...) answer "busy"
+
+
+def check_ai_quota(now: datetime) -> Check:
+    """Groq's free daily requests (app/ai_budget.py): background jobs leave a reserve for people; warn when even
+    the best model is nearly out, since Ask, resume tailoring and outreach drafts then fail."""
+    from app import ai_budget
+
+    if not settings.groq_api_key:
+        return Check("AI quota", "skip", "no Groq key")
+    st = ai_budget.status(now)
+    if not st:
+        return Check("AI quota", "ok", "no Groq call recorded yet")
+    parts = [f"{m.split('/')[-1]} {v['left']}/{v['limit']} left (reserve {v['reserve']}; today "
+             + (", ".join(f"{k} {n}" for k, n in v["today"].items()) or "none") + ")" for m, v in st.items()]
+    best = max((v["left"] or 0) for v in st.values())
+    level = "warn" if best < AI_LOW else "ok"
+    return Check("AI quota", level, ("people's AI features are nearly out of free requests: " if level == "warn" else "")
+                 + "; ".join(parts), st)
 
 
 def check_feed_content(session) -> list[Check]:
@@ -820,6 +859,27 @@ def check_portal(previous: dict, now: datetime, force: bool) -> Check | None:
 
 # ---- running, saving and alerting ---------------------------------------------------------------------------------
 
+SPEED_P95_WARN = 3.0  # seconds: 95 of 100 API requests should answer faster than this
+SPEED_MIN_REQUESTS = 50  # fewer than this in the window is too few to judge
+
+
+def check_speed(now: datetime) -> Check:
+    """How fast people's pages answered: the API's own request times over the last 24 hours (app/api_timings.py).
+    Slowdowns used to be found only when the user noticed them (2026-12-16: first lists of 8-19 s after restarts)."""
+    try:
+        t = json.loads((data_dir() / "api_timings.json").read_text())
+    except (OSError, ValueError):
+        return Check("page speed", "skip", "no request times recorded yet")
+    since = datetime.fromtimestamp(t.get("since", now.timestamp()), timezone.utc)
+    hours = max(0.0, (now - since).total_seconds() / 3600)
+    worst = "; slowest: " + ", ".join(f"{s['seconds']}s {s['request'][:90]}" for s in t.get("slowest", [])[:3]) \
+        if t.get("slow") else ""
+    detail = (f"{t.get('count', 0):,} requests in the last {hours:.0f} h: half under {t.get('p50', 0)} s, 95% under "
+              f"{t.get('p95', 0)} s, {t.get('slow', 0)} over 3 s{worst}")
+    level = "warn" if t.get("count", 0) >= SPEED_MIN_REQUESTS and t.get("p95", 0) > SPEED_P95_WARN else "ok"
+    return Check("page speed", level, detail[:600], {"p95": t.get("p95"), "slow": t.get("slow")})
+
+
 def run_checks(previous: dict | None = None, force_portal: bool = False) -> list[Check]:
     from app.db import SessionLocal
 
@@ -844,6 +904,8 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)
     checks.append(check_memory())
+    checks.append(check_ai_quota(now))
+    checks.append(check_speed(now))
     checks.append(check_log_errors())
     portal = check_portal(previous, now, force_portal)
     if portal:

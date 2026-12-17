@@ -126,7 +126,8 @@ async def try_radancy(client, url: str, name: str) -> dict | None:
 CHECKS = {"phenom": try_phenom, "radancy": try_radancy}
 
 
-async def find(top: int, platform: str = "phenom", review: bool = True, rank: str = "all") -> None:
+async def find(top: int, platform: str = "phenom", review: bool = True, rank: str = "all",
+               workers: int = 1) -> None:
     main_file, out_file = results_file(platform), results_file(platform, review=review)
     main = json.loads(main_file.read_text()) if main_file.exists() else {}
     results = json.loads(out_file.read_text()) if out_file.exists() else {}
@@ -136,9 +137,15 @@ async def find(top: int, platform: str = "phenom", review: bool = True, rank: st
     check = CHECKS[platform]
     async with http_util.client(timeout=20, follow_redirects=True,
                                 headers={"User-Agent": http_util.bot_user_agent()}) as client:
-        for i, (name, workday_jobs) in enumerate(employers):
-            if name in results or name in main:
-                continue
+        # Each employer is its own website, so several can be checked at once; each site
+        # still gets one request at a time, PAUSE_SECONDS apart.
+        slots = asyncio.Semaphore(max(1, workers))
+
+        async def one(i: int, name: str, workday_jobs: int) -> None:
+            async with slots:
+                await check_one(i, name, workday_jobs)
+
+        async def check_one(i: int, name: str, workday_jobs: int) -> None:
             found = None
             for label in brand_variants(name)[:2]:
                 for prefix in PREFIXES[platform]:
@@ -153,6 +160,9 @@ async def find(top: int, platform: str = "phenom", review: bool = True, rank: st
                 results[name]["skip"] = "already tracked"
             out_file.write_text(json.dumps(results, indent=1))
             print(f"{i + 1}/{len(employers)} {name}: {results[name]}", flush=True)
+
+        await asyncio.gather(*(one(i, name, jobs) for i, (name, jobs) in enumerate(employers)
+                               if name not in results and name not in main))
     usable = [v for v in results.values() if v.get("us_jobs") and not v.get("skip")]
     print(f"done: {len(usable)} usable {platform} sites, {sum(v['us_jobs'] for v in usable):,} US jobs "
           f"(in {out_file.name})")
@@ -184,6 +194,7 @@ def main() -> None:
     f.add_argument("--platform", choices=PLATFORMS, default="phenom")
     f.add_argument("--no-review", action="store_true", help="write straight to the file the rollout reads")
     f.add_argument("--rank", choices=("all", "it"), default="all", help="it: employers with the most IT jobs first")
+    f.add_argument("--workers", type=int, default=1, help="employers checked at once (each its own site)")
     m = sub.add_parser("merge")
     m.add_argument("--platform", choices=PLATFORMS, default="phenom")
     a = sub.add_parser("add")
@@ -193,7 +204,8 @@ def main() -> None:
     args = ap.parse_args()
     if args.cmd == "find":
         t = time.time()
-        asyncio.run(find(args.top, args.platform, review=not args.no_review, rank=args.rank))
+        asyncio.run(find(args.top, args.platform, review=not args.no_review, rank=args.rank,
+                         workers=args.workers))
         print(f"{time.time() - t:.0f} s")
     elif args.cmd == "merge":
         merge(args.platform)

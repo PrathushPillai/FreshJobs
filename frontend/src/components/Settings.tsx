@@ -44,6 +44,8 @@ export default function Settings({ status, isAdmin }: { status: Status | undefin
       queryClient.setQueryData(['prefs'], data)
       queryClient.invalidateQueries({ queryKey: ['jobs'] })
       queryClient.invalidateQueries({ queryKey: ['alert-settings'] })
+      queryClient.invalidateQueries({ queryKey: ['role-suggestions'] })
+      queryClient.invalidateQueries({ queryKey: ['top-matches'] })
     },
   })
 

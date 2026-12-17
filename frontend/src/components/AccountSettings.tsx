@@ -50,6 +50,7 @@ export function AlertsCard() {
   const queryClient = useQueryClient()
   const settings = useQuery({ queryKey: ['alert-settings'], queryFn: api.alertSettings })
   const [preview, setPreview] = useState(false)
+  const [dragScore, setDragScore] = useState<number | null>(null) // the slider while it moves (saved on release)
   const save = useMutation({
     mutationFn: api.saveAlertSettings,
     onSuccess: (data) => queryClient.setQueryData(['alert-settings'], data),
@@ -114,17 +115,18 @@ export function AlertsCard() {
           <div>
             <p className="mb-1 flex items-baseline justify-between text-sm font-semibold text-slate-700">
               Only strong resume matches
-              <span className="font-display text-brand-700">{s.alert_min_score ? `${s.alert_min_score}%+` : 'Any'}</span>
+              <span className="font-display text-brand-700">{(dragScore ?? s.alert_min_score) ? `${dragScore ?? s.alert_min_score}%+` : 'Any'}</span>
             </p>
             <input
               type="range"
               min={0}
               max={90}
               step={5}
-              defaultValue={s.alert_min_score ?? 0}
-              onMouseUp={(e) => set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null })}
-              onKeyUp={(e) => set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null })}
-              onTouchEnd={(e) => set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null })}
+              value={dragScore ?? s.alert_min_score ?? 0}
+              onChange={(e) => setDragScore(Number(e.target.value))}
+              onMouseUp={(e) => { set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null }); setDragScore(null) }}
+              onKeyUp={(e) => { if (e.key.startsWith('Arrow') || ['Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) { set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null }); setDragScore(null) } }}
+              onTouchEnd={(e) => { set({ alert_min_score: Number((e.target as HTMLInputElement).value) || null }); setDragScore(null) }}
               className="w-full accent-brand-600"
               aria-label="Minimum resume match"
             />
@@ -214,6 +216,13 @@ export function PhoneNotificationsCard() {
   const queryClient = useQueryClient()
   const status = useQuery({ queryKey: ['push-status'], queryFn: api.pushStatus })
   const [endpoint, setEndpoint] = useState<string | null>(null)
+  const [endpointKey, setEndpointKey] = useState<string | null>(null)
+  useEffect(() => {
+    // the same short hash the server lists per device, so "On for this device" means this browser
+    if (!endpoint || !crypto?.subtle) return setEndpointKey(null)
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)).then((b) =>
+      setEndpointKey([...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 16)))
+  }, [endpoint])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
@@ -283,7 +292,7 @@ export function PhoneNotificationsCard() {
   }
 
   if (!s) return <Card icon="📱" title="Phone notifications"><div className="skeleton h-20" /></Card>
-  const here = !!endpoint && s.devices.length > 0
+  const here = !!endpointKey && s.devices.some((d) => d.endpoint_key === endpointKey)
   const on = s.push_alerts && s.devices.length > 0
 
   return (
@@ -426,5 +435,112 @@ function DeleteAccount() {
         <button onClick={() => setOpen(true)} className="mt-3 rounded-full bg-white px-4 py-2 text-sm font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50">Delete my account…</button>
       )}
     </div>
+  )
+}
+
+const REASON_LABELS: Record<string, string> = {
+  not_interested: 'Not interested',
+  not_a_fit: 'Not a fit',
+  not_it: 'Not an IT job',
+  location: 'Wrong location',
+  seniority: 'Wrong level',
+  applied: 'Applied elsewhere',
+  spam: 'Spam or fake',
+  closed: 'Closed',
+}
+
+/** Jobs and employers the user removed from their feed, with Restore. */
+export function RemovedJobsCard() {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const { data } = useQuery({ queryKey: ['hidden'], queryFn: api.hidden, enabled: open })
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['hidden'] })
+    void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+  }
+  const restoreJob = useMutation({ mutationFn: (id: number) => api.unhideJob(id), onSuccess: refresh })
+  const restoreEmployer = useMutation({ mutationFn: (key: string) => api.unhideEmployer(key), onSuccess: refresh })
+  const dropRule = useMutation({ mutationFn: ({ kind, value }: { kind: string; value: string }) => api.dropFeedRule(kind, value), onSuccess: refresh })
+  const learned = data?.learned
+  return (
+    <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between text-left">
+        <span>
+          <span className="font-display text-lg font-bold text-slate-900">Removed jobs</span>
+          <span className="ml-2 text-sm text-slate-500">Jobs and employers you took out of your feed. Bring any back here.</span>
+        </span>
+        <span className="text-sm text-brand-700">{open ? 'Close' : 'Show'}</span>
+      </button>
+      {open && data && (
+        <div className="mt-4 space-y-4 text-sm">
+          {learned && (learned.states.length > 0 || learned.hide_senior) && (
+            <div>
+              <p className="font-semibold text-slate-800">Learned from your removals</p>
+              <p className="text-xs text-slate-500">Rules you accepted after removing similar jobs. Remote jobs still show.</p>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                {learned.states.map((st) => (
+                  <span key={st.code} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-700">
+                    No jobs in {st.name}
+                    <button onClick={() => dropRule.mutate({ kind: 'state', value: st.code })} className="text-slate-400 hover:text-rose-600" aria-label={`Show jobs in ${st.name} again`}>
+                      ✕
+                    </button>
+                  </span>
+                ))}
+                {learned.hide_senior && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-700">
+                    No senior roles
+                    <button onClick={() => dropRule.mutate({ kind: 'level', value: 'senior' })} className="text-slate-400 hover:text-rose-600" aria-label="Show senior roles again">
+                      ✕
+                    </button>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+          <div>
+            <p className="font-semibold text-slate-800">Employers ({data.employers.length})</p>
+            {data.employers.length === 0 ? (
+              <p className="text-slate-500">None.</p>
+            ) : (
+              <ul className="mt-1 divide-y divide-slate-100">
+                {data.employers.map((e) => (
+                  <li key={e.key} className="flex items-center justify-between gap-2 py-1.5">
+                    <span>
+                      {e.name || e.key} <span className="text-slate-400">· {e.open_jobs} open jobs hidden</span>
+                    </span>
+                    <button onClick={() => restoreEmployer.mutate(e.key)} className="text-xs font-semibold text-brand-700 hover:underline">
+                      Restore
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <p className="font-semibold text-slate-800">Jobs ({data.jobs.length})</p>
+            {data.jobs.length === 0 ? (
+              <p className="text-slate-500">None.</p>
+            ) : (
+              <ul className="mt-1 max-h-96 divide-y divide-slate-100 overflow-y-auto">
+                {data.jobs.map((j) => (
+                  <li key={j.job_id} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="min-w-0">
+                      <span className="block truncate text-slate-800">{j.title}</span>
+                      <span className="text-xs text-slate-400">
+                        {j.company} · {REASON_LABELS[j.reason] ?? j.reason}
+                        {j.closed && ' · closed'}
+                      </span>
+                    </span>
+                    <button onClick={() => restoreJob.mutate(j.job_id)} className="shrink-0 text-xs font-semibold text-brand-700 hover:underline">
+                      Restore
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
   )
 }

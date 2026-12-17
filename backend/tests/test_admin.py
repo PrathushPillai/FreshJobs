@@ -166,10 +166,10 @@ def test_recruiter_lookups_are_limited_per_user(session, sent, monkeypatch):
         sign_up(admin, "admin@example.test")
         sign_up(user, "user@example.test")
         for _ in range(main.HUNTER_LOOKUPS_PER_DAY):
-            assert user.get(f"/api/jobs/{job_id}/recruiters", params={"lookup": True}).status_code == 200
-        assert user.get(f"/api/jobs/{job_id}/recruiters", params={"lookup": True}).status_code == 429
+            assert user.post(f"/api/jobs/{job_id}/recruiters").status_code == 200
+        assert user.post(f"/api/jobs/{job_id}/recruiters").status_code == 429
         assert user.get(f"/api/jobs/{job_id}/recruiters").status_code == 200  # the search links still work
-        assert admin.get(f"/api/jobs/{job_id}/recruiters", params={"lookup": True}).status_code == 200  # no limit
+        assert admin.post(f"/api/jobs/{job_id}/recruiters").status_code == 200  # no limit
         assert admin.get("/api/admin/overview").json()["recruiter_lookups_24h"] == main.HUNTER_LOOKUPS_PER_DAY + 1
 
 

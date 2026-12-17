@@ -188,3 +188,39 @@ def test_slug_names_drop_a_portal_address_prefix_and_old_names_still_count_as_co
     assert name_from_slug("careersource") == "Careersource"  # a word, not a prefix
     old = Company(ats="icims", slug="external-careers-friedkin.icims.com", name="External Careers Friedkin")
     assert needs_name(old)
+
+
+def test_a_board_is_named_from_its_own_postings_or_camelcase_slug():
+    """Boards whose own page named nothing kept their slug ("Morristechnology", "Stlouiscountymo") (2026-12-16)."""
+    morris = co("Morristechnology", "bamboohr", "morristechnology")
+    assert sn.name_in_text(morris, ["Join Morris Technology, a leader in morris technology parts."]) == \
+        "Morris Technology"
+    county = co("Stlouiscountymo", "workday", "stlouiscountymo|wd108|OpportunityCentral")
+    assert sn.name_in_text(county, ["St. Louis County is hiring an IT analyst."]) == "St. Louis County"
+    armstrong = co("Armstrongfluidtechnology", "bamboohr", "armstrongfluidtechnology")
+    assert sn.name_in_text(armstrong, ["We are Armstrong Fluid Technology."]) == "Armstrong Fluid Technology"
+    nooks = co("Nooks", "greenhouse", "nooks")
+    assert sn.name_in_text(nooks, ["Nooks' mission is calls."]) == "Nooks"
+    assert sn.name_in_text(co("Pilgrims", "jobvite", "pilgrims"), ["Pilgrim's is hiring."]) == "Pilgrim's"
+    washington = co("Washingtonco", "bamboohr", "washingtonco")
+    assert sn.name_in_text(washington, ["Washington is a state."]) is None  # "co" here is a county
+    assert sn.name_in_text(morris, ["morris technology in lower case is ordinary text"]) is None
+    assert sn.camel_name(co("Northwesternmedicine", "smartrecruiters", "NorthwesternMedicine")) == \
+        "Northwestern Medicine"
+    assert sn.camel_name(co("X", "smartrecruiters", "UniversityOfMarylandMedicalSystem")) == \
+        "University of Maryland Medical System"
+    assert sn.camel_name(co("Avaloq1", "smartrecruiters", "Avaloq1")) is None
+    assert sn.camel_name(co("Outsurance", "smartrecruiters", "OUTsurance")) is None  # a capital run: ambiguous
+    assert sn.camel_name(co("Gptzero", "ashby", "GPTZero")) is None
+
+
+def test_name_from_own_jobs_renames_once(session):
+    c = co("Morristechnology", "bamboohr", "morristechnology")
+    session.add(c)
+    session.flush()
+    session.add(Job(company_id=c.id, external_id="1", title="IT Analyst", url="https://x/1", company_key="morristechnology",
+                    fingerprint="f1", description="Morris Technology builds parts. " * 10, described=True))
+    session.commit()
+    out = sn.name_from_own_jobs(session)
+    assert out["renamed"] == 1 and session.get(Company, c.id).name == "Morris Technology"
+    assert sn.name_from_own_jobs(session)["tried"] == 0  # each board is tried once

@@ -7,6 +7,9 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from app.config import settings
 
 is_sqlite = settings.database_url.startswith("sqlite")
+# The biggest integer SQLite (and Postgres bigint) stores: a bigger id or number in a request can't match
+# anything, and binding it raised OverflowError (a 500), so request fields that reach a query are bounded by it.
+INT64_MAX = 2**63 - 1
 # 40 connections: three polling lanes, background refreshes and the API's worker threads all hold one at
 # once. With the default 15, slow requests used them all up and the rest of the site waited for one.
 engine = create_engine(
@@ -60,6 +63,31 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 class Base(DeclarativeBase):
     pass
+
+
+CHECKPOINT_WAIT_MS = 1000  # how long a WAL reset may wait for readers before giving up until the next poll
+BUSY_TIMEOUT_MS = 120_000  # the engine's own timeout (connect_args), restored afterwards
+
+
+def checkpoint() -> str:
+    """Fold the WAL back into the database without ever stalling writers.
+
+    A plain wal_checkpoint(TRUNCATE) waits, through the busy handler, for every reader to finish, and holds the
+    writer lock while it waits: with the 120 s busy timeout, one long read (a cold search, a script) froze every
+    save in every lane and the API for up to two minutes (2026-12-16: a job panel and seven score requests all
+    finished at the same instant after 104 s; fast-lane polls spent 424 of 521 s in commits). So: a PASSIVE
+    checkpoint (copies what it can, never waits), then TRUNCATE with a 1 s wait, which resets the file when no
+    reader is in the way and otherwise leaves it for the next poll. Returns which step finished."""
+    if not is_sqlite:
+        return "not sqlite"
+    with engine.connect() as conn:
+        conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
+        conn.exec_driver_sql(f"PRAGMA busy_timeout={CHECKPOINT_WAIT_MS}")
+        try:
+            busy = conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").first()[0]
+        finally:
+            conn.exec_driver_sql(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    return "passive" if busy else "truncated"
 
 
 def init_db() -> None:

@@ -174,6 +174,14 @@ export function OutreachPanel({ jobId, emailLookup }: { jobId: number; emailLook
     },
   })
   const d = info.data
+  if (info.isError) {
+    return (
+      <div className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-800 ring-1 ring-rose-200">
+        Couldn't load this tab: {(info.error as Error).message}{' '}
+        <button onClick={() => void info.refetch()} className="font-semibold underline">Try again</button>
+      </div>
+    )
+  }
   if (!d) return <div className="skeleton h-40" />
   const day = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
@@ -205,7 +213,7 @@ export function OutreachPanel({ jobId, emailLookup }: { jobId: number; emailLook
         </div>
         <div className="space-y-2">
           <p className="text-sm font-semibold text-slate-800">People posting about it now</p>
-          <LiveNow d={live.data} />
+          {live.isError ? <p className="text-xs text-slate-500">Couldn't look for posts right now. Try again later.</p> : <LiveNow d={live.data} />}
         </div>
         <details className="rounded-2xl bg-brand-50/60 p-3 ring-1 ring-brand-100">
           <summary className="cursor-pointer text-sm font-semibold text-brand-800">How to get the most out of it</summary>

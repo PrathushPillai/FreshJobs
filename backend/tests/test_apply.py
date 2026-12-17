@@ -87,6 +87,8 @@ def test_defaults_from_resume_and_profile_and_what_is_missing():
     assert (d["authorized_us"], d["sponsorship_now"], d["sponsorship_future"]) == ("yes", "no", "yes")
     assert d["visa_status"] == "F-1 STEM OPT" and d["opt_end"] == "2027-06-30" and d["gender"] == aa.DECLINE
     assert d["linkedin"].startswith("https://") and d["school"].startswith("Northeastern")
+    glued = aa.clean(aa.defaults(None, {"contact": {"name": "JordanLee"}}, ""))
+    assert (glued["first_name"], glued["last_name"]) == ("Jordan", "Lee")
     assert aa.missing(aa.clean({"first_name": "J"})) == ["Last name", "Email", "Phone",
                                                          "Are you legally authorized to work in the US?",
                                                          "Will you need sponsorship in the future (e.g. H-1B)?"]
@@ -232,6 +234,8 @@ def test_api_flow_answers_prepare_apply_and_the_extension(client, session, monke
 
     r = client.get(f"/api/apply/picks/{p['id']}/resume")
     assert r.status_code == 200 and r.content[:2] == b"PK"
+    r = client.get(f"/api/apply/picks/{p['id']}/resume", params={"format": "pdf"})
+    assert r.status_code == 200 and r.content[:5] == b"%PDF-" and r.headers["content-type"] == "application/pdf"
 
     # The extension: its own key, never the cookie.
     assert client.get("/api/ext/queue").status_code == 401
@@ -282,3 +286,125 @@ def test_skip_add_and_applied_by_hand(client, session, monkeypatch):  # noqa: F8
     app_ = session.query(Application).filter(Application.job_id == job.id).one()
     assert app_.status == "applied" and app_.follow_up_on - date.today() <= timedelta(days=8)
     assert client.post("/api/apply/picks/99999/skip", json={"reason": "x"}).status_code == 404
+
+
+def test_can_you_work_without_sponsorship_is_answered_the_right_way_round():
+    """"Authorized to work WITHOUT sponsorship?" / "permanent work authorization?" mean "do you never need it":
+    someone on OPT who will need sponsorship answers No (they were answered Yes before 2026-12-15)."""
+    from app.apply_answers import answer
+
+    opt = {"authorized_us": "yes", "sponsorship_now": "no", "sponsorship_future": "yes", "visa_status": "F-1 OPT"}
+    gc = {"authorized_us": "yes", "sponsorship_now": "no", "sponsorship_future": "no", "visa_status": "Green card"}
+    yn = ["Yes", "No"]
+    for label in ("Are you legally authorized to work in the United States without sponsorship?",
+                  "Are you authorized to work in the US without the need for employer sponsorship now or in the future?",
+                  "Will you be able to work in the US without visa sponsorship?",
+                  "Are you able to work for any employer in the US without restriction?"):
+        got = answer(label, "choice", yn, opt)
+        assert got["value"] == "No" and got["heads_up"], label
+        assert answer(label, "choice", yn, gc)["value"] == "Yes", label
+    assert answer("Do you have permanent work authorization to work in the U.S?", "text", [], opt)["value"] == "No"
+    # questions about needing it keep their meaning, "without" or not
+    assert answer("Will you require visa sponsorship to work in the US without restriction?", "choice", yn, opt)["value"] == "Yes"
+    assert answer("Do you require sponsorship to work in the United States?", "choice", yn, opt)["value"] == "Yes"
+    assert answer("Are you legally authorized to work in the United States?", "choice", yn, opt)["value"] == "Yes"
+    # another country's work authorization is the user's to answer
+    got = answer("Are you authorized to work in Canada without sponsorship?", "choice", yn, opt)
+    assert got["value"] == "" and got["heads_up"]
+    assert answer("Will you require sponsorship to work in the UK?", "choice", yn, opt)["value"] == ""
+
+
+def test_greenhouse_city_search_and_decline_spellings():
+    from app.apply_answers import answer
+
+    a = {"city": "Boston", "state": "MA", "gender": "Decline to self-identify"}
+    assert answer("Location (City)", "choice", [], a)["value"] == "Boston, MA"
+    assert answer("Gender", "choice", ["Male", "Female", "Decline To Self Identify"], a)["value"] == "Decline To Self Identify"
+    assert answer("Are you Hispanic/Latino?", "choice", ["Yes", "No", "Decline To Self Identify"], {})["value"] == "Decline To Self Identify"
+
+
+def test_real_form_wordings_from_241_greenhouse_forms():
+    """Wordings read on 241 live Greenhouse forms on 2026-12-15 that were answered wrong or left blank."""
+    from app.apply_answers import answer
+
+    opt = {"authorized_us": "yes", "sponsorship_now": "no", "sponsorship_future": "yes", "visa_status": "F-1 OPT",
+           "city": "Boston", "state": "MA", "degree": "Master's", "first_name": "Test", "last_name": "Person"}
+    yn = ["Yes", "No"]
+    ask = lambda label, options=yn: answer(label, "choice" if options else "text", options, opt)["value"]  # noqa: E731
+    assert ask("Are you legally authorized to work in the United States without employer support or sponsorship?") == "No"
+    assert ask("Are you legally authorized to work in the United States without current or future sponsorship or transfer of sponsorship?") == "No"
+    assert ask("Will you now or in the future require sponsorship for employment visa status (e.g. H-1B visa status)? "
+               "You must be work authorized in the United States without the need for employer sponsorship.") == "Yes"
+    assert ask("Will you now or in the future require an employment Visa to work in the US?") == "Yes"
+    assert ask("If you need sponsorship, are you currently in a period of Optional Practical Training (OPT)?") == "Yes"
+    assert ask("Can you provide the necessary documentation to prove that you are a U.S. citizen, permanent resident, "
+               "or a foreign national with authorization to work in the United States?") == "Yes"
+    # whose citizenship it is is the person's to say; where they live is known
+    assert ask("Please indicate whether you are either a citizen or resident of any of the following countries: Cuba, Iran, North Korea, Syria") == ""
+    assert ask("Are you located in Cuba, Iran, North Korea or Syria?") == "No"
+    # whole-statement options
+    assert ask("Please select the statement that best describes your current work authorization status:", [
+        "I am authorized to work in this country and will never require employer sponsorship.",
+        "I am authorized to work in this country but will require employer sponsorship in the future.",
+        "I currently require employer sponsorship to work in this country.",
+        "I am not authorized to work in this country."]) == "I am authorized to work in this country but will require employer sponsorship in the future."
+    assert ask("Sponsorship for immigration-related work visas is not available for this position.", [
+        "I am currently authorized to work in the United States on a full-time basis and will not require sponsorship for a visa now or anytime in the future.",
+        "I will require sponsorship now and/or in the future."]) == "I will require sponsorship now and/or in the future."
+    # status lists without the person's own status
+    assert ask("Please select your work authorization status from the list below.",
+               ["US Citizen", "Green Card / Permanent Resident", "H1B Visa", "Visa, other"]) == "Visa, other"
+    assert ask("Citizenship Status", ["1) U.S. citizen or national of the United States", "2) U.S. lawful permanent resident",
+                                      "6) Other (please explain)"]) == "6) Other (please explain)"
+    assert ask("U.S. Export Control laws require that access be limited to U.S. Persons",
+               ["US Citizen", "Lawful Permanent Resident", "Protected Person", "None"]) == "None"
+    # where you live, education, names
+    assert ask("In which state do you currently reside?", ["Massachusetts", "New York"]) == "Massachusetts"
+    assert ask("Where are you currently located?", []) == "Boston, MA"
+    assert ask("What is your highest completed level of education?", ["Bachelor's Degree", "Master's Degree"]) == "Master's Degree"
+    assert ask("Full Legal Name", []) == "Test Person"
+    assert ask("What is your country of legal residence?", ["United States", "Canada"]) == "United States"
+
+
+def test_negated_need_permanent_basis_and_support_wordings():
+    """From the review of 2026-12-15: questions where Yes means "I need no sponsorship", answered No for someone
+    who will need it; a note after the question doesn't change it."""
+    a = {"authorized_us": "Yes", "sponsorship_now": "No", "sponsorship_future": "Yes", "visa_status": "F-1 OPT"}
+    for q in ("Are you authorized to work in the US and do not require sponsorship?",
+              "Are you legally authorized to work in the United States, and not require visa sponsorship?",
+              "Are you currently authorized to work in the U.S. and will you not require sponsorship now or in the future?",
+              "Do you possess work authorization that does not require sponsorship?",
+              "Do you have authorization to work in the US that does not depend on employer sponsorship?",
+              "Are you authorized to work in the United States on a permanent basis?",
+              "Are you authorized to work in the US without employer support?"):
+        assert aa.answer(q, "choice", YN, a)["value"] == "No", q
+    assert aa.answer("Will you now or in the future require sponsorship? (If you do not need sponsorship, select No)",
+                     "choice", YN, a)["value"] == "Yes"
+    assert aa.answer("Are you authorized to work in the US? We do not sponsor.", "choice", YN, a)["value"] == "Yes"
+
+
+def test_workday_and_icims_picks_open_their_application_and_are_never_hands_off():
+    from types import SimpleNamespace as NS
+
+    from app import apply_api, apply_queue
+
+    wd = NS(ats="workday", slug="axiom|wd5|External_Career_Site")
+    job = NS(external_id="JR100891", url="https://axiomspace.wd5.myworkdayjobs.com/External_Career_Site/job/Houston/Electrical-Engineer-IV_JR100891")
+    assert apply_queue.apply_url(job, wd).endswith("_JR100891/apply")
+    assert apply_queue.autofill(wd) and apply_queue.autofill(NS(ats="icims"))
+    assert "workday" not in apply_queue.HANDS_OFF_ATS and "icims" not in apply_queue.HANDS_OFF_ATS
+    ic = NS(ats="icims", slug="careers-buspatrol")
+    ijob = NS(external_id="1922", url="https://careers-buspatrol.icims.com/jobs/1922/director/job")
+    assert apply_queue.apply_url(ijob, ic) == ijob.url
+    # the requisition id from any page of the Workday flow
+    assert apply_api.workday_req_id(job.url + "/apply/applyManually?source=x") == "JR100891"
+    assert apply_api.workday_req_id("https://x.wd1.myworkdayjobs.com/en-US/Site/job/Remote-USA/Data_Engineer_R-123/apply") == "R-123"
+    assert apply_api.workday_req_id("https://example.com/job/a_b") is None
+
+
+def test_an_address_forms_city_field_gets_the_city_alone():
+    from app import apply_answers as aa
+
+    a = {"city": "Boston", "state": "MA"}
+    assert aa.answer("City", "text", [], a)["value"] == "Boston"  # Workday's address step has its own State field
+    assert aa.answer("Location (City)", "text", [], a)["value"] == "Boston, MA"

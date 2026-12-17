@@ -177,6 +177,8 @@ export interface JobDetail extends Job {
   /** LinkedIn post search: "hiring" + this role + this company, past month (a link only). */
   hiring_posts_url: string
   /** The AI visa reader's verdict (backend pipeline/visa_reader.py), with the sentence it relied on. */
+  /** Set when the user removed this job (or its employer) from their feed. */
+  removed?: { reason: string; employer: boolean } | null
   visa_ai?: {
     sponsorship: 'yes' | 'no' | 'unclear' | 'not_mentioned'
     opt_cpt: 'welcome' | 'excluded' | 'not_mentioned'
@@ -323,6 +325,7 @@ export interface AdminOverview {
   recruiter_lookups_24h: number
   last_poll: { finished_at: string | null; sources: number | null; errors: number | null; new_jobs: number | null } | null
   problems: AdminEvent[]
+  reports?: AdminEvent[]
 }
 
 export interface AdminUser {
@@ -590,12 +593,12 @@ export interface ResumeFit {
   tailorings_left: number | null
 }
 
-/** Download an ATS-friendly .docx of the given sections; returns how many facts a parser would lose (0 = none). */
-export async function downloadResumeDocx(resume: ResumeSections, filename = ''): Promise<number> {
-  const res = await fetch('/api/resume/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resume, filename }) })
+/** Download an ATS-friendly Word or PDF file of the given sections; returns how many facts a parser would lose (0 = none). */
+export async function downloadResumeDocx(resume: ResumeSections, filename = '', format: 'docx' | 'pdf' = 'docx'): Promise<number> {
+  const res = await fetch('/api/resume/docx', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resume, filename, format }) })
   if (!res.ok) throw new Error('The file could not be made. Try again.')
   const blob = await res.blob()
-  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'Resume.docx'
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `Resume.${format}`
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -645,6 +648,25 @@ function toParams(query: object): URLSearchParams {
   return params
 }
 
+export type SourceLink = { label: string; url: string }
+export type WarnNoticeOut = {
+  state: string; state_name: string; employer: string; notice_date: string | null; effective_date: string | null
+  employees: number; sites: string[]; kind: string; source_url: string
+}
+export type CompanyReport = {
+  employer: string
+  layoffs: { notices: WarnNoticeOut[]; states: { state: string; name: string; url: string; notices: number }[]; note: string }
+  h1b: {
+    filings: number; employers: string[]; sources: SourceLink[]
+    role: { title: string; filings: number; median_wage: number | null; low_wage: number | null; high_wage: number | null } | null
+    uscis_years: { fiscal_year: number; new_approvals: number; new_denials: number; approvals: number; denials: number }[]
+  }
+  everify: { status: 'yes' | 'ended' | 'not_found'; since: string | null; ended: string | null; name: string | null; source: SourceLink }
+  reviews: SourceLink[]
+  flags: { level: 'warn' | 'info' | 'ok'; text: string; source: SourceLink | null }[]
+  questions: string[]
+}
+
 export const api = {
   /** Scores for jobs a list showed without one (scored on the server now). */
   matches: (ids: number[]) => request<Record<string, MatchBrief>>(`/api/matches?${toParams({ ids })}`),
@@ -657,7 +679,9 @@ export const api = {
   /** "This is an IT job": show a job hidden as non-IT again, and tell the rules they were wrong. */
   markIt: (id: number) => request<{ id: number; it_role: string }>(`/api/jobs/${id}/it-role`, { method: 'POST' }),
   recruiters: (id: number, lookup = false, refresh = false) =>
-    request<RecruiterInfo>(`/api/jobs/${id}/recruiters?${toParams({ lookup, refresh })}`),
+    lookup
+      ? request<RecruiterInfo>(`/api/jobs/${id}/recruiters?${toParams({ refresh })}`, { method: 'POST' })
+      : request<RecruiterInfo>(`/api/jobs/${id}/recruiters`),
   locationFacets: (country?: string, state?: string) =>
     request<{ countries: Facet[]; states: Facet[]; cities: Facet[] }>(`/api/facets/locations?${toParams({ country, state })}`),
   applications: () => request<Application[]>('/api/applications'),
@@ -728,12 +752,25 @@ export const api = {
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
   outreach: (id: number) => request<OutreachInfo>(`/api/jobs/${id}/outreach`),
   livePosts: (id: number) => request<LivePosts>(`/api/jobs/${id}/outreach/live`),
+  companyReport: (id: number) => request<CompanyReport>(`/api/jobs/${id}/company-report`),
   outreachDrafts: (id: number) => request<{ drafts: OutreachDrafts; drafts_left: number | null }>(`/api/jobs/${id}/outreach/drafts`, { method: 'POST' }),
   reachedOut: (id: number, how: string, contact: string) =>
     request<{ reached_out_on: string; follow_up_on: string; application_id: number }>(`/api/jobs/${id}/outreach/reached`, {
       method: 'POST',
       body: JSON.stringify({ how, contact }),
     }),
+  hideJob: (id: number, reason: string, employer = false) =>
+    request<{ job_id: number; reason: string; employer: boolean; company: string; tracked: boolean; hidden_same_title?: number; suggest: FeedRuleSuggestion | null }>(`/api/jobs/${id}/hide`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, employer }),
+    }),
+  unhideJob: (id: number) => request<{ restored: boolean }>(`/api/jobs/${id}/hide`, { method: 'DELETE' }),
+  hidden: () => request<HiddenList>('/api/hidden'),
+  addFeedRule: (kind: string, value: string) =>
+    request<{ kind: string; value: string; learned: LearnedRules }>('/api/feed-rules', { method: 'POST', body: JSON.stringify({ kind, value }) }),
+  dropFeedRule: (kind: string, value: string) =>
+    request<{ learned: LearnedRules }>(`/api/feed-rules/${kind}/${encodeURIComponent(value)}`, { method: 'DELETE' }),
+  unhideEmployer: (key: string) => request<{ restored: boolean }>(`/api/hidden/employers/${encodeURIComponent(key)}`, { method: 'DELETE' }),
   applyToday: () => request<ApplyToday>('/api/apply/today'),
   applyPrepare: () => request<{ started: boolean; progress: ApplyProgress | null }>('/api/apply/prepare', { method: 'POST' }),
   applyAdd: (jobId: number) => request<ApplyPick>('/api/apply/picks', { method: 'POST', body: JSON.stringify({ job_id: jobId }) }),
@@ -798,6 +835,27 @@ export interface LivePosts {
     founders: { name: string; role: string; linkedin: string | null; twitter: string | null }[]
   } | null
   bluesky: LivePost[]
+}
+
+export interface HiddenList {
+  jobs: { job_id: number; reason: string; at: string; title: string; company: string; closed: boolean }[]
+  employers: { key: string; name: string; at: string; open_jobs: number }[]
+  total_jobs: number
+  learned: LearnedRules
+}
+
+/** A rule offered after a repeated removal reason: leave a state out, hide senior roles, or a role out of For you. */
+export interface FeedRuleSuggestion {
+  kind: 'state' | 'level' | 'title'
+  value: string
+  label: string
+  text: string
+  count: number
+}
+
+export interface LearnedRules {
+  states: { code: string; name: string }[]
+  hide_senior: boolean
 }
 
 export interface ApplyQuestion {
@@ -924,6 +982,7 @@ export interface PushDevice {
   created_at: string
   last_ok_at: string | null
   endpoint_host: string | null
+  endpoint_key?: string
 }
 
 export interface PushStatus {
