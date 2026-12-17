@@ -312,7 +312,25 @@ def check_disk(now: datetime) -> list[Check]:
             level = "fail" if age_h > BACKUP_MAX_HOURS else "ok"
             out.append(Check("backups", level, f"newest {backups[-1].name}, {age_h:.0f} h old "
                              f"({backups[-1].stat().st_size / 1024**3:.1f} GB); {len(backups)} kept"))
+        out.append(check_offsite(db.parent, now))
     return out
+
+
+def check_offsite(data, now: datetime) -> Check:
+    """The nightly backup's copy in Cloud Storage (deploy/freshjobs-backup.sh writes backups/offsite.json). Until a
+    bucket is set up it only says so: both copies above sit on the server's own disk."""
+    if not (data / "backup-bucket").exists():
+        return Check("off-site backup", "ok", "not set up yet: every backup is on the server's own disk")
+    try:
+        info = json.loads((data / "backups" / "offsite.json").read_text())
+    except (OSError, ValueError):
+        return Check("off-site backup", "warn", "set up, but no upload recorded yet (the nightly backup runs at 09:15 UTC)")
+    age_h = (now.timestamp() - info.get("at", 0)) / 3600
+    if not info.get("ok"):
+        return Check("off-site backup", "warn", f"the last upload failed {age_h:.0f} h ago: {info.get('error', '')[:200]}")
+    level = "warn" if age_h > BACKUP_MAX_HOURS else "ok"
+    return Check("off-site backup", level, f"{info.get('file')} uploaded {age_h:.0f} h ago "
+                 f"({info.get('bytes', 0) / 1024**3:.1f} GB in {info.get('seconds', 0)} s)")
 
 
 def check_memory() -> Check:

@@ -1,0 +1,52 @@
+# Checks the site from outside every 15 minutes. The health monitor runs on the server itself, so it can't report
+# the server being down; this can: a failed run is emailed to the repository owner by GitHub.
+# The address comes from the repository secret SITE_URL (never written in this public repo; GitHub masks it in logs).
+# Scheduled workflows run only from the default branch.
+name: uptime
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Site and API answer, and polling is alive
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["SITE_URL"].rstrip("/")
+          if not base:
+              sys.exit("the SITE_URL secret is not set")
+
+          def get(path):
+              last = None
+              for attempt in range(3):  # one slow answer or a blip isn't an outage
+                  try:
+                      with urllib.request.urlopen(base + path, timeout=30) as r:
+                          return r.status, r.read()
+                  except Exception as e:  # noqa: BLE001
+                      last = e
+                      time.sleep(20)
+              sys.exit(f"{path} failed three times: {type(last).__name__}")
+
+          status, _ = get("/")
+          if status != 200:
+              sys.exit(f"the page answered {status}")
+          status, body = get("/api/status")
+          if status != 200:
+              sys.exit(f"the API answered {status}")
+          finished = (json.loads(body).get("last_poll") or {}).get("finished_at")
+          if finished:
+              age = (datetime.now(timezone.utc) - datetime.fromisoformat(finished)).total_seconds() / 60
+              print(f"last poll finished {age:.0f} min ago")
+              if age > 60:
+                  sys.exit(f"no poll has finished for {age:.0f} minutes")
+          print("ok")
+          PY

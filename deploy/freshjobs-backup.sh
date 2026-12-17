@@ -38,3 +38,21 @@ fi
 $NICE gzip -1 -c "$OUT" > "$OUT.gz.part" && mv "$OUT.gz.part" "$OUT.gz" && rm -f "$OUT" "$OUT-shm" "$OUT-wal" "$OUT-journal"
 ls -1t "$DATA"/backups/jobs-*.db.gz | tail -n +3 | xargs -r rm --
 echo "backup $OUT.gz $(du -h "$OUT.gz" | cut -f1) in $(( ($(date +%s) - started) / 60 )) min"
+
+# Off-site copy (2026-12-16): the newest backup goes to a Cloud Storage bucket, overwriting one object so the bucket
+# holds a single copy (inside Google's free 5 GB; the bucket is made without soft delete, which would bill every
+# overwritten copy for 7 days). Set up by writing the bucket's gs:// address to $DATA/backup-bucket; the VM's
+# account needs write access to it. Its result goes to backups/offsite.json for the health check.
+if [ -s "$DATA/backup-bucket" ]; then
+  BUCKET=$(tr -d ' \n' < "$DATA/backup-bucket")
+  up_started=$(date +%s)
+  if $NICE /snap/bin/gcloud storage cp --quiet "$OUT.gz" "$BUCKET/jobs-latest.db.gz" 2>"$DATA/backups/offsite.err"; then
+    printf '{"ok": true, "at": %s, "file": "%s", "bytes": %s, "seconds": %s}\n' "$(date +%s)" "$(basename "$OUT.gz")" \
+      "$(stat -c %s "$OUT.gz")" "$(( $(date +%s) - up_started ))" > "$DATA/backups/offsite.json"
+    echo "off-site copy uploaded in $(( $(date +%s) - up_started )) s"
+  else
+    printf '{"ok": false, "at": %s, "error": "%s"}\n' "$(date +%s)" \
+      "$(tail -c 300 "$DATA/backups/offsite.err" | tr -d '"\\' | tr '\n' ' ')" > "$DATA/backups/offsite.json"
+    echo "off-site upload failed (see $DATA/backups/offsite.err)" >&2
+  fi
+fi
