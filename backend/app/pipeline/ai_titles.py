@@ -90,7 +90,9 @@ employer, and "unclear" if it could be either (for example "Consultant", "Electr
 # titles had it call "Post Silicon Validation Engineer", "HRIS Analyst", "Disaster Recovery Analyst", business
 # analysts and "Design Engineer" not IT (2026-12-15).
 _NEVER_HIDE = re.compile(
-    r"\b(business analyst|systems? analyst|hris|erp|crm|sap|salesforce|servicenow|workday|disaster recovery|"
+    r"\b(financ(?:e|ial) systems|technical account manager|grc|isse|enterprise management center|infra delivery|"
+    r"implementation consultant|systems program manager|"  # 2026-12-17, from the 120-day review
+    r"business analyst|systems? analyst|hris|erp|crm|sap|salesforce|servicenow|workday|disaster recovery|"
     r"silicon|asic|fpga|firmware|embedded|semiconductor|chip|soc|verification|validation|software|data|cloud|"
     r"network|cyber|security analyst|devops|sre|platform|database|it|information|systems? engineer|automation engineer|"
     r"technical writer|qa|test engineer|quality engineer|developer|programmer|computer|digital|tech(nology)? |"
