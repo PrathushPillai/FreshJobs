@@ -318,6 +318,8 @@ _BUSINESS_TITLE = _words(
     r"market manager", r"workforce planning", r"merchandis\w*",
 )
 _DATA_WORK = ({"python", "sql"}, {"ml", "data"})
+# ...unless the title also names IT work: "Senior Security Risk & Compliance Analyst" is cybersecurity.
+_BUSINESS_BUT_IT = _words(r"security", r"cyber\w*", r"grc", r"information", r"systems?", r"technology", r"software")
 
 
 def description_signals(description: str) -> set[str]:
@@ -361,7 +363,8 @@ def classify_job(title: str, description: str = "") -> str:
         return "other"
     if label == "other" and not _NOT_TECH.search((title or "").strip()):
         found = description_signals(description)
-        if _BUSINESS_TITLE.search(title or "") and not all(found & group for group in _DATA_WORK):
+        if _BUSINESS_TITLE.search(title or "") and not _BUSINESS_BUT_IT.search(title or "") and \
+                not all(found & group for group in _DATA_WORK):
             return label
         if len(found) >= DESC_SIGNALS_NEEDED or found & _STRONG:
             return "edge"

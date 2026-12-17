@@ -279,6 +279,7 @@ def test_a_business_title_is_kept_by_its_description_only_for_data_work():
         assert classify_job(title, tools) == "other", title
         assert classify_job(title, data_work) == "edge", title
     assert classify_job("Business Operations Analyst", tools) == "edge"  # not a business-function title: as before
+    assert classify_job("Senior Security Risk & Compliance Analyst", tools) == "edge"  # names IT work
     assert classify_job("Salesforce Administrator", "") == "tech"
 
 
