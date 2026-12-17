@@ -222,3 +222,15 @@ def test_plant_engineering_managers_and_course_writers_are_not_it():
               "Quality Engineering Manager",
               "Full Stack Developer", "Salesforce Developer"):
         assert classify(t) != "other", t
+
+
+def test_a_hotels_engineering_manager_is_not_it_but_a_hotel_tech_companys_is():
+    from app.pipeline.tech_roles import classify_job
+    hotel = ("ENGINEERING MANAGER The Joseph, a Luxury Collection Hotel, Nashville. Oversee the maintenance of "
+             "guestrooms, HVAC, boilers and life-safety systems for the hotel.")
+    assert classify_job("Engineering Manager", hotel) == "other"
+    assert classify_job("Director of Engineering", "Our resort needs a leader for its plumbing team.") == "other"
+    software = ("Hilton's technology team builds our booking platform. You will lead engineers working in Java, "
+                "AWS and Kubernetes on hotel reservation services.")
+    assert classify_job("Engineering Manager", software) != "other"
+    assert classify_job("Engineering Manager", "Lead our platform team.") != "other"

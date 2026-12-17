@@ -294,11 +294,23 @@ def description_signals(description: str) -> set[str]:
     return {k for k, p in _DESC_PATTERNS.items() if p.search(text)}
 
 
+# A hotel's "Engineering Manager" / "Director of Engineering" / "Chief Engineer" runs building maintenance, not
+# software (2026-12-17: Make Ready II's only "IT" job was The Joseph hotel's Engineering Manager). Only when the
+# posting is a hotel's and names no tech signal at all.
+_HOTEL_ENGINEERING_TITLE = re.compile(
+    r"(?i)(?<!\w)(?:(?:assistant\s+)?director\s+of\s+engineering|engineering\s+(?:manager|supervisor|director)|"
+    r"chief\s+engineer|assistant\s+chief\s+engineer)(?!\w)")
+_HOTEL = re.compile(r"(?i)(?<!\w)(?:hotel|resort|inn\s*&\s*suites|hospitality|guestrooms?|marriott|hilton|hyatt)(?!\w)")
+
+
 def classify_job(title: str, description: str = "") -> str:
     """classify() on the title, then a second look at the description for titles labelled "other": two different
     tech signals make it "edge" (kept). Vague titles ("Consultant", "Associate", "Rotational Program") hide IT jobs
     that only the description shows (2026-11-19, before any job is dropped)."""
     label = classify(title)
+    if label != "other" and _HOTEL_ENGINEERING_TITLE.search(title or "") and _HOTEL.search((description or "")[:2000]) \
+            and not description_signals(description):
+        return "other"
     if label == "other" and not _NOT_TECH.search((title or "").strip()):
         found = description_signals(description)
         if len(found) >= DESC_SIGNALS_NEEDED or found & _STRONG:
