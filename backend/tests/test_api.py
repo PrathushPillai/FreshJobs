@@ -558,9 +558,22 @@ def test_consultancies_get_a_badge_and_are_hidden_only_when_asked(client, sessio
     everything = client.get("/api/jobs", params={"countries": [], "hide_no_sponsor": False}).json()["items"]
     kinds = {j["title"]: j["employer_kind"] for j in everything}
     assert kinds["Data Analyst"] == "consultancy" and kinds["Senior Software Engineer"] == "staffing"
-    assert "Data Analyst" in kinds  # shown by default: a badge, never hidden unasked
+    assert "Data Analyst" in kinds  # the API shows them unless asked (the Feed asks by default since 2026-12-17)
     hidden = titles(client.get("/api/jobs", params={"countries": [], "hide_no_sponsor": False, "hide_consultancies": True}))
     assert "Data Analyst" not in hidden and "Senior Software Engineer" not in hidden and "Data Engineer" in hidden
+
+
+def test_hiding_consultancies_reads_the_staffing_index_not_job_rows(session):
+    """employer_kind sits past the description: reading it per walked job took over 2 minutes for one entry-level
+    page on the server (2026-12-17). The filter is a lookup by id in the partial ix_jobs_staffing."""
+    from sqlalchemy import text as sql
+
+    plan = " ".join(r[-1] for r in session.execute(sql(
+        "EXPLAIN QUERY PLAN SELECT id FROM jobs INDEXED BY ix_jobs_by_listed_v2 WHERE closed_at IS NULL AND "
+        "is_repost = 0 AND NOT EXISTS (SELECT 1 FROM jobs staff INDEXED BY ix_jobs_staffing WHERE "
+        "staff.employer_kind IN ('consultancy', 'staffing') AND staff.closed_at IS NULL AND staff.id = jobs.id) "
+        "ORDER BY listed_at DESC LIMIT 50")))
+    assert "ix_jobs_staffing" in plan and "COVERING INDEX ix_jobs_by_listed_v2" in plan
 
 
 def test_job_employer_kind_rules():

@@ -116,3 +116,28 @@ async def test_boards_with_no_us_it_job_are_not_added(monkeypatch):
         kept = await bd._with_us_jobs(client, links)
     # The JazzHR link isn't a platform the check reads, so it's kept as before.
     assert [name for name, _ in kept] == ["US Co", "Site"]
+
+
+@pytest.mark.asyncio
+async def test_a_board_linked_from_someone_elses_site_is_not_added_under_that_sites_name(session, monkeypatch):
+    # Remotive's job site linked a recruiting firm's Ashby board, which went in named "Remotive" (2026-12-15).
+    boards = {"https://remotive.com/careers": ("ashby", "true-talent-solutions-partners"),
+              "https://acmebots.com/careers": ("greenhouse", "acmebots"),
+              "https://betahealth.com/careers": ("lever", "betahealth")}
+
+    async def fake_detect(client, url):
+        return boards.get(url)
+
+    async def fake_vet(client, ats, slug):
+        return (4, 2, 1)
+
+    from app.pipeline import board_lists
+
+    monkeypatch.setattr(bd, "detect_from_page", fake_detect)
+    monkeypatch.setattr(board_lists, "vet", fake_vet)
+    async with httpx.AsyncClient() as client:
+        added = await bd._boards_behind(client, [("Remotive", "https://remotive.com"), ("Acme Bots", "https://acmebots.com"),
+                                                 ("Beta Health Inc", "https://betahealth.com")], "test")
+    assert added == 2
+    session.expire_all()
+    assert sorted(c.name for c in session.scalars(select(Company))) == ["Acme Bots", "Beta Health Inc"]

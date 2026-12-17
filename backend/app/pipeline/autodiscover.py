@@ -47,6 +47,7 @@ from app.models import Company, ProbeCache
 from app.pipeline.detect import detect_board, detect_in_html
 from app.pipeline.harvest import board_key
 from app.pipeline.normalize import company_key
+from app.pipeline.source_names import _GUID
 from app.sources import auto_addable
 
 log = logging.getLogger(__name__)
@@ -255,7 +256,7 @@ def plausible_board(hit: tuple[str, str], name: str, home_domain: str) -> bool:
     s = slug.lower()
     if _LOGIN.search(s):
         return False
-    if ats in OPAQUE_SLUG_ATS:
+    if ats in OPAQUE_SLUG_ATS or _GUID.search(s):  # a board addressed by an id (Ashby GUIDs) names nobody
         return True
     parts = [p for p in re.split(r"[/|]", s) if p]
     host = next((p for p in parts if "." in p), "")

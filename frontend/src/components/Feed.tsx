@@ -50,7 +50,7 @@ type Filters = Required<Pick<JobQuery, 'related' | 'sort' | 'countries' | 'state
 // didn't mention (a state, a pay floor) doesn't linger.
 const ASK_RESET: Partial<Filters> = {
   countries: ['United States'], states: [], cities: [], remote_only: false, sponsor_likely: 'any', hide_no_sponsor: false,
-  everify_only: false, cap_exempt_only: false, hide_consultancies: false, exp_levels: [], max_years: undefined,
+  everify_only: false, cap_exempt_only: false, hide_consultancies: true, exp_levels: [], max_years: undefined,
   posted_within_hours: undefined, since_hours: undefined, min_pay: 0, pay_stated: false,
 }
 
@@ -70,7 +70,7 @@ const DEFAULT_FILTERS: Filters = {
   sponsor_likely: 'any',  // 'likely' / 'possible': the Visa pill's sponsorship choice
   everify_only: false,
   cap_exempt_only: false,
-  hide_consultancies: false,  // shown with a badge by default; More can hide them
+  hide_consultancies: true,  // hidden by default since 2026-12-17 (the user's choice); More can show them
   hide_flagged: false,  // possible scams, MLM recruiting (red badge) and mass-posted copies (amber); More can hide them
   pay_stated: false,  // More: "Only jobs that show pay"
   min_pay: 0,  // More: "Pays at least" (a year; 0 = any)
@@ -111,6 +111,18 @@ function pillLabel(name: string, values: string[]): string {
 
 // Filters saved before no-sponsorship jobs were shown by default had hiding switched on; switch it off once.
 const SHOW_NO_SPONSOR_MIGRATION = 'freshjobs.migrated.showNoSponsor'
+// Consultancies and staffing firms became hidden by default (2026-12-17); saved filters had it off: switch it on once.
+const HIDE_STAFFING_MIGRATION = 'freshjobs.migrated.hideStaffing'
+
+function hideStaffingOnce(views: ViewFilters): ViewFilters {
+  try {
+    if (localStorage.getItem(HIDE_STAFFING_MIGRATION)) return views
+    localStorage.setItem(HIDE_STAFFING_MIGRATION, '1')
+  } catch {
+    return views
+  }
+  return { ...views, forYou: { ...views.forYou, hide_consultancies: true }, all: { ...views.all, hide_consultancies: true } }
+}
 
 function loadFilters(): Filters {
   try {
@@ -131,17 +143,17 @@ function loadViews(): ViewFilters {
     const saved = localStorage.getItem(VIEWS_KEY)
     if (saved) {
       const v = JSON.parse(saved) as Partial<ViewFilters>
-      return {
+      return hideStaffingOnce({
         view: v.view === 'all' ? 'all' : 'forYou',
         forYou: { ...DEFAULT_FILTERS, ...v.forYou, for_you: true },
         all: { ...DEFAULT_FILTERS, ...v.all, for_you: false },
-      }
+      })
     }
   } catch {
     // storage unavailable or unreadable: start from the old shared set
   }
   const old = loadFilters()  // the one set both views shared before; each view starts from it
-  return { view: old.for_you ? 'forYou' : 'all', forYou: { ...old, for_you: true }, all: { ...old, for_you: false } }
+  return hideStaffingOnce({ view: old.for_you ? 'forYou' : 'all', forYou: { ...old, for_you: true }, all: { ...old, for_you: false } })
 }
 
 function isNew(job: Job) {
@@ -617,7 +629,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
   const expLabel = filters.exp_levels.length
     ? filters.exp_levels.map((l) => EXP_LABELS[l].split(' ')[0]).join(', ')
     : filters.max_years !== undefined ? `≤ ${filters.max_years} yrs` : 'Experience'
-  const moreActive = filters.show_reposts || filters.tracked !== 'any' || filters.hide_consultancies || filters.hide_flagged || !filters.it_only || !filters.hide_applied || filters.pay_stated || filters.min_pay > 0
+  const moreActive = filters.show_reposts || filters.tracked !== 'any' || !filters.hide_consultancies || filters.hide_flagged || !filters.it_only || !filters.hide_applied || filters.pay_stated || filters.min_pay > 0
 
   return (
     <div className="space-y-4">
@@ -896,7 +908,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             ))}
           </FilterPill>
 
-          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: false, hide_flagged: false, it_only: true, hide_applied: true, pay_stated: false, min_pay: 0 })}>
+          <FilterPill {...staging} label="More" active={moreActive} onClear={() => set({ show_reposts: false, repeat_kinds: REPEAT_KINDS, tracked: 'any', hide_consultancies: true, hide_flagged: false, it_only: true, hide_applied: true, pay_stated: false, min_pay: 0 })}>
             <div className="space-y-2">
               <Toggle
                 label="Show non-IT jobs too (stores, field, clinical…)"
@@ -904,9 +916,9 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 onChange={(v) => stage({ it_only: !v })}
               />
               <Toggle
-                label="Hide consultancies & staffing firms"
-                checked={f.hide_consultancies}
-                onChange={(v) => stage({ hide_consultancies: v })}
+                label="Show consultancies & staffing firms too"
+                checked={!f.hide_consultancies}
+                onChange={(v) => stage({ hide_consultancies: !v })}
               />
               <Toggle
                 label="Hide possible scams, MLM & mass-posted ads"

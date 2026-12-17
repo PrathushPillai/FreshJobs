@@ -8,7 +8,7 @@ from app.main import app
 
 ANSWER = {"q": "data engineer", "states": ["Massachusetts", "XX"], "cities": ["boston"], "remote_only": False,
           "sponsorship": "likely", "hide_no_sponsor": False, "everify_only": False, "cap_exempt_only": False,
-          "hide_consultancies": True, "exp_levels": ["entry", "junior"], "max_years": -1,
+          "show_consultancies": False, "exp_levels": ["entry", "junior"], "max_years": -1,
           "posted_within_hours": 20, "min_pay": 120000, "pay_stated": False, "sort": "keep",
           "summary": "Data engineer jobs in Boston, MA from likely sponsors"}
 
@@ -22,6 +22,8 @@ def test_clean_checks_every_value():
     assert f["exp_levels"] == ["entry"] and f["max_years"] is None  # "junior" isn't a level; -1 is "not set"
     assert f["posted_within_hours"] == 24  # snapped to the Feed's choices
     assert f["min_pay"] == 120000 and "sort" not in f  # "keep" leaves the sort alone
+    assert f["hide_consultancies"] is True  # hidden unless the sentence asks for them
+    assert ask.clean({**ANSWER, "show_consultancies": True})["filters"]["hide_consultancies"] is False
     bad = ask.clean({"min_pay": 99_999_999, "posted_within_hours": -5, "sort": "drop table", "sponsorship": "yes"})
     assert bad["filters"]["min_pay"] == 0 and bad["filters"]["posted_within_hours"] is None
     assert "sort" not in bad["filters"] and bad["filters"]["sponsor_likely"] == "any"

@@ -92,9 +92,11 @@ async def _boards_behind(client: httpx.AsyncClient, sites: list[tuple[str, str]]
         tracked = {board_key(c.ats, c.slug) for c in session.scalars(select(Company))}
     sem = asyncio.Semaphore(8)
     links: list[tuple[str, str]] = []
+    from app.pipeline.autodiscover import plausible_board
 
     async def one(name: str, site: str) -> None:
         site = site.rstrip("/")
+        home = (urlparse(site if "://" in site else f"https://{site}").hostname or "").lower().removeprefix("www.")
         async with sem:
             for url in (f"{site}/careers", f"{site}/jobs", site):
                 try:
@@ -102,6 +104,13 @@ async def _boards_behind(client: httpx.AsyncClient, sites: list[tuple[str, str]]
                 except (httpx.HTTPError, ValueError):
                     found = None
                 if found:
+                    # A site can link someone else's board: Remotive's job site linked a recruiting firm's Ashby
+                    # board, added as "Remotive" (2026-12-15). Keep only a board that names the site's company or
+                    # sits on its own domain, as hourly discovery does.
+                    if not plausible_board(found, name, home):
+                        log.info("%s: %s board %s doesn't belong to %s (%s); left out", label, found[0], found[1],
+                                 name, site)
+                        return
                     if board_key(*found) not in tracked:
                         # harvest() maps URLs to boards; a synthetic board URL is the simplest input.
                         links.append((name, _board_url(*found)))

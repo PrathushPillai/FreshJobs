@@ -245,3 +245,46 @@ def test_a_factorys_qa_engineer_is_not_it_but_a_software_qa_engineer_is():
     assert classify_job("QA Automation Engineer", factory) != "other"
     assert classify_job("QA Engineer", "Test our web and mobile apps; write test plans and file bugs.") != "other"
     assert classify_job("QA Engineer", "We make castings. Our ISO 9001 plant ships parts.") == "other"
+
+
+def test_qualified_engineering_leads_and_managers_are_not_it():
+    for title in ("Mechanical Design Engineering Lead", "Civil Engineering Lead", "HVAC Engineering Lead",
+                  "Structural Engineering Director", "Construction Engineering Manager"):
+        assert classify(title) == "other", title
+    for title in ("Software Engineering Lead", "Engineering Lead", "Data Engineering Lead", "Test Engineering Lead",
+                  "Platform Engineering Manager"):
+        assert classify(title) != "other", title
+
+
+def test_it_titles_that_only_descriptions_used_to_keep():
+    for title in ("Red Team Operator, Network", "Server Technician", "End User Computing Services Administrator",
+                  "Mobile Device Support Specialist (Tier 2)", "Director of Application Development",
+                  "Applied Protocol Cryptographer", "AIML Resident - Siri Speech", "Oracle OIC /VBCS consultant",
+                  "Oracle Fusion Projects Consultant", "Manual Quality Engineer", "Principal, Identity Services",
+                  "Tier 2 Technician", "Senior Incident Response & Change Manager"):
+        assert classify(title) != "other", title
+    for title in ("Facilities Operations Technician III - MEP", "Head Coach, Volleyball", "Spanish Interpreter"):
+        assert classify_job(title, "Python, SQL, AWS, Kubernetes and machine learning.") == "other", title
+
+
+def test_a_business_title_is_kept_by_its_description_only_for_data_work():
+    tools = "Our teams use Salesforce, Tableau and AWS cloud services; cybersecurity matters to us."
+    data_work = "You will build Python and SQL models with machine learning on our data pipelines."
+    for title in ("Financial Analyst", "Partner Sales Manager, Microsoft", "Recruiting Coordinator",
+                  "Sr Associate, Total Rewards"):
+        assert classify_job(title, tools) == "other", title
+        assert classify_job(title, data_work) == "edge", title
+    assert classify_job("Business Operations Analyst", tools) == "edge"  # not a business-function title: as before
+    assert classify_job("Salesforce Administrator", "") == "tech"
+
+
+def test_data_center_trades_are_not_it_but_running_one_is():
+    for title in ("Senior Cost Manager / Quantity Surveyor - Data Center Construction", "Data Center Logistics Associate",
+                  "Field Service Technician HVAC - Data Center", "Project Manager - Data Center Construction",
+                  "Lead Principal Data Center Facilities Development Manager", "Data Center Mechanical Engineer",
+                  "Data Center HVAC Technician", "Thermal Mechanical Engineer - Data Center Bay Area",
+                  "Onsite Safety Professional - Data Center Construction"):
+        assert classify(title) == "other", title
+    for title in ("Data Center Technician", "Data Center Operations Engineer", "Data Center Network Engineer",
+                  "Data Center Infrastructure Engineer", "Sr. Electrical Engineer, Data Center Engineering"):
+        assert classify(title) != "other", title

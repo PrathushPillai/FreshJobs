@@ -49,7 +49,7 @@ SCHEMA = {
         "hide_no_sponsor": {"type": "boolean"},
         "everify_only": {"type": "boolean"},
         "cap_exempt_only": {"type": "boolean"},
-        "hide_consultancies": {"type": "boolean"},
+        "show_consultancies": {"type": "boolean"},
         "exp_levels": {"type": "array", "items": {"type": "string", "enum": ["entry", "mid", "senior"]}},
         "max_years": {"type": "integer"},
         "posted_within_hours": {"type": "integer"},
@@ -77,7 +77,8 @@ Fields and their "not set" values:
   Asking for sponsors also implies true.
 - everify_only: true for STEM OPT, E-Verify, or "OPT friendly" employers.
 - cap_exempt_only: true for cap-exempt, "no lottery", universities or research institutes as employers.
-- hide_consultancies: true only when the request says no consultancies, staffing agencies, C2C or third-party roles.
+- show_consultancies: true only when the request asks to include consultancies, staffing agencies, C2C or contract
+  roles through a third party (they are hidden by default).
 - exp_levels: "entry" for new grad, entry level, junior, intern-to-full-time, 0-2 years; "mid" for mid level;
   "senior" for senior, staff, lead, principal. [] if none.
 - max_years: only when the request writes a number of years ("at most 3 years", "0-2 years" -> 2); -1 otherwise,
@@ -124,7 +125,7 @@ def clean(raw: dict) -> dict:
         "remote_only": as_bool("remote_only"), "sponsor_likely": sponsorship,
         "hide_no_sponsor": as_bool("hide_no_sponsor") or sponsorship != "any",
         "everify_only": as_bool("everify_only"), "cap_exempt_only": as_bool("cap_exempt_only"),
-        "hide_consultancies": as_bool("hide_consultancies"),
+        "hide_consultancies": not as_bool("show_consultancies"),  # hidden by default (2026-12-17)
         "exp_levels": [lv for lv in ("entry", "mid", "senior") if lv in (raw.get("exp_levels") or [])],
         "max_years": years, "posted_within_hours": hours,
         "min_pay": pay or 0, "pay_stated": as_bool("pay_stated"),

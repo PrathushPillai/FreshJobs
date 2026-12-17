@@ -1025,8 +1025,12 @@ def list_jobs(
         if remote_only:
             stmt = stmt.where(Job.remote.is_(True))
         if hide_consultancies:
-            # Opt-in, so it may read job rows (employer_kind isn't in the sort indexes): the walk stops after a page.
-            stmt = stmt.where(or_(Job.employer_kind.is_(None), Job.employer_kind == ""))
+            # A lookup by id in the partial ix_jobs_staffing (open consultancy/staffing jobs), never the job row:
+            # employer_kind sits past the description, so reading it per walked job took minutes.
+            stmt = stmt.where(text(
+                "NOT EXISTS (SELECT 1 FROM jobs staff INDEXED BY ix_jobs_staffing WHERE staff.employer_kind IN "
+                "('consultancy', 'staffing') AND staff.closed_at IS NULL AND staff.id = jobs.id)")
+                if is_sqlite else or_(Job.employer_kind.is_(None), Job.employer_kind == ""))
         if hide_flagged:
             stmt = stmt.where(Job.listing_flag.is_(None))
         if sort == "pay":

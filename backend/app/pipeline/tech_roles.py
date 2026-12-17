@@ -29,7 +29,12 @@ def _words(*patterns: str) -> re.Pattern:
 
 # IT titles that contain a word _NOT_TECH would otherwise catch ("Information System Security Officer"): checked
 # before it.
-_TECH_FIRST = _words(r"e-?discovery", r"litigation support",  # "eDiscovery Litigation Technologist" is legal IT
+_TECH_FIRST = _words(r"e-?discovery", r"litigation support",
+                     # 2026-12-17, IT titles kept only by their descriptions (read by hand)
+                     r"red team", r"server technician", r"end user computing", r"mobile device (?:support|management)",
+                     r"application development", r"cryptograph\w*", r"ai ?/ ?ml|aiml",
+                     r"oracle (?:oic|vbcs|fusion|integration cloud|apex)", r"manual (?:quality|qa|test\w*)",
+                     r"identity (?:services|and access|access management|management)",  # "eDiscovery Litigation Technologist" is legal IT
                      r"information (?:systems? )?security", r"isso", r"issm", r"chief information security officer",
                      r"ciso", r"informatic\w*",  # "Nurse Informaticist", "Clinical Informatics Specialist"
                      # 2026-12-13, IT jobs an AI second opinion found labelled "other" (read by hand): "IT Security
@@ -45,7 +50,8 @@ _TECH_FIRST = _words(r"e-?discovery", r"litigation support",  # "eDiscovery Liti
                      r"automation engineer")
 
 # Could be IT, and a word in _NOT_TECH or _NON_IT_KIND would otherwise drop it: kept as "edge", checked right after.
-_EDGE_FIRST = _words(r"operations research", r"production support", r"hardware technician", r"lms administrator",
+_EDGE_FIRST = _words(r"tier ?[123] (?:support )?technician", r"incident response",
+                     r"operations research", r"production support", r"hardware technician", r"lms administrator",
                      r"configuration management", r"systems engineering",
                      r"network (?:field |equipment )?(?:technician|operator|deployment|implementation|tower)",
                      r"network and security", r"network equipment", r"creative technologist",
@@ -54,9 +60,19 @@ _EDGE_FIRST = _words(r"operations research", r"production support", r"hardware t
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
     # 2026-12-15 feed audit: the engineering manager of a plant, a trainer who writes courses, an aid program's lead.
-    r"(?:manufacturing|process|mechanical|civil|industrial|chemical|plant|production|facilities|"
-    r"maintenance|construction) engineering manager", r"(?:training|instructional|course) developer",
+    # 2026-12-17: "Mechanical Design Engineering Lead" read as IT through "engineering lead".
+    r"(?:manufacturing|process|mechanical|civil|structural|industrial|chemical|plant|production|facilities|"
+    r"maintenance|construction|hvac|mep|geotechnical|environmental|packaging|piping)(?: design)? engineering "
+    r"(?:manager|lead|director|supervisor)", r"(?:training|instructional|course) developer",
     r"program design",
+    r"facilit(?:y|ies) (?:operations )?technician", r"(?:head|assistant|associate) coach", r"interpreter",
+    # Data center trades: building, cooling, power and moving gear for one, not running its computers (2026-12-17:
+    # "Project Manager - Data Center Construction", "Data Center HVAC Technician", "Data Center Logistics Associate").
+    # Data center technicians, operations and network engineers stay IT.
+    r"data cent(?:er|re)s? (?:construction|facilit\w*|hvac|logistics|critical facilities|safety|mechanical|civil|"
+    r"structural|cost|scheduler|superintendent|chiller)",
+    r"(?:hvac|chiller|construction|logistics|facilit\w*|safety|cost manager|quantity surveyor|superintendent|"
+    r"scheduler|civil|structural|mep|mechanical)(?:\s+[\w/&()-]+){0,6}?[\s,–-]+data cent(?:er|re)s?",
     r"data entry", r"data collect(?:or|ion) (?:driver|specialist|associate|technician)", r"data collector",
     r"mapping data collection", r"field data collection", r"retail data", r"security (?:officer|guard|patrol|supervisor|"
     r"agent|screener|professional|shift|manager|associate|specialist)", r"armed|unarmed", r"network marketing",
@@ -288,6 +304,22 @@ DESC_SIGNALS_NEEDED = 2
 _STRONG = {"python", "java", "javascript", "c-family", "web", "containers", "software"}
 
 
+# A business job's description often names the company's tools (Salesforce, Tableau, "cloud", "security"): a
+# sales, finance, marketing or recruiting title is kept by its description only when it reads like data work,
+# Python or SQL together with ML or data pipelines (2026-12-17: of 521 jobs kept by their descriptions among the
+# newest 40,000, most were Financial Analysts, Deal Desk, Partner Sales, Total Rewards, Events, Marketing).
+_BUSINESS_TITLE = _words(
+    r"sales", r"marketing", r"finance", r"financial", r"accounting", r"accountant", r"recruit\w*", r"talent",
+    r"total rewards", r"compensation", r"benefits", r"payroll", r"procurement", r"purchasing", r"supply chain",
+    r"planner", r"deal desk", r"renewals", r"partnerships?", r"business development", r"brand", r"events?",
+    r"legal", r"counsel", r"compliance", r"regulatory", r"billing", r"enablement", r"onboarding", r"chief of staff",
+    r"subcontracts?", r"contracts? administrator", r"distribution", r"inventory", r"logistics", r"wholesale",
+    r"pricing", r"fincrime", r"go-to-market", r"gtm", r"account (?:executive|manager|director)", r"customer success",
+    r"market manager", r"workforce planning", r"merchandis\w*",
+)
+_DATA_WORK = ({"python", "sql"}, {"ml", "data"})
+
+
 def description_signals(description: str) -> set[str]:
     """Which kinds of tech signal a description names (first 6,000 characters)."""
     text = (description or "")[:6000]
@@ -329,6 +361,8 @@ def classify_job(title: str, description: str = "") -> str:
         return "other"
     if label == "other" and not _NOT_TECH.search((title or "").strip()):
         found = description_signals(description)
+        if _BUSINESS_TITLE.search(title or "") and not all(found & group for group in _DATA_WORK):
+            return label
         if len(found) >= DESC_SIGNALS_NEEDED or found & _STRONG:
             return "edge"
     return label

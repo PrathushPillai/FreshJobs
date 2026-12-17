@@ -92,6 +92,11 @@ class Job(Base):
               sqlite_where=text("closed_at IS NULL AND valid_through IS NOT NULL")),
         # Jobs that state pay, by yearly pay: a range read gives the ids (rowid in the entry), index-only.
         Index("ix_jobs_pay_year", "pay_year", sqlite_where=text("pay_year IS NOT NULL")),
+        # Open consultancy and staffing jobs (~200k), for the Feed's "hide consultancies & staffing" (on by default
+        # since 2026-12-17): a correlated NOT EXISTS on it costs ~1 ms a page; reading employer_kind from each row
+        # (it sits past the description) took over 2 minutes for one entry-level page.
+        Index("ix_jobs_staffing", "employer_kind",
+              sqlite_where=text("employer_kind IN ('consultancy', 'staffing') AND closed_at IS NULL")),
         # "Highest pay" sort: walked like the feed's sort indexes, but holds only jobs that state pay (partial).
         Index("ix_jobs_by_pay", "closed_at", "is_repost", "pay_year", "first_seen_at", "listed_at", "no_sponsor",
               "remote", "exp_level", "min_years", "h1b_filings", "role_match", "it_role",
