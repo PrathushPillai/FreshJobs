@@ -263,6 +263,10 @@ def test_it_titles_that_only_descriptions_used_to_keep():
                   "Oracle Fusion Projects Consultant", "Manual Quality Engineer", "Principal, Identity Services",
                   "Tier 2 Technician", "Senior Incident Response & Change Manager"):
         assert classify(title) != "other", title
+    assert classify("Distinguished Technologist, AI/ML") == "tech"
+    assert classify("Cybersecurity Engineer - Incident Response") == "tech"  # not demoted by "incident response"
+    assert classify("Tier 2 IT Technician") == "tech"
+    assert classify("Quality control specialist for AI/ ML with Danish language") == "other"  # AI-training gigs
     for title in ("Facilities Operations Technician III - MEP", "Head Coach, Volleyball", "Spanish Interpreter"):
         assert classify_job(title, "Python, SQL, AWS, Kubernetes and machine learning.") == "other", title
 

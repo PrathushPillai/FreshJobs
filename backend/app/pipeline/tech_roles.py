@@ -32,7 +32,7 @@ def _words(*patterns: str) -> re.Pattern:
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      # 2026-12-17, IT titles kept only by their descriptions (read by hand)
                      r"red team", r"server technician", r"end user computing", r"mobile device (?:support|management)",
-                     r"application development", r"cryptograph\w*", r"ai ?/ ?ml|aiml",
+                     r"application development", r"cryptograph\w*", r"aiml", r"distinguished technologist",
                      r"oracle (?:oic|vbcs|fusion|integration cloud|apex)", r"manual (?:quality|qa|test\w*)",
                      r"identity (?:services|and access|access management|management)",  # "eDiscovery Litigation Technologist" is legal IT
                      r"information (?:systems? )?security", r"isso", r"issm", r"chief information security officer",
@@ -50,8 +50,7 @@ _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      r"automation engineer")
 
 # Could be IT, and a word in _NOT_TECH or _NON_IT_KIND would otherwise drop it: kept as "edge", checked right after.
-_EDGE_FIRST = _words(r"tier ?[123] (?:support )?technician", r"incident response",
-                     r"operations research", r"production support", r"hardware technician", r"lms administrator",
+_EDGE_FIRST = _words(r"operations research", r"production support", r"hardware technician", r"lms administrator",
                      r"configuration management", r"systems engineering",
                      r"network (?:field |equipment )?(?:technician|operator|deployment|implementation|tower)",
                      r"network and security", r"network equipment", r"creative technologist",
@@ -225,6 +224,7 @@ _NON_IT_KIND = _words(
 
 # Could be IT, and dropping a real IT job is the worse mistake: kept as "edge".
 _EDGE = _words(
+    r"tier ?[123] (?:support )?technician", r"incident response",  # 2026-12-17: late, so "Cyber... Incident Response" stays IT
     r"engineer\w*", r"analyst", r"architect", r"scientist", r"technical", r"technology", r"systems?",
     r"designer", r"digital", r"automation", r"robotics", r"product (?:manager|owner|management|lead|director|"
     r"analyst|specialist)", r"head of product", r"program manager", r"project manager", r"scrum master",
