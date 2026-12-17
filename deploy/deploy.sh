@@ -76,7 +76,7 @@ fi
 echo "== sending $(echo "$EXISTING" | grep -c . || true) changed files"
 if [ -n "$EXISTING" ]; then
   # shellcheck disable=SC2086
-  git archive --format=tar "$HEAD" -- $EXISTING | gzip | $SSH "$HOST" 'mkdir -p ~/freshjobs && tar -xzf - -C ~/freshjobs'
+  git -c core.autocrlf=false archive --format=tar "$HEAD" -- $EXISTING | gzip | $SSH "$HOST" 'mkdir -p ~/freshjobs && tar -xzf - -C ~/freshjobs'
 fi
 if [ -n "$GONE" ]; then
   echo "$GONE" | $SSH "$HOST" 'cd ~/freshjobs && while read -r f; do rm -f -- "$f"; done'
@@ -85,7 +85,7 @@ fi
 echo "== on the server: $scope restart"
 $SSH "$HOST" "SCOPE=$scope POLL_LANES='$POLL_LANES' HEAD=$HEAD REQS=$(echo "$CHANGED" | grep -c '^backend/requirements.txt$' || true) bash -s" <<'REMOTE'
 set -e
-# git archive sends the files as the repository stores them (Unix line endings), not the laptop's checkout.
+# git archive (with core.autocrlf off) sends the files as the repository stores them: Unix line endings.
 cd ~/freshjobs/backend
 [ -d .venv ] || python3 -m venv .venv
 if [ "$REQS" != "0" ]; then .venv/bin/pip install -q -r requirements.txt; fi
