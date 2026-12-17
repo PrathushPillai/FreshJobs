@@ -747,7 +747,14 @@ def _own_roles(session: Session, user: User):
         return false()
     extra_exclude = [w for w in mine.exclude_keywords or [] if w not in set(everyone.exclude_keywords or [])]
     exclude = fts_any_term(extra_exclude) if extra_exclude else None
-    return _fts("fts_own_roles", f"({include}) NOT ({exclude})" if exclude else include)
+    match = f"({include}) NOT ({exclude})" if exclude else include
+    if session.get_bind().dialect.name != "sqlite":
+        return _fts("fts_own_roles", match)
+    # "+jobs.id", so SQLite walks the sort index (role_match and it_role are in it: index-only) and checks each id
+    # against the match list; as a plain IN it started from every job ever matching the roles and read each row past
+    # its description, then sorted them: 4-50 s for a For you page after each poll (2026-12-17).
+    matches = text("SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :fts_own_roles").bindparams(fts_own_roles=match)
+    return literal_column("+jobs.id").in_(matches.columns(column("rowid", Integer)))
 
 
 def _company_out(company: Company, open_jobs: int) -> dict:

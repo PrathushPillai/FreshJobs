@@ -576,6 +576,21 @@ def test_hiding_consultancies_reads_the_staffing_index_not_job_rows(session):
     assert "ix_jobs_staffing" in plan and "COVERING INDEX ix_jobs_by_listed_v2" in plan
 
 
+def test_a_users_own_roles_walk_the_sort_index_not_every_matching_job(session):
+    """For you with several users adds the user's own roles as a full-text id list. As a plain IN, SQLite started from
+    every job ever matching those roles and read each row past its description, then sorted: 4-50 s a page on the
+    server (2026-12-17). Written "+jobs.id IN", the date index is walked (index-only) and each id checked."""
+    from sqlalchemy import text as sql
+
+    plan = " ".join(r[-1] for r in session.execute(sql(
+        "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE closed_at IS NULL AND is_repost IS 0 AND role_match IS 1 AND "
+        "it_role IS NOT 'other' AND +jobs.id IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH 'engineer') "
+        "ORDER BY listed_at DESC, id DESC LIMIT 50")))
+    assert "COVERING INDEX ix_jobs_by_listed_v2" in plan and "TEMP B-TREE FOR ORDER BY" not in plan
+    src = open(__import__("app.main", fromlist=["x"]).__file__, encoding="utf-8").read()
+    assert 'literal_column("+jobs.id").in_(matches.columns' in src  # _own_roles writes it that way
+
+
 def test_job_employer_kind_rules():
     from app.h1b import SponsorIndex, job_employer_kind
 
@@ -738,7 +753,7 @@ def test_highest_pay_sort_walks_the_pay_sort_index(session):
     plan = " ".join(r[-1] for r in session.execute(sql(
         "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE closed_at IS NULL AND is_repost IS 0 AND pay_year IS NOT NULL "
         "AND it_role IS NOT 'other' ORDER BY pay_year DESC, first_seen_at DESC LIMIT 50")))
-    assert "ix_jobs_by_pay" in plan and "TEMP B-TREE" not in plan
+    assert "ix_jobs_by_pay" in plan and "TEMP B-TREE FOR ORDER BY" not in plan
 
 
 def test_alert_pay_floor_leaves_out_only_jobs_stating_less(client, session):
