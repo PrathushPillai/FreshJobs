@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
-import { due, markAsked, noteAnswered, noteDismissed, type Opened } from '../applyWatch'
+import { due, markAsked, nextDueIn, noteAnswered, noteDismissed, type Opened } from '../applyWatch'
 import { toast } from '../toast'
 
 const NOT_FIT_REASONS: [string, string][] = [
@@ -30,6 +30,7 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
   useEffect(() => {
     if (readOnly) return
     let checking = false
+    let later: number | undefined
     const check = async () => {
       if (document.visibilityState !== 'visible' || checking) return
       checking = true
@@ -43,6 +44,10 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
           list = due()
         }
         setItems((shown) => (shown.length ? shown : list))
+        // Back before the job was due (seconds after clicking): ask once it is, if they're still here.
+        const wait = list.length ? null : nextDueIn()
+        window.clearTimeout(later)
+        if (wait !== null) later = window.setTimeout(() => void check(), wait)
       } finally {
         checking = false
       }
@@ -55,6 +60,7 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
       window.clearTimeout(first)
+      window.clearTimeout(later)
     }
   }, [readOnly])
 

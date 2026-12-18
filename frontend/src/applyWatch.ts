@@ -15,8 +15,9 @@ const ASKED = 'freshjobs.applyAsked'
 const PAUSE = 'freshjobs.applyPromptPause'
 const DISMISSALS = 'freshjobs.applyPromptDismissals'
 export const OPENED_EVENT = 'freshjobs:apply-opened'
-/** Coming back sooner than this means they never really left (a misclick, a quick look). */
-export const AWAY_MS = 20_000
+/** A job opened less than this long ago isn't asked about yet (a misclick). It was 20 s, but people come back
+ * within seconds and then stay, so the prompt never showed (2026-12-18); ApplyPrompt rechecks when it's up. */
+export const AWAY_MS = 3_000
 /** Older than this, an opened job isn't worth asking about any more. */
 export const ASK_WITHIN_MS = 3 * 24 * 3600_000
 /** Dismissed (✕) this many times in a row: no prompt for a day. */
@@ -62,6 +63,13 @@ export function asked(): number[] {
 export function markAsked(ids: number[]) {
   write(ASKED, [...ids, ...asked().filter((i) => !ids.includes(i))].slice(0, 500))
   write(OPENED, opened().filter((o) => !ids.includes(o.id)))
+}
+
+/** When the next opened job becomes due (ms from now), or null when none is waiting. */
+export function nextDueIn(now = Date.now()): number | null {
+  const done = asked()
+  const waiting = opened().filter((o) => !done.includes(o.id) && now - o.at < AWAY_MS)
+  return waiting.length ? Math.max(0, Math.min(...waiting.map((o) => o.at + AWAY_MS - now))) + 50 : null
 }
 
 /** Jobs opened at least AWAY_MS ago and not asked about yet, newest first. */
