@@ -225,6 +225,20 @@ def test_one_employer_tracked_under_two_names_is_a_copy_board_warning(session):
     assert copy.id in check.data["pairs"][0][:2]
 
 
+def test_two_staffing_agencies_posting_the_same_jobs_are_not_a_copy_board(session):
+    """Agencies post their clients' jobs, often the same ones (Phoenix Business and Tekfortune, 2026-12-18): both
+    are hidden by default as staffing firms, so the pair isn't one employer under two names."""
+    from app.models import Job
+
+    postings = [("Java Developer", "Dallas, TX"), ("Data Engineer", "Austin, TX"), ("QA Analyst", "Plano, TX")]
+    for name, slug, start in (("Phoenix Business", "phoenix", 0), ("Tekfortune", "tekfortune", 100)):
+        board = _board_jobs(session, name, slug, postings, start=start)
+        session.query(Job).filter(Job.company_id == board.id).update({"employer_kind": "staffing"})
+    session.commit()
+    check = next(c for c in health.check_feed_content(session) if c.name == "copy boards")
+    assert check.level == "ok"
+
+
 def test_a_board_reopening_many_jobs_warns_and_names_it(session, monkeypatch):
     """Jobs closed by one scan and listed again by the next mean scans that miss jobs (Allied Universal's capped
     iCIMS portal: 5,424 reopens in a day). Old reopens don't count; a handful is normal."""

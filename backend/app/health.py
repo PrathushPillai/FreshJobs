@@ -393,7 +393,7 @@ def _feed_sample(session) -> list:
     """The newest jobs the US feed shows, as people see them."""
     return session.execute(text(
         "SELECT j.id, j.title, j.url, j.location, j.remote, j.company_key, j.company_name, j.company_id, "
-        "c.name, c.slug, c.ats, j.baseline, j.listing_flag FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
+        "c.name, c.slug, c.ats, j.baseline, j.listing_flag, j.employer_kind FROM jobs j INDEXED BY ix_jobs_by_found_v2 JOIN companies c ON c.id = j.company_id "
         "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.us_eligible = 1 AND j.it_role IS NOT 'other' "
         "ORDER BY j.first_seen_at DESC LIMIT :n"), {"n": FEED_SAMPLE}).all()
 
@@ -523,10 +523,12 @@ def _copy_boards(rows, normalize_title) -> Check:
     multi = _multi_employer()
     by_posting: dict[tuple, set] = {}
     names: dict[int, str] = {}
+    agency: dict[int, bool] = {}
     for r in rows:
         if r.ats in multi or not r.location:
             continue
         names[r.company_id] = r.company_name or r.name
+        agency[r.company_id] = agency.get(r.company_id, True) and getattr(r, "employer_kind", None) in ("staffing", "consultancy")
         by_posting.setdefault((normalize_title(r.title or ""), r.location.strip().lower()), set()).add(
             (r.company_id, r.company_key))
     pairs: dict[tuple, int] = {}
@@ -534,7 +536,9 @@ def _copy_boards(rows, normalize_title) -> Check:
         boards = sorted(boards)
         for i, (a, ka) in enumerate(boards):
             for b, kb in boards[i + 1:]:
-                if ka != kb:
+                # Two staffing agencies posting the same client's job is how agencies work, not one employer under
+                # two names (Phoenix Business and Tekfortune on JobDiva, 2026-12-18); both are hidden by default.
+                if ka != kb and not (agency.get(a) and agency.get(b)):
                     pairs[(a, b)] = pairs.get((a, b), 0) + 1
     copies = sorted(((n, a, b) for (a, b), n in pairs.items() if n >= COPY_BOARD_PAIRS), reverse=True)
     if not copies:

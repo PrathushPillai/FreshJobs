@@ -206,7 +206,13 @@ def get_session():
 # 0.2-0.5 s after. Together these are ~2.5 GB, which fit in the ~6 GB the server leaves free: reading them once
 # at startup (about 5 minutes) and touching them every WARM_EVERY_SECONDS keeps them in the OS file cache.
 WARM_INDEXES = ["jobs_fts_data", "jobs_fts_idx", "ix_jobs_id_feed", "ix_jobs_by_listed_v2", "ix_jobs_by_found_v2",
-                "ix_job_locations_place_job", "ix_job_locations_job_place", "ix_jobs_by_company", "ix_jobs_by_sponsor"]
+                "ix_job_locations_place_job", "ix_job_locations_job_place", "ix_jobs_by_company", "ix_jobs_by_sponsor",
+                # Small ones the Feed's default filters and sorts read (consultancies hidden, pay, Best match, unseen):
+                # the For you page was cold for 4-12 s after quiet stretches while ix_jobs_staffing wasn't here.
+                "ix_jobs_staffing", "ix_jobs_by_pay", "ix_jobs_pay_year", "ix_user_job_matches_score", "unseen_jobs",
+                # The jobs table itself: 1.7 GB once descriptions moved out (2026-12-18), so a page that reads rows
+                # (a job's card, filters on columns no index covers) finds them in memory too.
+                "jobs"]
 WARM_EVERY_SECONDS = 1800
 
 
