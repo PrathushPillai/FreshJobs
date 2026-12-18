@@ -151,7 +151,7 @@ def find_blasts(session, keys: list[str] | None = None) -> list[Blast]:
             name = ""
             for i in range(0, len(g_ids), _CHUNK):
                 for jid, desc, loc, remote, cname, title in session.execute(text(
-                        "SELECT id, description, location, remote, company_name, title FROM jobs "
+                        "SELECT id, (SELECT t.description FROM job_texts t WHERE t.job_id = jobs.id), location, remote, company_name, title FROM jobs "
                         f"WHERE id IN ({_ids(g_ids[i:i + _CHUNK])})")):
                     name = cname or name
                     if desc and len(desc.strip()) >= 100:  # no description: nothing to compare

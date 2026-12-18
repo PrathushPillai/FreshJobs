@@ -86,7 +86,7 @@ def backfill(days: int, batch: int = 2000) -> dict:
         for attempt in range(10):
             try:
                 with SessionLocal() as s:
-                    rows = s.execute(sql(f"SELECT id, title, description, listing_flag FROM jobs WHERE id IN "
+                    rows = s.execute(sql(f"SELECT id, title, (SELECT t.description FROM job_texts t WHERE t.job_id = jobs.id), listing_flag FROM jobs WHERE id IN "
                                          f"({','.join(map(str, chunk))})")).all()
                     for jid, title, desc, old in rows:
                         if (fixed := fix_mojibake(title or "")) != title:  # "Analyst â€“ Entry Level"

@@ -687,7 +687,7 @@ def check_salaries(session, rows) -> Check:
     for i in range(0, len(ids), 500):  # by id, in batches: only the sample's own rows
         batch = ids[i:i + 500]
         marks = ",".join(f":i{k}" for k in range(len(batch)))
-        descriptions.update(session.execute(text(f"SELECT id, description FROM jobs WHERE id IN ({marks})"),
+        descriptions.update(session.execute(text(f"SELECT job_id, description FROM job_texts WHERE job_id IN ({marks})"),
                                             {f"i{k}": v for k, v in enumerate(batch)}).all())
     with_pay: dict[str, int] = {}
     bad: dict[str, list] = {}

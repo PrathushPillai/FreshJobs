@@ -113,7 +113,9 @@ class Job(Base):
     location: Mapped[str] = mapped_column(String(400), default="")
     remote: Mapped[bool] = mapped_column(Boolean, default=False)
     url: Mapped[str] = mapped_column(String(1000))
-    description: Mapped[str] = mapped_column(Text, default="")
+    # The description lives in job_texts (JobText), read through the `description` property below: in the jobs
+    # row its ~5 KB put every later column past overflow pages, so reading any of them meant reading the
+    # description (2026-12-17; moved by scripts/move_descriptions.py).
     # Whether description is non-empty, so "which jobs still need details" never reads the descriptions
     # themselves (that took 3 minutes per poll). Set by poller.apply_flags; NULL until backfilled.
     described: Mapped[bool | None] = mapped_column(Boolean)
@@ -187,6 +189,20 @@ class Job(Base):
     company: Mapped[Company] = relationship(back_populates="jobs")
     events: Mapped[list["JobEvent"]] = relationship(back_populates="job", order_by="JobEvent.at")
     places: Mapped[list["JobLocation"]] = relationship(back_populates="job", cascade="all, delete-orphan")
+    text_row: Mapped["JobText | None"] = relationship(cascade="all, delete-orphan", single_parent=True, uselist=False)
+
+    @property
+    def description(self) -> str:
+        return self.text_row.description if self.text_row is not None else ""
+
+    @description.setter
+    def description(self, value: str | None) -> None:
+        if not value:
+            self.text_row = None  # the job_texts row is deleted (delete-orphan)
+        elif self.text_row is not None:
+            self.text_row.description = value
+        else:
+            self.text_row = JobText(description=value)
     applications: Mapped[list["Application"]] = relationship(back_populates="job")  # one per user tracking it
 
 
@@ -439,6 +455,15 @@ class VisaRead(Base):
     verdict: Mapped[dict | None] = mapped_column(JSON)  # sponsorship, opt_cpt, us_persons_only, clearance_required, evidence
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     changed: Mapped[bool] = mapped_column(Boolean, default=False)  # it changed the job's visa flags
+
+
+class JobText(Base):
+    """A job's description, kept out of the jobs row (see Job.description)."""
+
+    __tablename__ = "job_texts"
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    description: Mapped[str] = mapped_column(Text, default="")
 
 
 class JobVector(Base):

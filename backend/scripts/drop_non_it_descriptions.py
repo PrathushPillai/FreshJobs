@@ -41,9 +41,14 @@ def candidates(session) -> list[int]:
 
 def drop(session, ids: list[int]) -> int:
     """Blank the descriptions of these jobs that still have one; returns how many changed."""
-    return session.execute(text(
-        f"UPDATE jobs SET description = '', described = NULL WHERE described = 1 AND it_role = 'other' "
-        f"AND role_match IS NOT 1 AND id IN ({','.join(map(str, ids))})")).rowcount
+    hit = [i for (i,) in session.execute(text(
+        f"SELECT id FROM jobs WHERE described = 1 AND it_role = 'other' "
+        f"AND role_match IS NOT 1 AND id IN ({','.join(map(str, ids))})"))]
+    if hit:
+        marks = ",".join(map(str, hit))
+        session.execute(text(f"DELETE FROM job_texts WHERE job_id IN ({marks})"))
+        session.execute(text(f"UPDATE jobs SET described = NULL WHERE id IN ({marks})"))
+    return len(hit)
 
 
 def _write(ids: list[int]) -> int:

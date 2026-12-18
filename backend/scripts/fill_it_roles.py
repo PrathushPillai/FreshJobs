@@ -68,7 +68,7 @@ def main() -> None:
         if maybe_other:
             with SessionLocal() as s:
                 for i, title, desc in s.execute(text(
-                        f"SELECT id, title, description FROM jobs WHERE id IN ({','.join(map(str, maybe_other))})")):
+                        f"SELECT id, title, (SELECT t.description FROM job_texts t WHERE t.job_id = jobs.id) FROM jobs WHERE id IN ({','.join(map(str, maybe_other))})")):
                     lab = classify_job(title or "", desc or "")
                     if lab != "other":
                         counts["rescued"] += 1

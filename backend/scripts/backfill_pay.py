@@ -82,7 +82,7 @@ def from_text(dry_run: bool, batch: int = 2000) -> None:
     while True:
         with SessionLocal() as s:
             rows = s.execute(text(
-                "select id, description from jobs where id > :last and closed_at is null and pay_year is null and pay_source is not 'ats'"
+                "select id, (SELECT t.description FROM job_texts t WHERE t.job_id = jobs.id) from jobs where id > :last and closed_at is null and pay_year is null and pay_source is not 'ats'"
                 " and it_role in ('tech', 'edge', 'kept') and described = 1 order by id limit :n"),
                 {"last": last, "n": batch}).all()
             if not rows:

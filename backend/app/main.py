@@ -21,7 +21,7 @@ from sqlalchemy import Integer, and_, case, column, exists, false, func, literal
 from sqlalchemy import insert as sa_insert
 from sqlalchemy import table as sa_table
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, defer, selectinload
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.db import INT64_MAX, SessionLocal, engine, checkpoint as db_checkpoint, get_session, indexed_by, init_db, is_sqlite
@@ -1274,7 +1274,7 @@ def list_jobs(
         for j in session.scalars(
             select(Job).where(Job.id.in_(page_ids))
             # A list shows no descriptions; loading them read 50 multi-KB rows from disk per page.
-            .options(defer(Job.description), selectinload(Job.company), selectinload(Job.places))
+            .options(selectinload(Job.company), selectinload(Job.places))
         )
     }
     tracked_apps = _applications_for(session, user, page_ids)

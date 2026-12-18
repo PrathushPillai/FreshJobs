@@ -136,7 +136,7 @@ def sample(session: Session, company_id: int) -> tuple[list[str], list[str]]:
     titles = list(dict.fromkeys(r[0] for r in rows if r[0]))[:TITLES]
     ids = [r[3] for r in rows if r[1] in ("tech", "kept") and r[2]][:DESCRIPTIONS]
     texts = [d or "" for (d,) in session.execute(text(
-        f"SELECT description FROM jobs WHERE id IN ({','.join(map(str, ids))})"))] if ids else []
+        f"SELECT description FROM job_texts WHERE job_id IN ({','.join(map(str, ids))})"))] if ids else []
     return titles, texts
 
 

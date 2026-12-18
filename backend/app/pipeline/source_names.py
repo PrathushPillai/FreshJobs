@@ -32,7 +32,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app.models import Company, Job
+from app.models import Company, Job, JobText
 from app.pipeline.harvest import legacy_name_from_slug, name_from_slug
 from app.sources import ADAPTERS
 from app.sources import http_util
@@ -402,7 +402,7 @@ def name_from_own_jobs(session: Session, limit: int = 300, dry_run: bool = False
     renamed, jobs, examples = 0, 0, []
     for c in todo:
         texts = [d for (d,) in session.execute(
-            select(Job.description).where(Job.company_id == c.id, Job.closed_at.is_(None),
+            select(JobText.description).select_from(Job).join(JobText, JobText.job_id == Job.id).where(Job.company_id == c.id, Job.closed_at.is_(None),
                                           Job.described.is_(True)).limit(8))]
         new = name_in_text(c, texts) or camel_name(c)  # the postings' own spelling first
         if new and _compact(new) != _compact(c.name) and not belongs(new, c):

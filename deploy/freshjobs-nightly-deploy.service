@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply the FreshJobs deploy queued for tonight (deploy/apply_staged.sh)
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/bin/bash /home/ubuntu/freshjobs/deploy/apply_staged.sh
+TimeoutStartSec=4h

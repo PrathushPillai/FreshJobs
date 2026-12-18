@@ -10,6 +10,8 @@ WorkingDirectory=/home/ubuntu/freshjobs/backend
 # systemd stops with it (same control group). Caddy in front handles HTTPS; the proxy headers give the backend
 # the real client address (login limits, activity log) and the https scheme.
 Environment=PYTHONUNBUFFERED=1
+# Cap glibc's memory pools: each worker grew from ~140 MB to 0.4-1.2 GB keeping freed memory (2026-12-17).
+Environment=MALLOC_ARENA_MAX=2
 # The lanes keep hundreds of connections open at once (25 per ATS for Greenhouse, Lever and Ashby).
 LimitNOFILE=65536
 ExecStart=/home/ubuntu/freshjobs/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1

@@ -146,7 +146,7 @@ def ensure_scores(session: Session, job_ids: list[int], user_id: int | None) -> 
     missing = [i for i in job_ids if i not in found]
     if missing:
         view = profile_view(session, profile)
-        jobs = list(session.scalars(select(Job).where(Job.id.in_(missing)).options(selectinload(Job.places))))
+        jobs = list(session.scalars(select(Job).where(Job.id.in_(missing)).options(selectinload(Job.places), selectinload(Job.text_row))))
         for row in _score_jobs(session, jobs, view):
             found[row.job_id] = row
         session.commit()
@@ -252,7 +252,7 @@ def _refresh_user(user_id: int) -> int:
                 if not profile or profile.version != view["version"]:
                     break  # the resume or profile changed: the next refresh starts over with it
                 jobs = list(session.scalars(
-                    select(Job).where(Job.id.in_(todo[start:start + BATCH])).options(selectinload(Job.places))))
+                    select(Job).where(Job.id.in_(todo[start:start + BATCH])).options(selectinload(Job.places), selectinload(Job.text_row))))
                 scored += len(_score_jobs(session, jobs, view))
                 session.commit()
             progress["scored"] = scored
@@ -290,7 +290,7 @@ def prepare_vectors(hours: float = PREPARE_HOURS, limit: int = PREPARE_PER_RUN) 
     done = 0
     for start in range(0, len(todo), BATCH):
         with SessionLocal() as session:
-            jobs = list(session.scalars(select(Job).where(Job.id.in_(todo[start:start + BATCH]))))
+            jobs = list(session.scalars(select(Job).where(Job.id.in_(todo[start:start + BATCH])).options(selectinload(Job.text_row))))
             _vectors(session, jobs)
             session.commit()
             done += len(jobs)

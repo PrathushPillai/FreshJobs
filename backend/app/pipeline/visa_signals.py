@@ -24,7 +24,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 
 from app.db import SessionLocal, init_db
-from app.models import Job, VisaRead
+from app.models import Job, JobText, VisaRead
 from app.pipeline.normalize import experience_level, experience_years
 from app.pipeline.sponsorship import find_no_sponsor_phrase, mentions_everify, says_sponsors, student_visa_signal
 from app.pipeline.visa_reader import overlay
@@ -107,8 +107,8 @@ def refresh(for_you_only: bool = False, others_only: bool = False, resume: bool 
                     break
                 last_id = ids[-1]
                 rows = session.execute(
-                    select(Job.id, Job.description, Job.seniority, *(getattr(Job, f) for f in FIELDS))
-                    .where(Job.id.in_(ids), Job.described.is_(True))).all()
+                    select(Job.id, JobText.description, Job.seniority, *(getattr(Job, f) for f in FIELDS))
+                    .outerjoin(JobText, JobText.job_id == Job.id).where(Job.id.in_(ids), Job.described.is_(True))).all()
                 verdicts = dict(session.execute(select(VisaRead.job_id, VisaRead.verdict).where(
                     VisaRead.job_id.in_([r[0] for r in rows]), VisaRead.verdict.is_not(None))).all())
                 for row in rows:

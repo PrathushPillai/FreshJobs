@@ -103,6 +103,33 @@ def checkpoint() -> None:
         log.warning("WAL checkpoint failed", exc_info=True)
 
 
+def rss_mb() -> int | None:
+    """This process's resident memory in MB (Linux), else None."""
+    try:
+        with open("/proc/self/status") as f:
+            return next(int(line.split()[1]) // 1024 for line in f if line.startswith("VmRSS:"))
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def release_memory() -> dict:
+    """Hand memory freed during a run back to the system.
+
+    Each worker started at ~140 MB and grew to 0.4-1.2 GB (2026-12-17; ~5 GB across six workers, on a server whose
+    16 GB also has to cache the database): Python frees objects, but glibc keeps the freed pages in its pools.
+    gc.collect() then malloc_trim(0) returns them; MALLOC_ARENA_MAX in the backend's unit caps the pools."""
+    import ctypes
+    import gc
+
+    before = rss_mb()
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass  # not glibc (Windows, macOS): nothing to trim
+    return {"rss_before_mb": before, "rss_after_mb": rss_mb()}
+
+
 def poll_lane(lane: str) -> dict:
     """One poll of a lane, with the after-poll work that belongs in the worker (not the API)."""
     from app.pipeline import scoring
@@ -279,6 +306,7 @@ def serve(lane: str, *, max_polls: int | None = None) -> None:
         finally:
             done.set()
             beater.join()
+        summary["memory"] = release_memory()
         state.update(polling=False, last={**summary, "started_at": started.isoformat(),
                                           "finished_at": datetime.now(timezone.utc).isoformat()})
         _write_status(lane, state)

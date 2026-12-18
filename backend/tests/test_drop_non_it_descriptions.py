@@ -71,7 +71,7 @@ def test_the_script_drops_saved_non_it_descriptions_outside_for_you_and_trackers
     assert ids == [jobs["nurse"].id]  # the cook is in a tracker
     assert mod.drop(session, ids) == 1
     session.commit()
-    rows = dict(session.execute(text("SELECT external_id, description FROM jobs")).all())
+    rows = dict(session.execute(text("SELECT j.external_id, coalesce(t.description, '') FROM jobs j LEFT JOIN job_texts t ON t.job_id = j.id")).all())
     assert rows["nurse"] == "" and all(rows[k] == CARE_DESC for k in ("cook", "dev", "edge", "foryou", "kept"))
 
 

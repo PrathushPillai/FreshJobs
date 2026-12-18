@@ -3,6 +3,14 @@
 # (Git Bash), after the tests and the build passed:
 #   FRESHJOBS_HOST=ubuntu@<server ip> deploy/deploy.sh            # what changed since the last deploy
 #   FRESHJOBS_HOST=ubuntu@<server ip> deploy/deploy.sh --full     # everything, and a full restart
+#   FRESHJOBS_HOST=ubuntu@<server ip> deploy/deploy.sh --now      # restart now instead of tonight
+#
+# A change that needs a restart is queued for tonight (2026-12-17: 15 restarts in a day, each leaving pages slow
+# until the cache filled): the files, the scope and a built frontend go to ~/freshjobs-staged, and the timer
+# freshjobs-nightly-deploy applies them at 09:40 UTC (deploy/apply_staged.sh). A later deploy the same day replaces
+# the queue with everything since the live commit. Changes needing no restart still go live at once, unless a queued
+# deploy is waiting (then they join it, so nothing goes live out of order). PRE_RESTART=<file> adds a step run with
+# the backend stopped (a database migration).
 #
 # Every backend restart left the next visitor on a cold database and cut the slow lane's pass short (91 restarts in a
 # week, 2026-12-16), so (2026-12-16):
@@ -20,7 +28,10 @@ HOST="${FRESHJOBS_HOST:?set FRESHJOBS_HOST=ubuntu@<server ip>}"
 KEY="${FRESHJOBS_KEY:-$HOME/.ssh/freshjobs_oracle}"
 SSH="ssh -i $KEY -o StrictHostKeyChecking=accept-new"
 FULL=false
-[ "${1:-}" = "--full" ] && FULL=true
+NOW=false
+for arg in "$@"; do
+  case "$arg" in --full) FULL=true ;; --now) NOW=true ;; *) echo "unknown option $arg" >&2; exit 1 ;; esac
+done
 
 DISCOVERY_ONLY="upkeep autodiscover bulk_discovery board_lists copy_boards board_review coverage prune phenom_rollout
 icims_jibe sbir product_lists source_names blasting unseen"
@@ -64,6 +75,33 @@ for f in $CHANGED; do
 done
 $FULL && scope=backend
 if [ "$scope" = polling ] && echo "$CHANGED" | grep -q '^backend/app/pipeline/'; then scope=backend; fi
+
+QUEUED=$($SSH "$HOST" 'cat ~/freshjobs-staged/head 2>/dev/null || true')
+if ! $NOW && { [ "$scope" != none ] || [ -n "$QUEUED" ] || [ -n "${PRE_RESTART:-}" ]; }; then
+  [ "$scope" = none ] && scope=$($SSH "$HOST" 'cat ~/freshjobs-staged/scope 2>/dev/null || echo backend')
+  [ -n "${PRE_RESTART:-}" ] && scope=backend
+  echo "== queueing $(echo "$EXISTING" | grep -c . || true) changed files for tonight's deploy ($scope restart)"
+  $SSH "$HOST" 'rm -rf ~/freshjobs-staged && mkdir -p ~/freshjobs-staged'
+  # shellcheck disable=SC2086
+  git -c core.autocrlf=false archive --format=tar "$HEAD" -- $EXISTING | gzip | $SSH "$HOST" 'cat > ~/freshjobs-staged/code.tgz'
+  echo "$GONE" | $SSH "$HOST" 'cat > ~/freshjobs-staged/gone.txt'
+  if echo "$CHANGED" | grep -q '^frontend/'; then
+    echo "== building the frontend"
+    (cd frontend && npm run build >/dev/null)
+    tar -czf - -C frontend dist | $SSH "$HOST" 'cat > ~/freshjobs-staged/frontend.tgz'
+  fi
+  [ -n "${PRE_RESTART:-}" ] && $SSH "$HOST" 'cat > ~/freshjobs-staged/pre_restart.sh' < "$PRE_RESTART"
+  echo "$CHANGED" | grep -q '^backend/requirements.txt$' && $SSH "$HOST" 'touch ~/freshjobs-staged/reqs'
+  # The nightly step itself (deploy/ files restart nothing) goes in at once, then the queue is marked ready.
+  git -c core.autocrlf=false archive --format=tar "$HEAD" -- deploy | gzip | $SSH "$HOST" "set -e
+    tar -xzf - -C ~/freshjobs
+    sudo cp ~/freshjobs/deploy/freshjobs-nightly-deploy.service ~/freshjobs/deploy/freshjobs-nightly-deploy.timer /etc/systemd/system/
+    sudo systemctl daemon-reload && sudo systemctl enable --now freshjobs-nightly-deploy.timer >/dev/null
+    echo $scope > ~/freshjobs-staged/scope && echo $HEAD > ~/freshjobs-staged/head"
+  echo "queued: goes live at 09:40 UTC; log ~/freshjobs-data/nightly-deploy.log (run now: deploy.sh --now)"
+  exit 0
+fi
+$NOW && [ -n "$QUEUED" ] && $SSH "$HOST" 'rm -rf ~/freshjobs-staged' && echo "== the queued deploy is replaced by this one"
 
 if echo "$CHANGED" | grep -q '^frontend/'; then
   echo "== building the frontend"

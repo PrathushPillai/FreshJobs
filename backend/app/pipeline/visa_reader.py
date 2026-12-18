@@ -407,7 +407,8 @@ def due_jobs(session: Session, limit: int) -> list:
     out: list = []
     for which in ("j.role_match = 1", "j.role_match = 0 AND j.it_role IN ('tech', 'kept')"):
         rows = session.execute(text(
-            "SELECT j.id, j.title, j.company_name, j.description FROM jobs j INDEXED BY ix_jobs_by_found_v2 "
+            "SELECT j.id, j.title, j.company_name, (SELECT t.description FROM job_texts t WHERE t.job_id = j.id) "
+            "FROM jobs j INDEXED BY ix_jobs_by_found_v2 "
             "WHERE j.closed_at IS NULL AND j.is_repost = 0 AND j.first_seen_at >= :since AND j.us_eligible = 1 "
             f"AND {which} AND NOT EXISTS (SELECT 1 FROM visa_reads v WHERE v.job_id = j.id) "
             # Only jobs the rules didn't settle: when they flag a job they are right 97-98% of the time (eval set).

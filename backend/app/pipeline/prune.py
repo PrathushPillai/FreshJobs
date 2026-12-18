@@ -35,7 +35,7 @@ RUN_HOURS_UTC = range(8, 11)  # 3-6 AM Eastern, after the other nightly steps
 BATCH = 500  # ~2.5 s of write lock each on the server (2,000 took 10 s, 2026-12-16)
 PAUSE_SECONDS = 1.0
 MAX_SECONDS = 1200  # a typical night (20-45k jobs) takes 2-5 min
-CHILDREN = ("job_events", "job_locations", "job_vectors", "user_job_matches", "job_matches", "visa_reads", "unseen_jobs")
+CHILDREN = ("job_texts", "job_events", "job_locations", "job_vectors", "user_job_matches", "job_matches", "visa_reads", "unseen_jobs")
 KEPT_BY = ("applications", "resume_tailorings", "apply_picks", "outreach_drafts", "hidden_jobs")
 
 

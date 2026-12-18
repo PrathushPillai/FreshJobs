@@ -38,7 +38,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import apply_answers, outreach, resume_ats
-from app.models import Activity, ApplyAnswers, ApplyPick, Application, Company, Job, ResumeTailoring, User
+from app.models import Activity, ApplyAnswers, ApplyPick, Application, Company, Job, JobText, ResumeTailoring, User
 from app.pipeline.alerts import EASTERN
 
 log = logging.getLogger(__name__)
@@ -168,7 +168,7 @@ def pick_for(session: Session, user: User, n: int = PICKS_PER_DAY, day: date | N
             break
     described = {}
     if chosen:
-        described = dict(session.execute(select(Job.id, Job.description).where(
+        described = dict(session.execute(select(Job.id, JobText.description).join(JobText, JobText.job_id == Job.id).where(
             Job.id.in_([j["id"] for j, _ in chosen]))).all())
     now = datetime.now(timezone.utc)
     rank = len(have)

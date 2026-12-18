@@ -75,7 +75,7 @@ def main() -> None:
         for lab in ("tech", "edge", "other"):
             pick = random.sample(ids[lab], min(SIZE_SAMPLE, len(ids[lab])))
             sizes = [s or 0 for (s,) in session.execute(
-                text(f"SELECT length(description) FROM jobs WHERE id IN ({','.join(map(str, pick))})"))]
+                text(f"SELECT coalesce((SELECT length(t.description) FROM job_texts t WHERE t.job_id = jobs.id), 0) FROM jobs WHERE id IN ({','.join(map(str, pick))})"))]
             avg = sum(sizes) / max(len(sizes), 1)
             print(f"  {lab:6} {avg:8,.0f} characters on average -> about {avg * len(ids[lab]) / 1e9:.1f} GB of text")
 

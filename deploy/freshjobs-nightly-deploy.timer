@@ -1,0 +1,9 @@
+[Unit]
+Description=Apply the queued FreshJobs deploy once a night, after the 09:15 UTC backup (4:40 AM Eastern)
+
+[Timer]
+OnCalendar=*-*-* 09:40:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

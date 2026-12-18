@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy import func, inspect, or_, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.util import identity_key
 
 from app.config import settings
@@ -1157,7 +1157,7 @@ def backfill(batch: int = 500) -> int:
     with SessionLocal() as session:
         prefs = get_prefs(session)
         while True:
-            jobs = list(session.scalars(select(Job).where(Job.exp_level.is_(None)).limit(batch)))
+            jobs = list(session.scalars(select(Job).where(Job.exp_level.is_(None)).options(selectinload(Job.text_row)).limit(batch)))
             if not jobs:
                 break
             for job in jobs:
@@ -1180,7 +1180,8 @@ def backfill(batch: int = 500) -> int:
     filled = 0
     with SessionLocal() as session:  # described (added later): one pass over the descriptions, once
         filled_described = session.execute(text(
-            "UPDATE jobs SET described = (description IS NOT NULL AND description != '') WHERE described IS NULL")).rowcount
+            "UPDATE jobs SET described = EXISTS (SELECT 1 FROM job_texts t WHERE t.job_id = jobs.id AND t.description != '') "
+            "WHERE described IS NULL")).rowcount
         session.commit()
         if filled_described:
             log.info("Marked %d jobs as having a description or not", filled_described)

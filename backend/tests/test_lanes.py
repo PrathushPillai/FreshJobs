@@ -229,3 +229,15 @@ def test_workday_polls_in_its_own_lane():
     assert lanes.lower_priority("workday") is True or not hasattr(lanes.os, "nice")
     assert settings.poll_deadline_minutes["workday"] == settings.poll_deadline_minutes["slow"]
     assert lanes.STUCK_MINUTES["workday"] == lanes.STUCK_MINUTES["slow"]
+
+
+def test_a_worker_hands_freed_memory_back_after_each_run():
+    """Workers grew from ~140 MB to 0.4-1.2 GB keeping freed memory (2026-12-17): after each run they collect and
+    trim, and the poll summary records the memory before and after (None where /proc is missing)."""
+    from app import lanes
+
+    out = lanes.release_memory()
+    assert set(out) == {"rss_before_mb", "rss_after_mb"}
+    import sys
+    if sys.platform.startswith("linux"):
+        assert out["rss_after_mb"] > 0
