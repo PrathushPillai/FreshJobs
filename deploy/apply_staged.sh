@@ -20,6 +20,15 @@ POLL_LANES="fast hr slow workday bulk"
 DIST=~/freshjobs/frontend/dist
 
 stopped_units=()
+# Whatever happens below, the site comes back: the backend, the stopped units and the health timer are started
+# and the maintenance page removed on the way out (a no-op when all is running).
+cleanup() {
+  systemctl is-active -q freshjobs-backend || sudo systemctl start freshjobs-backend || true
+  for u in "${stopped_units[@]}"; do systemctl is-active -q "$u" || sudo systemctl start "$u" || true; done
+  sudo systemctl start freshjobs-health.timer || true
+  rm -f ~/freshjobs/frontend/dist/maintenance.json ~/freshjobs/frontend/dist.prev/maintenance.json
+}
+trap cleanup EXIT
 if [ -f "$STAGED/pre_restart.sh" ]; then
   # The backup of the night must be finished first (the migration's only way back).
   for _ in $(seq 60); do
