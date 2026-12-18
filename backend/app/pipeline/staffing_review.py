@@ -32,6 +32,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.ai_guard import UNTRUSTED_RULE, clean_posting, is_steering, short_title
 from app.config import settings
 from app.models import Company, ProbeCache
 
@@ -63,6 +64,7 @@ sites (body shops, C2C/W2 contracting, staff augmentation, "implementation partn
 "direct" if it hires for its own business (software and product companies, hospitals, banks, retailers,
 manufacturers, universities, government) even if it sells services. Healthcare systems, schools and stores are
 "direct". confidence = "high" only if the text makes it clear. evidence = a short quote or reason."""
+PROMPT += "\n" + UNTRUSTED_RULE
 
 SCHEMA = {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["staffing", "consulting", "direct"]},
@@ -141,7 +143,9 @@ def sample(session: Session, company_id: int) -> tuple[list[str], list[str]]:
 
 
 def ask(name: str, titles: list[str], texts: list[str], http=None) -> dict | None:
-    user = (f"Company: {name}\nJob titles: " + "; ".join(titles)
+    titles = [short_title(t) for t in titles if not is_steering(t)]
+    texts = [clean_posting(t)[0] for t in texts]
+    user = (f"Company: {short_title(name)}\nJob titles: " + "; ".join(titles)
             + "".join(f"\n\nDescription {i + 1}: {t[:EXCERPT]}" for i, t in enumerate(texts)))
     body = {"model": MODEL, "reasoning_effort": "low", "include_reasoning": False,
             "response_format": {"type": "json_schema", "json_schema": {"name": "employer", "strict": True,
