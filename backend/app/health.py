@@ -313,6 +313,7 @@ def check_disk(now: datetime) -> list[Check]:
             out.append(Check("backups", level, f"newest {backups[-1].name}, {age_h:.0f} h old "
                              f"({backups[-1].stat().st_size / 1024**3:.1f} GB); {len(backups)} kept"))
         out.append(check_offsite(db.parent, now))
+        out.append(check_packages(db.parent, now))
     return out
 
 
@@ -331,6 +332,37 @@ def check_offsite(data, now: datetime) -> Check:
     level = "warn" if age_h > BACKUP_MAX_HOURS else "ok"
     return Check("off-site backup", level, f"{info.get('file')} uploaded {age_h:.0f} h ago "
                  f"({info.get('bytes', 0) / 1024**3:.1f} GB in {info.get('seconds', 0)} s)")
+
+
+AUDIT_MAX_DAYS = 9  # the audit runs every Monday
+
+
+def check_packages(data, now: datetime) -> Check:
+    """The weekly pip-audit of the backend's installed packages (deploy/freshjobs-audit.sh writes pip-audit.json)."""
+    path = data / "pip-audit.json"
+    err = data / "pip-audit.err"
+    if err.exists():
+        return Check("package audit", "warn", err.read_text()[:200].strip())
+    if not path.exists():
+        return Check("package audit", "ok", "not run yet (every Monday 08:00 UTC)")
+    age_d = (now.timestamp() - path.stat().st_mtime) / 86400
+    try:
+        deps = json.loads(path.read_text()).get("dependencies", [])
+    except (OSError, ValueError):
+        return Check("package audit", "warn", "the last report didn't read")
+    bad = [d for d in deps if d.get("vulns")]
+    if bad:
+        names = "; ".join(
+            f"{d['name']} {d.get('version', '')}: " + ", ".join(
+                v.get("id", "?") + (f" (fixed in {', '.join(v['fix_versions'])})" if v.get("fix_versions") else "")
+                for v in d["vulns"])
+            for d in bad[:8])
+        return Check("package audit", "warn", f"{len(bad)} installed packages have known vulnerabilities: {names}",
+                     {"vulnerable": len(bad)})
+    if age_d > AUDIT_MAX_DAYS:
+        return Check("package audit", "warn", f"the last audit is {age_d:.0f} days old")
+    return Check("package audit", "ok", f"{len(deps)} packages, no known vulnerabilities ({age_d:.0f} days ago)",
+                 {"vulnerable": 0})
 
 
 def check_memory() -> Check:

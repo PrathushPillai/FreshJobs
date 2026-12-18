@@ -1,0 +1,10 @@
+[Unit]
+Description=FreshJobs weekly package audit (deploy/freshjobs-audit.sh): known vulnerabilities in installed Python packages
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/local/bin/freshjobs-audit
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=1800

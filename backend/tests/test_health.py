@@ -269,3 +269,27 @@ def test_a_long_one_word_slug_name_is_a_code_name_even_after_asking():
     assert health._code_name("Sanmaremployeeopenings") and health._code_name("Acadiahealthcarecareers")
     assert not health._code_name("Microsoft") and not health._code_name("Corporatecareers Aus")
     assert not health._code_name("TotalEnergiesSE")  # mixed case: someone typed it
+
+
+def test_package_audit_warns_on_known_vulnerabilities_and_on_a_stale_report(tmp_path):
+    import json as _json
+    import os
+    from datetime import datetime, timezone
+
+    from app import health
+
+    now = datetime.now(timezone.utc)
+    assert health.check_packages(tmp_path, now).level == "ok"  # not run yet
+    report = tmp_path / "pip-audit.json"
+    report.write_text(_json.dumps({"dependencies": [{"name": "fastapi", "version": "1.0", "vulns": []}]}))
+    assert health.check_packages(tmp_path, now).level == "ok"
+    report.write_text(_json.dumps({"dependencies": [
+        {"name": "jinja2", "version": "3.0", "vulns": [{"id": "GHSA-x", "fix_versions": ["3.1.5"]}]}]}))
+    c = health.check_packages(tmp_path, now)
+    assert c.level == "warn" and "jinja2 3.0: GHSA-x (fixed in 3.1.5)" in c.detail
+    report.write_text(_json.dumps({"dependencies": []}))
+    old = now.timestamp() - 12 * 86400
+    os.utime(report, (old, old))
+    assert health.check_packages(tmp_path, now).level == "warn"
+    (tmp_path / "pip-audit.err").write_text("pip-audit failed with exit code 2")
+    assert health.check_packages(tmp_path, now).level == "warn"

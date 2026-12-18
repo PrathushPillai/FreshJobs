@@ -104,6 +104,8 @@ fi
 $NOW && [ -n "$QUEUED" ] && $SSH "$HOST" 'rm -rf ~/freshjobs-staged' && echo "== the queued deploy is replaced by this one"
 
 if echo "$CHANGED" | grep -q '^frontend/'; then
+  # Known vulnerabilities in the packages the site ships (a warning: the deploy goes on).
+  (cd frontend && npm audit --omit=dev --audit-level=high >/dev/null 2>&1) || echo "!! npm audit reports a high or critical vulnerability: run 'npm audit' in frontend/"
   echo "== building the frontend"
   (cd frontend && npm run build >/dev/null)
   tar -czf - -C frontend dist | $SSH "$HOST" 'set -e; cd ~/freshjobs/frontend
@@ -128,9 +130,11 @@ cd ~/freshjobs/backend
 [ -d .venv ] || python3 -m venv .venv
 if [ "$REQS" != "0" ]; then .venv/bin/pip install -q -r requirements.txt; fi
 sudo install -m 755 ~/freshjobs/deploy/freshjobs-backup.sh /usr/local/bin/freshjobs-backup
-sudo cp ~/freshjobs/deploy/freshjobs-health.service ~/freshjobs/deploy/freshjobs-health.timer /etc/systemd/system/
+sudo install -m 755 ~/freshjobs/deploy/freshjobs-audit.sh /usr/local/bin/freshjobs-audit
+sudo cp ~/freshjobs/deploy/freshjobs-health.service ~/freshjobs/deploy/freshjobs-health.timer \
+  ~/freshjobs/deploy/freshjobs-audit.service ~/freshjobs/deploy/freshjobs-audit.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now freshjobs-health.timer >/dev/null
+sudo systemctl enable --now freshjobs-health.timer freshjobs-audit.timer >/dev/null
 restart_lane() {
   # The pattern is anchored at the end, so it never matches this shell's own command line.
   pid=$(pgrep -f "app.lanes $1\$" | head -1 || true)

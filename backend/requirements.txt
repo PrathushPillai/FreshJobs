@@ -12,3 +12,4 @@ respx>=0.21
 openpyxl>=3.1
 fastembed>=0.9
 pypdf>=5
+filelock>=4.3.0  # pulled in by huggingface_hub; 4.2.x has known vulnerabilities (pip-audit, 2026-12-18)
