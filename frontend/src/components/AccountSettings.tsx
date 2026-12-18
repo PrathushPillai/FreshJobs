@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QrCode } from './QrCode'
 import { type ReactNode, useEffect, useState } from 'react'
 import { type AlertFrequency, type AlertSettings, api, type PushStatus, showLoginScreen, type User } from '../api'
 import { Toggle } from './ui'
@@ -468,7 +469,9 @@ function TwoFactorSection() {
 
       {!status.enabled && setup && (
         <form onSubmit={(e) => { e.preventDefault(); enable.mutate() }} className="mt-3 space-y-2 text-sm">
-          <p>1. In your authenticator app, add an account by <b>setup key</b> (on this phone you can <a href={setup.uri} className="font-semibold text-brand-700 underline">open it in the app</a>):</p>
+          <p>1. In your authenticator app, add an account and <b>scan this code</b> (Microsoft Authenticator: <b>+</b> → <b>Other account</b>; on this phone you can <a href={setup.uri} className="font-semibold text-brand-700 underline">open it in the app</a> instead):</p>
+          <QrCode text={setup.uri} label="QR code for your authenticator app" />
+          <p className="text-slate-500">Can't scan? Type this setup key instead (letters A–Z and digits 2–7 only):</p>
           <p className="break-all rounded-lg bg-slate-50 px-3 py-2 font-mono text-base tracking-wider ring-1 ring-slate-200">{setup.secret.match(/.{1,4}/g)?.join(' ')}</p>
           <p>2. Type the 6-digit code it shows:</p>
           <div className="flex flex-wrap gap-2">
