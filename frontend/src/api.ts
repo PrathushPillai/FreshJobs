@@ -765,6 +765,8 @@ export const api = {
       body: JSON.stringify({ reason, employer }),
     }),
   unhideJob: (id: number) => request<{ restored: boolean }>(`/api/jobs/${id}/hide`, { method: 'DELETE' }),
+  applyEvent: (id: number, event: 'clicked' | 'applied' | 'not_yet' | 'not_fit' | 'dismissed') =>
+    request<{ recorded: string }>(`/api/jobs/${id}/apply-event`, { method: 'POST', body: JSON.stringify({ event }) }),
   hidden: () => request<HiddenList>('/api/hidden'),
   addFeedRule: (kind: string, value: string) =>
     request<{ kind: string; value: string; learned: LearnedRules }>('/api/feed-rules', { method: 'POST', body: JSON.stringify({ kind, value }) }),

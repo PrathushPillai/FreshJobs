@@ -329,3 +329,29 @@ def unhide_employer(key: str, request: Request, session: Session = Depends(get_s
         session.delete(r)
     session.commit()
     return {"key": key, "restored": True}
+
+
+# --- "Did you apply?" (2026-12-18) ---------------------------------------------------------------------------
+# Clicking Apply opens the employer's page; coming back, the Feed asks whether you applied (frontend ApplyPrompt).
+# Each click and answer is kept in the activity log (apply_clicked, apply_answer: the answer and the job), the data
+# a later "like jobs you applied to" boost in Best match learns from. The tracker and Remove changes themselves go
+# through their own routes (/api/applications, /api/jobs/{id}/hide).
+APPLY_EVENTS = ("clicked", "applied", "not_yet", "not_fit", "dismissed")
+
+
+class ApplyEventIn(BaseModel):
+    event: str = Field(max_length=20)
+
+
+@router.post("/api/jobs/{job_id}/apply-event")
+def apply_event(job_id: int, body: ApplyEventIn, request: Request, session: Session = Depends(get_session),
+                user: User = Depends(current_user)):
+    if viewing_as(request):
+        raise HTTPException(403, "You're viewing the portal as this user: it's read-only.")
+    if body.event not in APPLY_EVENTS:
+        raise HTTPException(400, "unknown event")
+    job = _job(session, job_id)
+    kind = "apply_clicked" if body.event == "clicked" else "apply_answer"
+    record(kind, user.id, f"{body.event} | job {job.id} | {job.title} | {job.company_name or ''}"[:500], request)
+    return {"recorded": body.event}
+

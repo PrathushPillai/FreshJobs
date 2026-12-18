@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
 import { CompanyReport } from './CompanyReport'
+import { noteApplyClick } from '../applyWatch'
 import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
 
@@ -281,6 +282,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             href={j.url}
             target="_blank"
             rel="noreferrer"
+            onClick={() => noteApplyClick(j)}
             className="rounded-full bg-gradient-to-r from-brand-600 via-violet-600 to-fuchsia-600 px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand-600/30 transition hover:-translate-y-px hover:brightness-110"
           >
             Apply on company site ↗

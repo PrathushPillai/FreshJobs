@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
 import { AccountCard, AlertsCard, PhoneNotificationsCard, RemovedJobsCard, VerifyEmailBanner } from './components/AccountSettings'
 import { Toaster } from './components/ui'
+import { ApplyPrompt } from './components/ApplyPrompt'
 import AuthScreen from './components/AuthScreen'
 import DownScreen from './components/DownScreen'
 import Feed from './components/Feed'
@@ -329,6 +330,7 @@ export default function App() {
         </Suspense>
       </main>
       <Toaster />
+      <ApplyPrompt readOnly={!!user.viewing_as} />
       <nav
         aria-label="Tabs"
         className="no-scrollbar fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-white/10 bg-ink/95 pb-[env(safe-area-inset-bottom)] text-white backdrop-blur-xl sm:hidden"

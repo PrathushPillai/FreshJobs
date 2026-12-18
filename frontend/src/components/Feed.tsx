@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } f
 import { useEffect, useRef, useState } from 'react'
 import { api, type ExpLevel, type Job, type JobQuery, type MatchBrief, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
+import { noteApplyClick } from '../applyWatch'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
@@ -324,6 +325,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
                 href={job.url}
                 target="_blank"
                 rel="noreferrer"
+                onClick={() => noteApplyClick(job)}
                 className="rounded-full bg-gradient-to-r from-brand-600 to-violet-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-md shadow-brand-600/25 transition hover:brightness-110"
               >
                 Apply ↗

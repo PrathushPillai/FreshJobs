@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { type ApplyAnswersInfo, type ApplyPick, type ApplyQuestion, type TrialSettings, api } from '../api'
 import { PageHeader } from './ui'
+import { noteApplyClick } from '../applyWatch'
 import manifest from '../../../extension/manifest.json'
 
 const EXTENSION_VERSION: string = manifest.version
@@ -156,6 +157,7 @@ function PickCard({ pick }: { pick: ApplyPick }) {
             href={pick.apply_url}
             target="_blank"
             rel="noreferrer"
+            onClick={() => noteApplyClick({ id: pick.job_id, title: pick.job?.title ?? '', company: pick.job?.company ?? '' })}
             className="rounded-xl bg-gradient-to-r from-brand-600 to-violet-600 px-3.5 py-1.5 text-sm font-semibold text-white shadow-sm"
           >
             Open the application ↗

@@ -240,3 +240,15 @@ def test_not_an_it_job_report_from_a_user_hides_it_for_them_and_reaches_the_admi
     assert session.get(Job, jid).it_role == role  # nobody else's feed changes
     assert session.query(Activity).filter_by(kind="it_role_reported").count() == 1
     assert titles(client.get("/api/jobs", params={"q": "mainframe"})) == ["Mainframe Programmer"]
+
+
+def test_apply_clicks_and_answers_are_recorded_for_learning(client, session):  # noqa: F811
+    """The "Did you apply?" prompt (2026-12-18) records each Apply click and answer in the activity log."""
+    jid = _id(client, "mainframe")
+    assert client.post(f"/api/jobs/{jid}/apply-event", json={"event": "clicked"}).status_code == 200
+    assert client.post(f"/api/jobs/{jid}/apply-event", json={"event": "applied"}).status_code == 200
+    assert client.post(f"/api/jobs/{jid}/apply-event", json={"event": "nonsense"}).status_code == 400
+    assert client.post("/api/jobs/999999/apply-event", json={"event": "clicked"}).status_code == 404
+    kinds = [(a.kind, a.detail.split(" | ")[0]) for a in session.query(Activity).order_by(Activity.id)
+             if a.kind.startswith("apply_")]
+    assert kinds == [("apply_clicked", "clicked"), ("apply_answer", "applied")]
