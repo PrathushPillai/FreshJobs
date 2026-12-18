@@ -26,7 +26,11 @@
 set -euo pipefail
 HOST="${FRESHJOBS_HOST:?set FRESHJOBS_HOST=ubuntu@<server ip>}"
 KEY="${FRESHJOBS_KEY:-$HOME/.ssh/freshjobs_oracle}"
-SSH="ssh -i $KEY -o StrictHostKeyChecking=accept-new"
+# Through Google's IAP tunnel (an ~/.ssh/config alias whose ProxyCommand is gcloud), Git Bash's own ssh hangs on
+# piped data, so Windows' OpenSSH carries it (FRESHJOBS_SSH overrides either way).
+SSH_BIN="${FRESHJOBS_SSH:-ssh}"
+case "$HOST" in *-iap) [ -z "${FRESHJOBS_SSH:-}" ] && [ -x /c/Windows/System32/OpenSSH/ssh.exe ] && SSH_BIN=/c/Windows/System32/OpenSSH/ssh.exe ;; esac
+SSH="$SSH_BIN -i $KEY -o StrictHostKeyChecking=accept-new"
 FULL=false
 NOW=false
 for arg in "$@"; do
