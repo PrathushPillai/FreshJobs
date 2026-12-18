@@ -137,6 +137,11 @@ sudo install -m 755 ~/freshjobs/deploy/freshjobs-backup.sh /usr/local/bin/freshj
 sudo install -m 755 ~/freshjobs/deploy/freshjobs-audit.sh /usr/local/bin/freshjobs-audit
 sudo cp ~/freshjobs/deploy/freshjobs-health.service ~/freshjobs/deploy/freshjobs-health.timer \
   ~/freshjobs/deploy/freshjobs-audit.service ~/freshjobs/deploy/freshjobs-audit.timer /etc/systemd/system/
+# A changed backend unit (UMask, environment) is installed here too; it takes effect with the next backend restart.
+if ! cmp -s ~/freshjobs/deploy/freshjobs-backend.service /etc/systemd/system/freshjobs-backend.service; then
+  sudo cp ~/freshjobs/deploy/freshjobs-backend.service /etc/systemd/system/
+  echo "installed the changed backend unit"
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now freshjobs-health.timer freshjobs-audit.timer >/dev/null
 restart_lane() {
