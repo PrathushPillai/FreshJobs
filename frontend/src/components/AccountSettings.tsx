@@ -398,8 +398,103 @@ export function AccountCard({ user }: { user: User }) {
       </form>
       {change.isSuccess && <p className="mt-2 text-sm text-emerald-700">✓ Password changed. Other devices were logged out.</p>}
       {change.isError && <p className="mt-2 text-sm text-rose-700">{(change.error as Error).message}</p>}
+      <TwoFactorSection />
       {!user.is_admin && <DeleteAccount />}
     </Card>
+  )
+}
+
+
+/** Second login step: an authenticator-app code after the password. Setup: password -> key to add to the app ->
+ * a code from the app -> recovery codes shown once. */
+function TwoFactorSection() {
+  const queryClient = useQueryClient()
+  const { data: status } = useQuery({ queryKey: ['two-factor'], queryFn: api.twoFactor })
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null)
+  const [codes, setCodes] = useState<string[] | null>(null)
+  const [turningOff, setTurningOff] = useState(false)
+  const done = () => {
+    setPassword('')
+    setCode('')
+    void queryClient.invalidateQueries({ queryKey: ['two-factor'] })
+    void queryClient.invalidateQueries({ queryKey: ['me'] })
+  }
+  const start = useMutation({ mutationFn: () => api.twoFactorSetup(password), onSuccess: (r) => { setSetup(r); setPassword('') } })
+  const enable = useMutation({
+    mutationFn: () => api.twoFactorEnable(code),
+    onSuccess: (r) => { setCodes(r.recovery_codes); setSetup(null); done() },
+  })
+  const disable = useMutation({
+    mutationFn: () => api.twoFactorDisable(password, code),
+    onSuccess: () => { setTurningOff(false); setCodes(null); done() },
+  })
+  const newCodes = useMutation({
+    mutationFn: () => api.twoFactorNewCodes(password, code),
+    onSuccess: (r) => { setCodes(r.recovery_codes); setTurningOff(false); done() },
+  })
+  const error = [start, enable, disable, newCodes].find((m) => m.isError)?.error as Error | undefined
+  const input = 'min-w-48 flex-1 rounded-xl border-0 bg-slate-50 px-3.5 py-2.5 text-sm ring-1 ring-slate-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500'
+  const button = 'rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60'
+  if (!status) return null
+  return (
+    <div className="mt-6 rounded-2xl p-4 ring-1 ring-slate-200">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="font-semibold text-slate-900">Second login step</p>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${status.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+          {status.enabled ? `On · ${status.recovery_left} recovery codes left` : 'Off'}
+        </span>
+      </div>
+      <p className="text-sm text-slate-500">
+        After your password, FreshJobs asks for a 6-digit code from an authenticator app on your phone (Google Authenticator,
+        Microsoft Authenticator, 1Password…), so a stolen password alone can't get in.
+      </p>
+
+      {codes && (
+        <div className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
+          <p className="font-semibold">Save these recovery codes now. Each works once if you lose your phone; they won't be shown again.</p>
+          <p className="mt-2 grid grid-cols-2 gap-1 font-mono sm:grid-cols-4">{codes.map((c) => <span key={c}>{c}</span>)}</p>
+          <button onClick={() => setCodes(null)} className="mt-2 font-semibold underline">I saved them</button>
+        </div>
+      )}
+
+      {!status.enabled && !setup && (
+        <form onSubmit={(e) => { e.preventDefault(); start.mutate() }} className="mt-3 flex flex-wrap gap-2">
+          <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" autoComplete="current-password" className={input} />
+          <button disabled={start.isPending} className={button}>{start.isPending ? 'Starting…' : 'Set it up'}</button>
+        </form>
+      )}
+
+      {!status.enabled && setup && (
+        <form onSubmit={(e) => { e.preventDefault(); enable.mutate() }} className="mt-3 space-y-2 text-sm">
+          <p>1. In your authenticator app, add an account by <b>setup key</b> (on this phone you can <a href={setup.uri} className="font-semibold text-brand-700 underline">open it in the app</a>):</p>
+          <p className="break-all rounded-lg bg-slate-50 px-3 py-2 font-mono text-base tracking-wider ring-1 ring-slate-200">{setup.secret.match(/.{1,4}/g)?.join(' ')}</p>
+          <p>2. Type the 6-digit code it shows:</p>
+          <div className="flex flex-wrap gap-2">
+            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456" inputMode="numeric" autoComplete="one-time-code" required className={input} />
+            <button disabled={enable.isPending} className={button}>{enable.isPending ? 'Checking…' : 'Turn on'}</button>
+            <button type="button" onClick={() => setSetup(null)} className="px-2 text-sm font-semibold text-slate-500">Cancel</button>
+          </div>
+        </form>
+      )}
+
+      {status.enabled && !turningOff && (
+        <button onClick={() => setTurningOff(true)} className="mt-3 rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">
+          Turn off or get new recovery codes…
+        </button>
+      )}
+      {status.enabled && turningOff && (
+        <form onSubmit={(e) => e.preventDefault()} className="mt-3 flex flex-wrap gap-2">
+          <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" autoComplete="current-password" className={input} />
+          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Code or recovery code" autoComplete="one-time-code" required className={input} />
+          <button type="button" disabled={newCodes.isPending || !password || !code} onClick={() => newCodes.mutate()} className={button}>New recovery codes</button>
+          <button type="button" disabled={disable.isPending || !password || !code} onClick={() => disable.mutate()} className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60">Turn off</button>
+          <button type="button" onClick={() => setTurningOff(false)} className="px-2 text-sm font-semibold text-slate-500">Cancel</button>
+        </form>
+      )}
+      {error && <p className="mt-2 text-sm text-rose-700">{error.message}</p>}
+    </div>
   )
 }
 

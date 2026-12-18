@@ -4,6 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# New files (the database's -wal/-shm, status files, vapid.json) readable by the ubuntu user only
+UMask=0077
 User=ubuntu
 WorkingDirectory=/home/ubuntu/freshjobs/backend
 # One API process; it starts the polling lanes and discovery as its own worker processes (app/lanes.py), which

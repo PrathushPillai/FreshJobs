@@ -516,6 +516,13 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     unsubscribe_token: Mapped[str] = mapped_column(String(64), unique=True)  # one-click unsubscribe, no login
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)  # set by the admin: can't log in, gets no email
+    # Second login step (app/totp.py): an authenticator-app code after the password. The secret is kept while
+    # setting it up (totp_enabled false) and from then on; totp_last_step stops a code being used twice;
+    # totp_recovery holds the SHA-256 of the unused one-time recovery codes, space-separated.
+    totp_secret: Mapped[str | None] = mapped_column(String(64))
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    totp_last_step: Mapped[int | None] = mapped_column(Integer)
+    totp_recovery: Mapped[str] = mapped_column(Text, default="")
 
 
 class AuthSession(Base):

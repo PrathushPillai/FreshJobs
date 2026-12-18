@@ -7,6 +7,7 @@
 # steps and starts again whenever the database changes in between: on 2026-11-12 the 09:15 UTC run was still going
 # at 17:30, restarting all day while the pollers wrote, and kept the 2-vCPU server's CPU and disk busy.
 set -euo pipefail
+umask 077  # backups hold every account: readable by the ubuntu user only
 DATA=/home/ubuntu/freshjobs-data
 OUT="$DATA/backups/jobs-$(date +%Y%m%d).db"
 NICE="nice -n 19 ionice -c 3"

@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.activity import record
 from app.config import settings
 from app.db import get_session
+from app import totp
 from app.models import AuthSession, AuthToken, User, UserPrefs
 
 log = logging.getLogger(__name__)
@@ -239,6 +240,7 @@ class SignupIn(BaseModel):
 class LoginIn(BaseModel):
     email: str
     password: str
+    code: str = ""  # the authenticator code (or a recovery code) when the account has the second step on
 
 
 class TokenIn(BaseModel):
@@ -248,6 +250,7 @@ class TokenIn(BaseModel):
 class ResetIn(BaseModel):
     token: str
     password: str
+    code: str = ""
 
 
 class EmailIn(BaseModel):
@@ -261,7 +264,46 @@ class PasswordIn(BaseModel):
 
 def _me(user: User) -> dict:
     return {"id": user.id, "email": user.email, "name": user.name, "is_admin": user.is_admin,
-            "email_verified": user.email_verified_at is not None}
+            "email_verified": user.email_verified_at is not None, "two_factor": bool(user.totp_enabled)}
+
+
+# --------------------------------------------------------------------------------------------- second step
+
+# The answer that tells the login screen to ask for the authenticator code (the password was right).
+TWO_FACTOR = "two_factor_required"
+
+
+def second_step_ok(db: Session, user: User, code: str) -> bool:
+    """True when `code` is the account's current authenticator code (never one already used) or one of its
+    unused recovery codes (used up here). The caller commits."""
+    code = (code or "").strip()
+    if not code or not user.totp_secret:
+        return False
+    step = totp.match(user.totp_secret, code, after=user.totp_last_step)
+    if step is not None:
+        user.totp_last_step = step
+        return True
+    hashes = (user.totp_recovery or "").split()
+    h = totp.hash_recovery(code)
+    if h in hashes:
+        hashes.remove(h)
+        user.totp_recovery = " ".join(hashes)
+        record("two_factor_recovery_used", user.id, f"{len(hashes)} left")
+        return True
+    return False
+
+
+def _require_second_step(db: Session, user: User, code: str, keys: tuple[str, ...], request: Request | None) -> None:
+    """Raise unless the account has no second step or `code` passes it. A wrong code counts as a failed login."""
+    if not user.totp_enabled:
+        return
+    if not (code or "").strip():
+        raise HTTPException(401, TWO_FACTOR)
+    if not second_step_ok(db, user, code):
+        _record_failure(*keys)
+        record("login_failed", user.id, "wrong authenticator code", request)
+        raise HTTPException(401, "That code isn't right. Use the current code from your authenticator app, or a "
+                                 "recovery code.")
 
 
 def _client(request: Request) -> str:
@@ -325,6 +367,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if user.disabled:
         record("login_failed", user.id, "account switched off", request)
         raise HTTPException(403, "This account has been switched off. Contact the portal's admin.")
+    _require_second_step(db, user, body.code, keys + ("email:" + email,), request)
     _start_session(db, user, response)
     record("login", user.id, "", request)
     return _me(user)
@@ -458,6 +501,13 @@ def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_s
 @router.post("/api/auth/reset")
 def reset_password(body: ResetIn, response: Response, db: Session = Depends(get_session)):
     _check_password(body.password)
+    # The link alone mustn't get past the second step: check the code before the link is used up.
+    row = db.get(AuthToken, _sha(body.token or ""))
+    pending = db.get(User, row.user_id) if row is not None and row.purpose == "reset" and row.used_at is None else None
+    if pending is not None and pending.totp_enabled:
+        if _too_many_failures("reset2:" + str(pending.id)):
+            raise HTTPException(429, "Too many attempts. Wait 15 minutes.")
+        _require_second_step(db, pending, body.code, ("reset2:" + str(pending.id),), None)
     user = use_token(db, body.token, "reset")
     if user is None:
         raise HTTPException(400, "That reset link is invalid or has expired. Ask for a new one.")
@@ -482,6 +532,105 @@ def change_password(body: PasswordIn, request: Request, user: User = Depends(cur
     db.commit()
     record("password_changed", user.id, "", request)
     return {"ok": True}
+
+
+class TwoFactorSetupIn(BaseModel):
+    password: str
+
+
+class TwoFactorCodeIn(BaseModel):
+    code: str
+
+
+class TwoFactorOffIn(BaseModel):
+    password: str
+    code: str
+
+
+def _two_factor_guard(user: User, request: Request) -> tuple[str, ...]:
+    keys = ("2fa:" + str(user.id), _client(request))
+    if _too_many_failures(*keys):
+        raise HTTPException(429, "Too many attempts. Wait 15 minutes.")
+    return keys
+
+
+@router.post("/api/auth/2fa/setup")
+def two_factor_setup(body: TwoFactorSetupIn, request: Request, user: User = Depends(current_user),
+                     db: Session = Depends(get_session)):
+    """Start turning the second step on: a new secret to add to an authenticator app. Nothing changes at login
+    until /enable gets a code from that app."""
+    keys = _two_factor_guard(user, request)
+    if user.totp_enabled:
+        raise HTTPException(400, "The second step is already on. Turn it off first to set up a new app.")
+    if not verify_password(body.password, user.password_hash):
+        _record_failure(*keys)
+        raise HTTPException(400, "Your password isn't right.")
+    user.totp_secret = totp.new_secret()
+    db.commit()
+    return {"secret": user.totp_secret, "uri": totp.otpauth_uri(user.totp_secret, user.email)}
+
+
+@router.post("/api/auth/2fa/enable")
+def two_factor_enable(body: TwoFactorCodeIn, request: Request, user: User = Depends(current_user),
+                      db: Session = Depends(get_session)):
+    keys = _two_factor_guard(user, request)
+    if user.totp_enabled:
+        raise HTTPException(400, "The second step is already on.")
+    step = totp.match(user.totp_secret or "", body.code)
+    if step is None:
+        _record_failure(*keys)
+        raise HTTPException(400, "That code doesn't match. Check the app shows FreshJobs and try the current code.")
+    codes = totp.new_recovery_codes()
+    user.totp_enabled, user.totp_last_step = True, step
+    user.totp_recovery = " ".join(totp.hash_recovery(c) for c in codes)
+    keep = _sha(request.cookies.get(COOKIE, ""))  # every other browser must log in again, with the code
+    db.execute(delete(AuthSession).where(AuthSession.user_id == user.id, AuthSession.token_hash != keep))
+    db.commit()
+    record("two_factor_on", user.id, "", request)
+    return {"ok": True, "recovery_codes": codes}
+
+
+@router.post("/api/auth/2fa/disable")
+def two_factor_disable(body: TwoFactorOffIn, request: Request, user: User = Depends(current_user),
+                       db: Session = Depends(get_session)):
+    keys = _two_factor_guard(user, request)
+    if not user.totp_enabled:
+        return {"ok": True}
+    if not verify_password(body.password, user.password_hash) or not second_step_ok(db, user, body.code):
+        _record_failure(*keys)
+        db.commit()
+        raise HTTPException(400, "Your password or code isn't right.")
+    user.totp_enabled, user.totp_secret, user.totp_last_step, user.totp_recovery = False, None, None, ""
+    db.commit()
+    record("two_factor_off", user.id, "", request)
+    return {"ok": True}
+
+
+@router.post("/api/auth/2fa/recovery-codes")
+def two_factor_new_codes(body: TwoFactorOffIn, request: Request, user: User = Depends(current_user),
+                         db: Session = Depends(get_session)):
+    """Fresh recovery codes (the old ones stop working)."""
+    keys = _two_factor_guard(user, request)
+    if not user.totp_enabled:
+        raise HTTPException(400, "The second step is off.")
+    if not verify_password(body.password, user.password_hash) or not second_step_ok(db, user, body.code):
+        _record_failure(*keys)
+        db.commit()
+        raise HTTPException(400, "Your password or code isn't right.")
+    codes = totp.new_recovery_codes()
+    user.totp_recovery = " ".join(totp.hash_recovery(c) for c in codes)
+    db.commit()
+    record("two_factor_codes", user.id, "", request)
+    return {"ok": True, "recovery_codes": codes}
+
+
+def two_factor_status(user: User) -> dict:
+    return {"enabled": bool(user.totp_enabled), "recovery_left": len((user.totp_recovery or "").split())}
+
+
+@router.get("/api/auth/2fa")
+def two_factor_get(user: User = Depends(current_user)):
+    return two_factor_status(user)
 
 
 class DeleteAccountIn(BaseModel):

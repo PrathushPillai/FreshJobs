@@ -92,6 +92,9 @@ function Submit({ busy, children }: { busy: boolean; children: ReactNode }) {
   )
 }
 
+/** The login answer when the password was right and the account wants its authenticator code. */
+const TWO_FACTOR = 'two_factor_required'
+
 const FEATURES = [
   { icon: '⚡', title: 'Minutes fresh', text: 'Straight from 25,000+ company career sites, long before LinkedIn.' },
   { icon: '🛂', title: 'Visa signals on every job', text: 'H-1B history, E-Verify, OPT/CPT and "says it sponsors".' },
@@ -105,6 +108,9 @@ export default function AuthScreen({ resetToken, onDone }: { resetToken?: string
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  // The account has the second login step on: the password was right, now the authenticator code.
+  const [needCode, setNeedCode] = useState(false)
+  const [code, setCode] = useState('')
   const [forgotSent, setForgotSent] = useState(false)
   const [dialog, setDialog] = useState<'support' | 'privacy' | null>(null)
 
@@ -116,8 +122,8 @@ export default function AuthScreen({ resetToken, onDone }: { resetToken?: string
   const submit = useMutation({
     mutationFn: async () => {
       if (mode === 'signup') return api.signup(name, email, password)
-      if (mode === 'login') return api.login(email, password)
-      if (mode === 'reset') return api.resetPassword(resetToken ?? '', password)
+      if (mode === 'login') return api.login(email, password, code)
+      if (mode === 'reset') return api.resetPassword(resetToken ?? '', password, code)
       await api.forgotPassword(email)
       return null
     },
@@ -125,18 +131,24 @@ export default function AuthScreen({ resetToken, onDone }: { resetToken?: string
       if (user) signedIn(user)
       else setForgotSent(true)
     },
+    onError: (e) => {
+      if ((e as Error).message === TWO_FACTOR) setNeedCode(true)
+    },
   })
   const go = (m: Mode) => {
     submit.reset()
     setForgotSent(false)
     setPassword('')
+    setNeedCode(false)
+    setCode('')
     setMode(m)
   }
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
     submit.mutate()
   }
-  const error = (submit.error as Error | null)?.message
+  const rawError = (submit.error as Error | null)?.message
+  const error = rawError === TWO_FACTOR ? undefined : rawError
 
   const heading = {
     login: { title: 'Welcome back', sub: 'Log in to see what was posted since you left.' },
@@ -248,6 +260,20 @@ export default function AuthScreen({ resetToken, onDone }: { resetToken?: string
                       placeholder={mode === 'login' ? 'Your password' : 'At least 8 characters'}
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                       showMeter={mode !== 'login'}
+                    />
+                  </Field>
+                )}
+                {needCode && (mode === 'login' || mode === 'reset') && (
+                  <Field label="Code from your authenticator app">
+                    <input
+                      value={code}
+                      onChange={(e) => setCode(e.target.value)}
+                      placeholder="6-digit code, or a recovery code"
+                      autoComplete="one-time-code"
+                      inputMode="text"
+                      autoFocus
+                      required
+                      className={INPUT}
                     />
                   </Field>
                 )}

@@ -259,6 +259,8 @@ export interface User {
   name: string
   is_admin: boolean
   email_verified: boolean
+  /** The account asks for an authenticator code after the password. */
+  two_factor?: boolean
   /** Set while the admin views the portal as this user (read-only). */
   viewing_as?: { admin_email: string; until?: string | null }
 }
@@ -716,14 +718,23 @@ export const api = {
   me: () => request<User>('/api/auth/me'),
   signup: (name: string, email: string, password: string) =>
     request<User>('/api/auth/signup', { method: 'POST', body: JSON.stringify({ name, email, password }) }),
-  login: (email: string, password: string) =>
-    request<User>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  login: (email: string, password: string, code = '') =>
+    request<User>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password, code }) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   verifyEmail: (token: string) => request<User>('/api/auth/verify', { method: 'POST', body: JSON.stringify({ token }) }),
   resendVerification: () => request<{ sent: boolean; already_verified?: boolean }>('/api/auth/resend-verification', { method: 'POST' }),
   forgotPassword: (email: string) => request<{ ok: boolean }>('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email }) }),
-  resetPassword: (token: string, password: string) =>
-    request<User>('/api/auth/reset', { method: 'POST', body: JSON.stringify({ token, password }) }),
+  resetPassword: (token: string, password: string, code = '') =>
+    request<User>('/api/auth/reset', { method: 'POST', body: JSON.stringify({ token, password, code }) }),
+  twoFactor: () => request<{ enabled: boolean; recovery_left: number }>('/api/auth/2fa'),
+  twoFactorSetup: (password: string) =>
+    request<{ secret: string; uri: string }>('/api/auth/2fa/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  twoFactorEnable: (code: string) =>
+    request<{ ok: boolean; recovery_codes: string[] }>('/api/auth/2fa/enable', { method: 'POST', body: JSON.stringify({ code }) }),
+  twoFactorDisable: (password: string, code: string) =>
+    request<{ ok: boolean }>('/api/auth/2fa/disable', { method: 'POST', body: JSON.stringify({ password, code }) }),
+  twoFactorNewCodes: (password: string, code: string) =>
+    request<{ ok: boolean; recovery_codes: string[] }>('/api/auth/2fa/recovery-codes', { method: 'POST', body: JSON.stringify({ password, code }) }),
   changePassword: (current: string, next: string) =>
     request<{ ok: boolean }>('/api/auth/password', { method: 'POST', body: JSON.stringify({ current, new: next }) }),
   deleteAccount: (password: string) => request<{ ok: boolean }>('/api/auth/account', { method: 'DELETE', body: JSON.stringify({ password }) }),
