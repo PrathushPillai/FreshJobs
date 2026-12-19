@@ -186,3 +186,21 @@ def test_titles_learned_from_filings_come_before_the_rules(session, monkeypatch)
     assert oflc.import_title_socs(session, learned) == 1  # under 5 filings: not kept
     assert oflc.soc_for(session, "X", "Senior Project Manager (Hybrid)") == ("15-1299", "filings")
     assert oflc.soc_for(session, "X", "Rare Software Title") == ("15-1252", "title")  # falls back to the rules
+
+
+def test_wage_years_are_read_from_the_small_county_table(session, tmp_path):
+    """Listing the loaded years once scanned all of oflc_wages (1.5M rows, 8 s cold on the server), on the first page
+    after every restart and once an hour."""
+    from sqlalchemy import event
+
+    from app import db
+    _load(session, tmp_path)
+    oflc.clear_caches()
+    seen = []
+    listener = lambda conn, cur, stmt, *a: seen.append(stmt)  # noqa: E731
+    event.listen(db.engine, "before_cursor_execute", listener)
+    try:
+        assert oflc.years(session) == ["2026-27", "2025-26"]
+    finally:
+        event.remove(db.engine, "before_cursor_execute", listener)
+    assert seen and not any("oflc_wages" in s for s in seen)

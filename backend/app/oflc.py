@@ -93,7 +93,9 @@ def years(session: Session) -> list[str]:
     """Wage years in the database, newest first."""
     global _years, _years_at
     if _years is None or time.monotonic() - _years_at > YEARS_FOR_SECONDS:
-        found = sorted((r[0] for r in session.execute(text("SELECT DISTINCT year FROM oflc_wages"))), reverse=True)
+        # From the county table (~6,500 rows a year), never oflc_wages: DISTINCT over its 1.5M rows took 8 s cold and
+        # held up the first page after every restart (2026-12-19). import_year loads both together.
+        found = sorted((r[0] for r in session.execute(text("SELECT DISTINCT year FROM oflc_counties"))), reverse=True)
         if found != (_years or []):
             _areas.clear()
             _wages.clear()
