@@ -794,20 +794,29 @@ def _fts(name: str, match: str):
 # Recent-first windows for a broad search (ids newer than the newest id minus this; then all of them). Job ids grow with
 # the time we found the job (~100k a day with first scans), and a page sorted newest or posted shows recent jobs.
 RECENT_WINDOWS = (100_000, 400_000)
-RECENT_MARGIN = timedelta(hours=2)  # lanes save in parallel, so ids and found times are only nearly in step
+RECENT_MARGIN = timedelta(hours=2)
+RECENT_SPARE = 3  # a window needs this many times the jobs wanted in raw matches before it's tried  # lanes save in parallel, so ids and found times are only nearly in step
 
 
-def _recent_first(session: Session, stmt, sort_col, need: int):
+def _recent_first(session: Session, stmt, sort_col, need: int | None, match: str):
     """Rows of a walk ordered by sort_col DESC (limit need), looked for among recent jobs first. A window's answer is
     taken only when it fills the page and its last job is newer than anything outside the window (the newest found or
     posted time of the ids just below it, plus a margin), so the result is the same as the full query's. Else the next
     window, and last the full query. need=None counts instead: a window with more than COUNT_CAP matches is the capped
     count. "engineer" 5 s -> 0.4 s: every "jobs.id IN (MATCH)" list is built only for the window (2026-12-19)."""
     top = session.scalar(select(func.max(Job.id))) or 0
+    # A window is tried only when its raw full-text matches (counted up to a cap: cheap) are several times what the
+    # page or the capped count needs; filters drop many. "data engineer" (25k matches, few recent) tried both windows
+    # and the full count: three counts for one.
+    enough = RECENT_SPARE * (COUNT_CAP + 1 if need is None else need)
     for size in RECENT_WINDOWS:
         lo = top - size
         if lo <= 0:
             break
+        raw = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m AND rowid > :lo"
+                                  " LIMIT :cap)"), {"m": match, "lo": lo, "cap": enough})
+        if raw < enough:
+            continue
         windowed = stmt.where(Job.id > lo).params(fts_lo=lo)
         if need is None:
             n = session.scalar(select(func.count()).select_from(windowed.limit(COUNT_CAP + 1).subquery()))
@@ -1255,14 +1264,16 @@ def list_jobs(
     # counted from its job_locations ids checked in ix_jobs_id_feed (status filters as "+jobs.col"), and
     # "sponsors only" as a plain range of ix_jobs_by_sponsor. Walking the sort index for them read most of the
     # 2.4M open jobs' entries: Boston 0.39 -> 0.02 s, CA 0.33 -> 0.04 s, sponsors 0.41 -> 0.002 s (2026-12-13).
-    count_ids = ids
+    # Without the Best-match score join: user_job_matches has one row per user and job, so the outer join can't change
+    # the count, and dropping it lets the count stay on the jobs indexes (For you counted in 0.4-0.9 s, 2026-12-19).
+    count_ids = stmt.with_only_columns(Job.id)
     if not q and sort != "match" and (place_walk or sponsors_only):
         count_ids = build(fts_first or place_walk, count=True).with_only_columns(Job.id)
     if tier_matches:
         # A search: count its full-text matches through ix_jobs_id_feed, never their rows (see db.indexed_by).
         count_ids = indexed_by(count_ids, "ix_jobs_id_feed")
     if recent_first:
-        total = _recent_first(session, count_ids, None, None)
+        total = _recent_first(session, count_ids, None, None, combined)
     else:
         total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
     order = {
@@ -1345,7 +1356,8 @@ def list_jobs(
             # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
             walked = by_id(tier_ids, from_matches or bool(states or cities), walk=True).order_by(*order)
             if recent_first and not from_matches and not to_skip:
-                got = _recent_first(session, walked, Job.first_seen_at if sort == "newest" else Job.listed_at, wanted)
+                got = _recent_first(session, walked, Job.first_seen_at if sort == "newest" else Job.listed_at, wanted,
+                                    combined)
             else:
                 got = list(session.scalars(walked.limit(wanted).offset(to_skip)))
             page_ids += got

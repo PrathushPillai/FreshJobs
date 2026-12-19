@@ -939,6 +939,7 @@ def test_a_broad_search_looks_among_recent_jobs_first_with_the_same_results(sess
                         now - timedelta(hours=len(titles) - i))
     session.commit()
     monkeypatch.setattr(main, "FTS_FIRST_MAX", 0)  # every search counts as broad
+    monkeypatch.setattr(main, "RECENT_SPARE", 1)
     seen = []
     listener = lambda conn, cur, stmt, params, *a: seen.append((stmt, params))  # noqa: E731
 
@@ -979,16 +980,43 @@ def test_recent_first_answers_from_the_window_when_it_proves_the_page(session, n
     session.commit()
     monkeypatch.setattr(main, "RECENT_WINDOWS", (3,))
     monkeypatch.setattr(main, "RECENT_MARGIN", timedelta(0))
+    monkeypatch.setattr(main, "RECENT_SPARE", 1)
     stmt = select(Job.id).where(Job.closed_at.is_(None)).order_by(Job.first_seen_at.desc(), Job.id.desc())
     full = list(session.scalars(stmt.limit(2)))
     seen = []
     listener = lambda conn, cur, st, *a: seen.append(st)  # noqa: E731
     event.listen(db.engine, "before_cursor_execute", listener)
     try:
-        got = main._recent_first(session, stmt, Job.first_seen_at, 2)
+        got = main._recent_first(session, stmt, Job.first_seen_at, 2, '"engineer"')
     finally:
         event.remove(db.engine, "before_cursor_execute", listener)
     assert got == full
     walks = [st for st in seen if "ORDER BY" in st]
     assert len(walks) == 1 and "jobs.id > ?" in walks[0]  # answered by the window; no full walk after it
-    assert main._recent_first(session, stmt, Job.first_seen_at, 4) == list(session.scalars(stmt.limit(4)))
+    assert main._recent_first(session, stmt, Job.first_seen_at, 4, '"engineer"') == list(session.scalars(stmt.limit(4)))
+
+
+def test_recent_first_skips_a_window_without_enough_matches(session, now, monkeypatch):
+    """A window whose raw full-text matches can't fill the page (RECENT_SPARE times what's needed) isn't tried."""
+    from sqlalchemy import event, select
+
+    from app import db, main
+    acme = Company(name="Acme", ats="greenhouse", slug="acme")
+    session.add(acme)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, acme, [], prefs, now - timedelta(hours=30))
+    for i in range(8):
+        process_company(session, acme, [nj(str(i), f"Engineer {i}")], prefs, now - timedelta(hours=8 - i))
+    session.commit()
+    monkeypatch.setattr(main, "RECENT_WINDOWS", (3,))
+    stmt = select(Job.id).where(Job.closed_at.is_(None)).order_by(Job.first_seen_at.desc(), Job.id.desc())
+    seen = []
+    listener = lambda conn, cur, st, *a: seen.append(st)  # noqa: E731
+    event.listen(db.engine, "before_cursor_execute", listener)
+    try:
+        got = main._recent_first(session, stmt, Job.first_seen_at, 2, '"engineer"')  # needs 6 raw, the window has 3
+    finally:
+        event.remove(db.engine, "before_cursor_execute", listener)
+    assert got == list(session.scalars(stmt.limit(2)))
+    assert not any("jobs.id > ?" in st for st in seen)
