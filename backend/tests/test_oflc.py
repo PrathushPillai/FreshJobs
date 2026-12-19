@@ -159,3 +159,17 @@ def test_wage_years_loaded_while_running_are_seen_without_a_restart(session, tmp
     _load(session, tmp_path)
     oflc._years, oflc._years_at = None, 0.0  # as in another process: the import cleared only its own caches
     assert oflc.years(session) == ["2026-27", "2025-26"]
+
+
+def test_title_occupations_for_wage_levels(session, monkeypatch):
+    """IT titles get the occupation employers file them under; a word like "Account" in a product title is not an
+    accountant, and sales or finance titles get no estimate at all."""
+    monkeypatch.setattr("app.h1b.role_history", lambda *a, **k: None)
+    cases = {"Manager, Product Management- Card Account Participant Services": "11-3021",
+             "Engineering Manager, Payments": "11-3021", "Senior Solutions Architect": "15-1299",
+             "IT Support Technician": "15-1232", "SAP FICO Consultant": "15-1299", "Senior Data Engineer": "15-1243",
+             "Backend Software Engineer": "15-1252"}
+    for title, soc in cases.items():
+        assert oflc.soc_for(session, "X", title) == (soc, "title"), title
+    assert oflc.soc_for(session, "X", "Account Executive") is None
+    assert oflc.soc_for(session, "X", "Financial Analyst") is None

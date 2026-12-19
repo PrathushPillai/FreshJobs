@@ -275,6 +275,23 @@ def level_of(wage: float | None, levels: tuple | None) -> int | None:
     return reached
 
 
+# Title -> occupation for wage levels, checked in order before the H-1B history's looser list (whose "account" rule
+# made "Product Management - Card Account" an accountant). IT titles first; the codes are the ones employers file.
+_LEVEL_SOC = [
+    (r"engineering manager|manager,? (?:software |data |platform )?engineering|director,? (?:of )?(?:software |data )?"
+     r"engineering|head of (?:engineering|data|platform|infrastructure)|vp,? (?:of )?engineering|\bcto\b|"
+     r"\bit (?:manager|director)|(?:manager|director),? (?:it|information technology|technology)\b", "11-3021"),
+    (r"product (?:manag|owner|lead|director)|head of product|technical program manager|\btpm\b", "11-3021"),
+    (r"(?:solutions?|software|cloud|data|enterprise|technical|security|network|systems?) architect", "15-1299"),
+    (r"help ?desk|desktop support|it support|technical support|service desk|support (?:engineer|specialist|technician)|"
+     r"it technician", "15-1232"),
+    (r"database administrator|\bdba\b", "15-1242"),
+    (r"(?:sap|salesforce|servicenow|workday|oracle|erp|crm|dynamics|netsuite|peoplesoft)\b.*(?:consultant|analyst|"
+     r"developer|engineer|administrator|architect)", "15-1299"),
+    (r"(?:it|systems?|technical|technology) (?:analyst|consultant)", "15-1211"),
+]
+
+
 def soc_for(session: Session, company: str, title: str) -> tuple[str, str] | None:
     """(SOC code, how) for a job: the employer's own LCA occupation for a similar title, else the title's usual one."""
     from app.h1b import _TITLE_SOC, role_history
@@ -287,7 +304,12 @@ def soc_for(session: Session, company: str, title: str) -> tuple[str, str] | Non
     if match and match.get("soc_code"):
         return match["soc_code"], "employer"
     lowered = (title or "").lower()
+    for pattern, soc in _LEVEL_SOC:
+        if re.search(pattern, lowered):
+            return soc, "title"
     for pattern, socs in _TITLE_SOC:
+        if socs[0].startswith("13-2"):  # accounting and finance: too loose a match on titles ("Card Account")
+            continue
         if re.search(pattern, lowered):
             return socs[0], "title"
     return None
