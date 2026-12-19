@@ -529,6 +529,10 @@ def misses_to_close(company: Company) -> int:
     return min(FLAP_MAX_MISSES, max(base, math.ceil(FLAP_HOURS * 60 / interval)))
 
 
+# A save with commit_every set commits at least this often, so the API never waits long for the write lock.
+COMMIT_SECONDS = 2.0
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -565,7 +569,15 @@ def process_company(
     vouches = board_vouches(company.ats)
     lists_gone = bool(getattr(ADAPTERS.get(company.ats), "lists_gone_jobs", False))
 
+    last_commit = time.monotonic()
     for nj in fetched:
+        if commit_every and time.monotonic() - last_commit > COMMIT_SECONDS:
+            # Commit by time too: a save that mostly fills in descriptions of known jobs (JazzHR's enrichment,
+            # thousands a poll) never reaches commit_every new jobs, and once its first change was flushed it
+            # held the write lock for its whole run (2026-12-18: a bulk-lane save made a 2FA setup wait 23 s
+            # and its confirm 42 s, and a login failed after 120 s right after a restart).
+            session.commit()
+            last_commit = time.monotonic()
         if nj.external_id in seen_ids:
             continue
         seen_ids.add(nj.external_id)
@@ -668,6 +680,7 @@ def process_company(
             # A big board's first scan adds thousands of jobs: commit in batches so the
             # SQLite write lock is never held long enough to block the other lane or the API.
             session.commit()
+            last_commit = time.monotonic()
 
     missed: dict[int, list[int]] = {}  # new missed_polls -> job ids still short of closing
     to_close: list[int] = []

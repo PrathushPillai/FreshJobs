@@ -924,3 +924,23 @@ def test_a_board_that_keeps_reopening_jobs_closes_them_only_after_a_day_of_misse
     process_company(session, company, [nj(str(i)) for i in range(1, 12)], prefs, t)
     assert jobs[0].closed_at is not None
 
+
+
+def test_a_save_that_only_fills_in_descriptions_commits_as_it_goes(session, now, monkeypatch):
+    # JazzHR fills in thousands of known jobs' descriptions a poll; none is a new job, so commit_every alone never
+    # committed and the save held the write lock for its whole run. It now also commits by time.
+    from sqlalchemy import event
+
+    from app.pipeline import poller
+    company, prefs = make_company(session), get_prefs(session)
+    jobs = process_company(session, company, [nj(str(i), description="") for i in range(5)], prefs, now)
+    commits = []
+    event.listen(session, "after_commit", lambda s: commits.append(1))
+    monkeypatch.setattr(poller, "COMMIT_SECONDS", -1)  # every job is "past due"
+    process_company(session, company, [nj(str(i)) for i in range(5)], prefs, now + timedelta(minutes=10), commit_every=200)
+    assert len(commits) >= 4
+    assert all(j.described and j.description == DESC for j in jobs)
+    monkeypatch.setattr(poller, "COMMIT_SECONDS", 3600)
+    commits.clear()
+    process_company(session, company, [nj(str(i)) for i in range(5)], prefs, now + timedelta(minutes=20), commit_every=200)
+    assert commits == []  # a quick save still commits once, at the end, in its caller
