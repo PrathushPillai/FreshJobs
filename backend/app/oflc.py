@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import sys
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -51,13 +52,16 @@ _COUNTY_SUFFIX = re.compile(r"\s+(?:county|parish|borough|census area|municipali
 _areas: dict[tuple, tuple | None] = {}
 _wages: dict[tuple, tuple | None] = {}
 _years: list[str] | None = None
+_years_at = 0.0
+YEARS_FOR_SECONDS = 3600  # an import in another process (a new July table) shows up within the hour
 
 
 def clear_caches() -> None:
-    global _years
+    global _years, _years_at
     _areas.clear()
     _wages.clear()
     _years = None
+    _years_at = 0.0
 
 
 def county_key(name: str) -> str:
@@ -87,9 +91,15 @@ def previous_year(year: str) -> str:
 
 def years(session: Session) -> list[str]:
     """Wage years in the database, newest first."""
-    global _years
-    if _years is None:
-        _years = sorted((r[0] for r in session.execute(text("SELECT DISTINCT year FROM oflc_wages"))), reverse=True)
+    global _years, _years_at
+    if _years is None or time.monotonic() - _years_at > YEARS_FOR_SECONDS:
+        found = sorted((r[0] for r in session.execute(text("SELECT DISTINCT year FROM oflc_wages"))), reverse=True)
+        if found != (_years or []):
+            _areas.clear()
+            _wages.clear()
+        # Nothing loaded yet: ask again next time (the tables may be imported while the backend runs).
+        _years, _years_at = (found, time.monotonic()) if found else (None, 0.0)
+        return found
     return _years
 
 

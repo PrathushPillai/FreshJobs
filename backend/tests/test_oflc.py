@@ -152,3 +152,10 @@ def test_api_cards_detail_and_calculator(session, tmp_path, now):
         assert c.get("/api/wage-levels", params={"salary": 1, "soc": "nope", "places": ["Austin, TX"]}).status_code == 400
         assert c.get("/api/wage-levels", params={"salary": 1, "soc": "15-1252"}).status_code == 400
         assert c.get("/api/wage-levels/occupations", params={"q": "software"}).json()[0]["soc"] == "15-1252"
+
+
+def test_wage_years_loaded_while_running_are_seen_without_a_restart(session, tmp_path):
+    assert oflc.years(session) == [] and oflc.current_year(session) is None  # nothing loaded: not cached
+    _load(session, tmp_path)
+    oflc._years, oflc._years_at = None, 0.0  # as in another process: the import cleared only its own caches
+    assert oflc.years(session) == ["2026-27", "2025-26"]
