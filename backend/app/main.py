@@ -830,6 +830,10 @@ def _recent_first(session: Session, stmt, sort_col, need: int | None, match: str
             continue
         windowed = stmt.where(Job.id > lo).params(fts_lo=lo)
         if need is None:
+            # Counted through ix_jobs_id_feed (keyed by id): "id > lo" is then a range of it. Left alone SQLite walked
+            # every open job in ix_jobs_by_sponsor checking the id (For you's count 0.87 -> 0.19 s, 2026-12-19).
+            if not any("INDEXED BY" in str(p[0]) for p in getattr(windowed, "_prefixes", ())):
+                windowed = indexed_by(windowed, "ix_jobs_id_feed")
             n = session.scalar(select(func.count()).select_from(windowed.limit(COUNT_CAP + 1).subquery()))
             if n > COUNT_CAP:
                 return n

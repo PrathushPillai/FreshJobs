@@ -44,6 +44,9 @@ def session():
     main._fts_counts.clear()  # remembered full-text size checks
     from app import oflc
     oflc.clear_caches()  # wage areas and levels, cached per process
+    from app.pipeline import taste
+
+    taste._cache.clear()  # what a user applied to, cached per user and profile version
     from app import auth
 
     auth._failures.clear()  # failed-login counts would outlive the test

@@ -52,7 +52,9 @@ _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
 # Could be IT, and a word in _NOT_TECH or _NON_IT_KIND would otherwise drop it: kept as "edge", checked right after.
 _EDGE_FIRST = _words(r"operations research", r"production support", r"hardware technician", r"lms administrator",
                      r"configuration management", r"systems engineering",
-                     r"network (?:field |equipment )?(?:technician|operator|deployment|implementation|tower)",
+                     r"network (?:field |equipment |support |deploy(?:ment)? |install(?:ation)? )?(?:technician|operator|deployment|implementation|tower)",
+                     # 2026-12-19: kept only by descriptions until a title-only relabel hid them.
+                     r"hardware (?:lab )?technician", r"infra ?delivery(?: install)? technician",
                      r"network and security", r"network equipment", r"creative technologist",
                      r"engineering technologist", r"web accessibility", r"director,? web")
 

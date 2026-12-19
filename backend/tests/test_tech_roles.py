@@ -313,3 +313,12 @@ def test_feed_read_of_2026_12_19_non_it_titles():
         assert classify(title) == "other", title
     assert classify("Product Manager") != "other"
     assert classify("Data Engineer") == "tech"
+
+
+def test_network_and_hardware_technicians_could_be_it_by_title():
+    """2026-12-19: these were kept only by their descriptions, so a title-only relabel hid them."""
+    for title in ("Network Support Technician", "Network Deploy Technician , Global Network Delivery",
+                  "Network Install Technician", "Hardware Lab Technician", "InfraDelivery Technician"):
+        assert classify(title) != "other", title
+    for title in ("Installation Technician", "Pharmacy Technician"):
+        assert classify(title) == "other", title

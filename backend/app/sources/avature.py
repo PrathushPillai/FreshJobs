@@ -89,6 +89,33 @@ _HEADER_PLACES = re.compile(r'<div class="article__header--locations[^"]*"[^>]*>
 _PARAGRAPH = re.compile(r'<p class="paragraph">(.*?)</p>', re.S | re.I)
 _OG_TITLE = re.compile(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', re.I)
 _TITLE_TAG = re.compile(r"<title>(.*?)</title>", re.S | re.I)
+_APPLY_TAIL = re.compile(r"\s*\|\s*apply now\s*$", re.I)
+_VIRTUAL_ONLY = re.compile(r"^(?:virtual|remote|work from home|home based|anywhere)(?:\s*,\s*(?:virtual|remote))?$", re.I)
+_REMOTE_WORD = re.compile(r"\bremote\b", re.I)
+_US_REMOTE = re.compile(r"\bremote(?:ly)?\b[^.]{0,40}?\b(?:within|in|from|across|anywhere in)\s+(?:the\s+)?"
+                        r"(?:United States|U\.?S\.?A?\b|continental U)", re.I)
+
+
+def _complete_places(html: str, job_id: str, locations: list[str]) -> list[str]:
+    """Places the parser can place (2026-12-19). MetLife writes "Location: Virtual, Virtual" while its <title> is
+    "Lead Product Owner - Virtual, United States - 19942 - MetLife"; Mettler Toledo writes only "Nottingham" while
+    its JSON-LD names the country."""
+    if locations and all(_VIRTUAL_ONLY.match(p.strip()) for p in locations):
+        tag = _TITLE_TAG.search(html)
+        parts = [p.strip() for p in html_to_text(tag.group(1)).split(" - ")] if tag else []
+        if job_id in parts:
+            i = parts.index(job_id)
+            if i >= 2 and "," in parts[i - 1]:
+                return [parts[i - 1]]
+    if len(locations) == 1 and "," not in locations[0]:
+        address = http_util.json_ld_job(html).get("jobLocation") or {}
+        address = address[0] if isinstance(address, list) and address else address
+        address = address.get("address") if isinstance(address, dict) else None
+        country = address.get("addressCountry") if isinstance(address, dict) else None
+        country = country.get("name") if isinstance(country, dict) else country
+        if isinstance(country, str) and country.strip() and country.strip().lower() not in locations[0].lower():
+            return [f"{locations[0]}, {country.strip()}"]
+    return locations
 # Pages a portal's home links that are never its job search.
 _NOT_SEARCH = {"JobDetail", "Job-Description", "Home", "Login", "Register", "Logout", "ApplicationMethods", "sitemap.xml", "Profile",
                "SavedJobs", "TalentCommunity", "Privacy", "Cookies", "FAQ", "Accessibility"}
@@ -286,6 +313,7 @@ def parse_job_page(html: str, job_id: str) -> dict:
     title = htmllib.unescape(htmllib.unescape(title)).strip()
     title = re.sub(rf"\s*-\s*{job_id}\s*$", "", title)
     title = _SHARE_PREFIX.sub("", title)
+    title = _APPLY_TAIL.sub("", title)  # MetLife's og:title is "Lead Product Owner | Apply Now"
 
     location = first(r"locations?(\(s\))?", r"job locations?", r"work locations?", r"primary location",
                      r"preferred location", r"states?/provinces?/cities")
@@ -314,6 +342,7 @@ def parse_job_page(html: str, job_id: str) -> dict:
         locations = [state_first(t) for t in [html_to_text(more.group(1)).strip()] if t and len(t) <= 80]
     if not locations:  # the page's JSON-LD (University of Phoenix, Frequentis, Maximus, Mettler Toledo, Slalom)
         locations = [p for p in http_util.ld_locations(http_util.json_ld_job(html)) if p]
+    locations = _complete_places(html, job_id, locations)
 
     description_parts = [
         value for label, value in fields
@@ -321,12 +350,14 @@ def parse_job_page(html: str, job_id: str) -> dict:
         or re.search(r"description|responsibilit|qualification|requirement|about the (role|job)", label, re.I)
     ]
     description = "\n\n".join(dict.fromkeys(description_parts))
+    remote_value = first(r"(eligible for )?remote( eligible| jobs?| work)?", r"remote eligible", r"workplace type")
+    if not locations and _US_REMOTE.search(description[:4000]) and _REMOTE_WORD.search(remote_value):
+        locations = ["United States (Remote)"]  # Jack Henry: only "Remote", "remotely within the United States"
     posted_at = parse_date(first(r"date posted", r"posted( date| on)?", r"posting date", r"publish(ed)? date"))
     if not description:  # Deloitte's template has the description only in its JSON-LD
         ld = http_util.json_ld_job(html)
         description = html_to_text(ld.get("description") or "")
         posted_at = posted_at or parse_iso(ld.get("datePosted"))
-    remote_value = first(r"(eligible for )?remote( eligible| jobs?| work)?", r"remote eligible", r"workplace type")
     return {
         "title": title,
         "locations": locations,

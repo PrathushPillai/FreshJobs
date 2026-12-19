@@ -996,6 +996,36 @@ def test_recent_first_answers_from_the_window_when_it_proves_the_page(session, n
     assert main._recent_first(session, stmt, Job.first_seen_at, 4, '"engineer"') == list(session.scalars(stmt.limit(4)))
 
 
+def test_recent_first_counts_a_window_through_the_id_index(session, now, monkeypatch):
+    """A windowed count reads ix_jobs_id_feed, where "id > lo" is a range (For you's count 0.87 -> 0.19 s)."""
+    from sqlalchemy import event, func, select
+
+    from app import db, main
+    acme = Company(name="Acme", ats="greenhouse", slug="acme")
+    session.add(acme)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, acme, [], prefs, now - timedelta(hours=30))
+    for i in range(8):
+        process_company(session, acme, [nj(str(i), f"Engineer {i}")], prefs, now - timedelta(hours=8 - i))
+    session.commit()
+    monkeypatch.setattr(main, "RECENT_WINDOWS", (5,))
+    monkeypatch.setattr(main, "RECENT_SPARE", 1)
+    monkeypatch.setattr(main, "COUNT_CAP", 2)
+    stmt = select(Job.id).where(Job.title.like("Engineer%"))  # each poll closes the last job: count them all
+    seen = []
+    listener = lambda conn, cur, st, *a: seen.append(st)  # noqa: E731
+    event.listen(db.engine, "before_cursor_execute", listener)
+    try:
+        n = main._recent_first(session, stmt, None, None, '"engineer"')
+    finally:
+        event.remove(db.engine, "before_cursor_execute", listener)
+    assert n == 3
+    counts = [st for st in seen if "count(" in st and "jobs.id > ?" in st]
+    assert counts and all("ix_jobs_id_feed" in st for st in counts)
+    assert session.scalar(select(func.count()).select_from(stmt.subquery())) == 8
+
+
 def test_recent_first_skips_a_window_without_enough_matches(session, now, monkeypatch):
     """A window whose raw full-text matches can't fill the page (RECENT_SPARE times what's needed) isn't tried."""
     from sqlalchemy import event, select

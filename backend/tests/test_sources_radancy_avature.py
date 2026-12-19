@@ -656,3 +656,33 @@ async def test_radancy_sitemap_at_its_cap_is_incomplete_and_ages_out(monkeypatch
         monkeypatch.setattr(radancy, "SITEMAP_CAP", 3)  # ARM_SITEMAP holds at least this many job pages
         await adapter.fetch(client, "careers.arm.com")
     assert not adapter.last_fetch_complete("careers.arm.com") and adapter.ages_out("careers.arm.com")
+
+
+def test_avature_virtual_places_apply_now_titles_us_remote_and_ld_country():
+    """MetLife: og:title "X | Apply Now", "Location: Virtual, Virtual" with the place in <title>; Jack Henry: only
+    "Remote" and "remotely within the United States"; Mettler Toledo: a city alone, the country in its JSON-LD."""
+    field = '<div class="article__content__view__field"><div class="article__content__view__field__label">{}</div>' \
+            '<div class="article__content__view__field__value">{}</div></div>'
+    body = field.format("Description", "Build things. " * 20)
+    metlife = ('<html><head><title>Lead Product Owner - Virtual, United States - 19942 - MetLife</title>'
+               '<meta property="og:title" content="Lead Product Owner | Apply Now"></head><body>'
+               + field.format("Location", "Virtual, Virtual") + body + '</body></html>')
+    r = avature.parse_job_page(metlife, "19942")
+    assert r["title"] == "Lead Product Owner"
+    assert r["locations"] == ["Virtual, United States"]
+
+    jack = ('<html><head><title>Senior DevOps Engineer -  - 17591</title></head><body>'
+            + field.format("Remote", "Remote")
+            + field.format("Description", "This position may be worked remotely within the United States. " * 5)
+            + '</body></html>')
+    assert avature.parse_job_page(jack, "17591")["locations"] == ["United States (Remote)"]
+    office = jack.replace("Remote</div>", "Hybrid</div>")
+    assert avature.parse_job_page(office, "17591")["locations"] == []
+
+    ld = json.dumps({"@context": "https://schema.org", "@type": "JobPosting", "title": "Field Service Technician",
+                     "jobLocation": {"@type": "Place", "address": {"addressRegion": "Nottingham",
+                                                                   "addressCountry": "United Kingdom"}}})
+    mt = ('<html><head><title>Field Service Technician -  - 24194</title>'
+          f'<script type="application/ld+json">{ld}</script></head><body>'
+          + field.format("Preferred Location", "Nottingham") + body + '</body></html>')
+    assert avature.parse_job_page(mt, "24194")["locations"] == ["Nottingham, United Kingdom"]

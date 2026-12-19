@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import matching
 from app.db import SessionLocal
 from app.models import Job, JobLocation, JobMatch, JobVector, UserProfile
+from app.pipeline import taste
 from app.pipeline.search import expand_query
 from app.prefs import get_prefs
 
@@ -50,6 +51,7 @@ def profile_view(session: Session, profile: UserProfile) -> dict:
         "target_roles": targets, "related_roles": related, "needs_sponsorship": profile.needs_sponsorship,
         "locations": profile.locations or [], "version": profile.version, "user_id": profile.user_id,
         "vector": np.frombuffer(profile.vector, dtype=np.float32) if profile.vector else None,
+        "taste": taste.taste(session, profile.user_id, profile.version or 0),
     }
 
 
@@ -116,7 +118,8 @@ def _score_jobs(session: Session, jobs: list[Job], view: dict) -> list[JobMatch]
     rows = []
     for job in jobs:
         cos = float(np.dot(view["vector"], vectors[job.id])) if view["vector"] is not None else None
-        result = matching.score(view, _job_view(job, view), cos)
+        result = taste.adjust(matching.score(view, _job_view(job, view), cos),
+                              taste.points(view.get("taste"), vectors[job.id]))
         rows.append(JobMatch(user_id=view["user_id"], job_id=job.id, profile_version=view["version"], score=result["score"], detail=result))
     _upsert(session, JobMatch, [{"user_id": r.user_id, "job_id": r.job_id, "profile_version": r.profile_version,
                                  "score": r.score, "detail": r.detail} for r in rows], ["user_id", "job_id"])
@@ -234,6 +237,7 @@ def _refresh_user(user_id: int) -> int:
             profile = get_profile(session, user_id)
             if not profile or not profile.resume_text:
                 return 0
+            taste.maybe_bump(session, profile)  # enough new applied / not-a-fit answers: rescore everything with them
             view = profile_view(session, profile)
             prefs = get_prefs(session, user_id)
             current = exists().where(JobMatch.user_id == user_id, JobMatch.job_id == Job.id,
