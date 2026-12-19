@@ -809,13 +809,16 @@ def _narrow_matches(session: Session, match: str, countries: list[str], states: 
     writing one takes no lock on the database."""
     session.execute(text("CREATE TEMP TABLE IF NOT EXISTS search_ids (id INTEGER PRIMARY KEY)"))
     session.execute(text("DELETE FROM temp.search_ids"))
+    matched = (select(literal_column("rowid")).select_from(text("jobs_fts"))
+               .where(text("jobs_fts MATCH :m").bindparams(m=match)))
+    target = sa_table("search_ids", column("id"), schema="temp")
+    if not (countries or states or cities):  # a broad search with no place: its matches alone, read once
+        session.execute(sa_insert(target).from_select(["id"], matched))
+        return
     place = select(JobLocation.job_id).where(*[cond for cond in (
         JobLocation.country.in_(countries) if countries else None,
         JobLocation.state.in_(states) if states else None,
         JobLocation.city.in_(cities) if cities else None) if cond is not None])
-    matched = (select(literal_column("rowid")).select_from(text("jobs_fts"))
-               .where(text("jobs_fts MATCH :m").bindparams(m=match)))
-    target = sa_table("search_ids", column("id"), schema="temp")
     session.execute(sa_insert(target).from_select(["id"], matched.intersect(place)))
 
 
@@ -1026,6 +1029,17 @@ def list_jobs(
             # Every narrowed match is the typed search or a related role, so the related tier is the rest: no
             # second read of its (broad) match list.
             tiers[2] = and_(~tiers[0], ~tiers[1])
+    # A broad search anywhere else: its full-text matches are also read once, into the same temp table, and the count
+    # and every tier take them from there (a rowid lookup per walked job). Each "jobs.id IN (MATCH)" built the whole
+    # list again: a pasted title ("Software/Firmware Engineering Internship/Co-Op") pulls in every software and
+    # engineer role, 461k jobs, ~0.9 s a list, three lists a page: 3.5 s warm, 12 s cold. Once: 1.0 s (2026-12-19).
+    # The place filter stays as it was (only the narrowed path folds it in).
+    searched_once = (combined is not None and not fts_first and not narrowed and sort in WALK_INDEX
+                     and not split_repeats_wanted(show_reposts, repeat_kinds) and session.bind.dialect.name == "sqlite")
+    if searched_once:
+        _narrow_matches(session, combined, [], [], [])
+        if len(tiers) == 3:
+            tiers[2] = and_(~tiers[0], ~tiers[1])
 
     def build(fts_first: bool, with_search: bool = True, repeats_part: str = "", count: bool = False):
         """The filtered query. With fts_first, status filters are written so SQLite starts from the search's
@@ -1109,8 +1123,8 @@ def list_jobs(
         if company_id:
             stmt = stmt.where(Job.company_id == company_id)
 
-        if narrowed and with_search:
-            # The search and the place together, read once (see _narrow_matches).
+        if (narrowed or searched_once) and with_search:
+            # The search (and, narrowed, the place) read once (see _narrow_matches).
             stmt = stmt.where(Job.id.in_(text("SELECT id FROM temp.search_ids")))
         elif search_clause is not None and with_search:
             stmt = stmt.where(search_clause)

@@ -917,3 +917,39 @@ def test_role_suggestions_are_warmed_for_each_users_own_roles(client, session):
     main._warm_suggestions()
     assert ("data analyst", "qa engineer") in main._suggestion_cache
     assert not main._suggestions_refreshing
+
+
+def test_a_broad_search_reads_its_matches_once_with_the_same_results(session, now, monkeypatch):
+    """A search too broad to start from its matches (over FTS_FIRST_MAX) reads them once into temp.search_ids for the
+    count and every ranking tier (2026-12-19: a pasted title pulled in 461k related-role jobs and built that list three
+    times a page). Forced here by FTS_FIRST_MAX = 0: same jobs, same order, same count as the per-tier plan."""
+    from sqlalchemy import event
+
+    from app import db, main
+    acme = Company(name="Acme", ats="greenhouse", slug="acme")
+    session.add(acme)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, acme, [], prefs, now - timedelta(hours=2))
+    titles = ["Data Engineer", "Engineer, Data Platform", "Senior Data Engineer", "ETL Developer", "Data Analyst",
+              "Software Engineer", "Nurse", "Data Engineer II"]
+    for i, t in enumerate(titles):
+        process_company(session, acme, [nj(str(i), t, "Austin, TX", "Build pipelines in Python and SQL.")], prefs,
+                        now - timedelta(minutes=50 - i))
+    session.commit()
+    params = {"q": "data engineer", "sort": "posted", "countries": "United States", "it_only": "false"}
+    with TestClient(app) as c:
+        sign_up(c)
+        before = c.get("/api/jobs", params=params).json()
+        main._jobs_cache.clear()
+        monkeypatch.setattr(main, "FTS_FIRST_MAX", 0)
+        seen = []
+        listener = lambda conn, cur, stmt, *a: seen.append(stmt)  # noqa: E731
+        event.listen(db.engine, "before_cursor_execute", listener)
+        try:
+            after = c.get("/api/jobs", params=params).json()
+        finally:
+            event.remove(db.engine, "before_cursor_execute", listener)
+    assert [j["title"] for j in after["items"]] == [j["title"] for j in before["items"]]
+    assert after["total"] == before["total"] and before["items"][0]["title"].lower().startswith("data engineer")
+    assert sum("search_ids (id) SELECT rowid" in s for s in seen) == 1  # the match list, read once
