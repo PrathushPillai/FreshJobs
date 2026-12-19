@@ -40,6 +40,9 @@ def session():
     main._status_counts.clear()
     main._suggestion_cache.clear()
     main._open_counts.clear()
+    main._pay_level_cache.clear()
+    from app import oflc
+    oflc.clear_caches()  # wage areas and levels, cached per process
     from app import auth
 
     auth._failures.clear()  # failed-login counts would outlive the test

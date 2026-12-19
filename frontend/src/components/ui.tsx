@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast, type ToastAction } from '../toast'
-import { APP_STATUSES, type AppStatus, type Job, type MatchBrief, matchTone, REPEAT_LABELS, STATUS_STYLES, api } from '../api'
+import { APP_STATUSES, type AppStatus, type Job, LEVEL_NAMES, type MatchBrief, matchTone, REPEAT_LABELS, STATUS_STYLES, api } from '../api'
 
 /** A checkbox row drawn as a small switch. */
 export function Toggle({ label, checked, onChange }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void }) {
@@ -194,6 +194,19 @@ export function WageLevelBadge({ level }: { level?: Job['wage_level'] }) {
   if (!level) return null
   const entries = { I: 1, II: 2, III: 3, IV: 4 }[level]
   return <Badge tone="violet" title={`This employer usually files this kind of role at wage level ${level}: ${entries} lottery ${entries === 1 ? 'entry' : 'entries'} (of 4) in the wage-weighted H-1B lottery. From its past filings (US Department of Labor); your own offer's level decides your entries.`}>Level {level} · {entries}× lottery</Badge>
+}
+
+/** The OFLC wage level the posting's own pay reaches in its county (backend app/oflc.py): what decides an H-1B
+ * registration's lottery entries. Below Level I is amber: an H-1B can't be filed at that pay there. */
+export function PayLevelBadge({ p }: { p?: Job['pay_level'] }) {
+  if (!p) return null
+  const how = p.soc_by === 'employer' ? "the occupation this employer files this kind of role under" : 'the usual occupation for this title'
+  const where = `in ${p.place} (${p.year} wage tables, ${how})`
+  if (p.level === 0) {
+    return <Badge tone="amber" dot title={`The low end of the stated pay is below the Level I prevailing wage ${where}. An H-1B needs at least Level I, so ask whether the offer can go higher. An estimate: the employer chooses the occupation and worksite it files.`}>Pay below H-1B Level I</Badge>
+  }
+  const top = p.level_top && p.level_top > p.level ? `–${['', 'I', 'II', 'III', 'IV'][p.level_top]}` : ''
+  return <Badge tone="violet" title={`At the low end of the stated pay, this job reaches ${LEVEL_NAMES[p.level]}${top ? ` (the top of the range ${LEVEL_NAMES[p.level_top!]})` : ''} ${where}: ${p.entries} of 4 entries in the wage-weighted H-1B lottery. An estimate from the Department of Labor's OFLC tables.`}>Pay ≈ Level {['', 'I', 'II', 'III', 'IV'][p.level]}{top} · {p.entries}× lottery</Badge>
 }
 
 export function SponsorBadge({ filings }: { filings: number | null }) {

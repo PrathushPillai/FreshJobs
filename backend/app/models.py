@@ -737,3 +737,55 @@ class H1BRole(Base):
     top_cities: Mapped[list] = mapped_column(JSON, default=list)  # "Seattle, WA"
     # Filings per prevailing-wage level, {"I": 3, "II": 10, ...} (h1b.level_summary; the FY2027 lottery weighs them)
     wage_levels: Mapped[dict | None] = mapped_column(JSON)
+
+
+class OflcWage(Base):
+    """OFLC's prevailing wages for one occupation in one wage area and wage year (app/oflc.py, 2026-12-19): the yearly
+    wage of each of the four levels. The FY2027 H-1B lottery weighs a registration by the highest level the offered
+    wage reaches (Level IV four entries ... Level I one). kind "alc" is All Industries, "edc" the ACWIA wages
+    (colleges and affiliated research employers). Levels are None when OFLC gives none ("High Wage", "No Leveled
+    Wage")."""
+
+    __tablename__ = "oflc_wages"
+
+    year: Mapped[str] = mapped_column(String(7), primary_key=True)  # "2026-27": July 1, 2026 to June 30, 2027
+    kind: Mapped[str] = mapped_column(String(3), primary_key=True)
+    area: Mapped[str] = mapped_column(String(10), primary_key=True)  # OFLC area code (MSA or nonmetro area)
+    soc: Mapped[str] = mapped_column(String(7), primary_key=True)  # "15-1252"
+    l1: Mapped[float | None] = mapped_column(Float)
+    l2: Mapped[float | None] = mapped_column(Float)
+    l3: Mapped[float | None] = mapped_column(Float)
+    l4: Mapped[float | None] = mapped_column(Float)
+
+
+class OflcCounty(Base):
+    """Which OFLC wage area a county (or town) is in, per wage year (Geography.csv)."""
+
+    __tablename__ = "oflc_counties"
+
+    year: Mapped[str] = mapped_column(String(7), primary_key=True)
+    state: Mapped[str] = mapped_column(String(2), primary_key=True)
+    county: Mapped[str] = mapped_column(String(80), primary_key=True)  # oflc.county_key: "santa clara", "alexandria city"
+    area: Mapped[str] = mapped_column(String(10))
+    area_name: Mapped[str] = mapped_column(String(160))
+
+
+class OflcOccupation(Base):
+    """An occupation (SOC code) and its title, for the wage-level calculator (oes_soc_occs.csv)."""
+
+    __tablename__ = "oflc_occupations"
+
+    soc: Mapped[str] = mapped_column(String(7), primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+
+
+class CityCounty(Base):
+    """The county a US city is in, learned from the worksite city and county of H-1B LCA filings (app/oflc.py):
+    jobs give a city and state, OFLC's wage areas are made of counties."""
+
+    __tablename__ = "city_counties"
+
+    state: Mapped[str] = mapped_column(String(2), primary_key=True)
+    city: Mapped[str] = mapped_column(String(80), primary_key=True)  # lowercased
+    county: Mapped[str] = mapped_column(String(80))  # oflc.county_key
+    filings: Mapped[int] = mapped_column(Integer, default=0)

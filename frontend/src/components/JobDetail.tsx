@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
-import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, type PayLevels, LEVEL_NAMES, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
 import { CompanyReport } from './CompanyReport'
 import { noteApplyClick } from '../applyWatch'
 import { OutreachPanel } from './Outreach'
@@ -386,9 +386,10 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             <SponsorBadge filings={j.h1b_filings} />
             <VisaSignalBadges job={j} />
             <CapExemptBadge on={j.cap_exempt} />
-            <WageLevelBadge level={j.wage_level} />
+            {j.pay_level ? <PayLevelBadge p={j.pay_level} /> : <WageLevelBadge level={j.wage_level} />}
           </div>
           <VisaSnapshot job={j} />
+          {j.pay_levels && <PayLevelInfo p={j.pay_levels} />}
           <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm">
             <dt className="text-slate-500">H-1B sponsor</dt>
             <dd>
@@ -611,6 +612,39 @@ function WageLevelLine({ w }: { w: NonNullable<H1BHistory['roles'][number]['wage
         Levels across {w.filings.toLocaleString()} filings: {mix}. Since FY2027 the H-1B lottery weights each registration by its offered wage level (I = 1 entry … IV = 4); your own offer's level decides yours.
       </span>
     </p>
+  )
+}
+
+/** Where the posting's own pay lands in OFLC's prevailing-wage table: the four levels in its area, the raise to
+ * the next level and last wage year's level (backend app/oflc.py). */
+function PayLevelInfo({ p }: { p: PayLevels }) {
+  const roman = ['', 'I', 'II', 'III', 'IV']
+  const reached = (i: number) => p.pay_low >= p.thresholds[i]
+  return (
+    <section className="rounded-2xl bg-violet-50/60 p-4 ring-1 ring-violet-100">
+      <h4 className="font-display text-sm font-bold text-slate-900">Your H-1B wage level at this pay</h4>
+      <p className="mt-1 text-sm text-slate-700">
+        {p.level === 0 ? (
+          <>The low end of the stated pay ({money(p.pay_low)}) is <span className="font-semibold text-amber-800">below Level I</span> in {p.place}: an H-1B needs at least Level I.</>
+        ) : (
+          <>At {money(p.pay_low)} this job reaches <span className="font-semibold">{LEVEL_NAMES[p.level]}</span> in {p.place}: {p.entries} of 4 entries in the wage-weighted H-1B lottery.</>
+        )}
+        {p.next && <> {money(p.next.raise)} more ({money(p.next.at)}) would reach Level {p.next.level}{p.next.level !== 'I' ? ` (${roman.indexOf(p.next.level)} entries)` : ''}.</>}
+      </p>
+      <div className="mt-3 grid grid-cols-4 gap-1.5 text-center text-xs">
+        {p.thresholds.map((t, i) => (
+          <div key={i} className={`rounded-xl px-1 py-1.5 ring-1 ${reached(i) ? 'bg-violet-600 text-white ring-violet-600' : 'bg-white text-slate-600 ring-slate-200'}`}>
+            <div className="font-bold">Level {roman[i + 1]}</div>
+            <div>{money(t)}</div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-slate-500">
+        {p.soc_title} ({p.soc}{p.soc_by === 'employer' ? ', the occupation this employer files this kind of role under' : ', the usual occupation for this title'}), {p.area_name}, wage year {p.year}
+        {p.last_year && p.last_year.level !== p.level && <> · last year's tables ({p.last_year.year}) gave {LEVEL_NAMES[p.last_year.level]}</>}
+        {p.places.length > 1 && <> · best of {p.places.length} places</>}. An estimate: the employer picks the occupation and worksite when it files.
+      </p>
+    </section>
   )
 }
 

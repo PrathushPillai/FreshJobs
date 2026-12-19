@@ -17,6 +17,7 @@ import Elsewhere from './components/Elsewhere'
 const Profile = lazy(() => import('./components/Profile'))
 const Settings = lazy(() => import('./components/Settings'))
 const Tracker = lazy(() => import('./components/Tracker'))
+const WageCalculator = lazy(() => import('./components/WageCalculator'))
 
 const ALL_TABS = ['Feed', 'Apply today', 'My profile', 'LinkedIn & more', 'Tracker', 'Sources', 'Settings', 'Admin'] as const
 type Tab = (typeof ALL_TABS)[number]
@@ -316,6 +317,7 @@ export default function App() {
             <div className="space-y-5">
               <PhoneNotificationsCard />
               <Profile onSeeMatches={() => goTo('Feed')} />
+              <WageCalculator />
               <AlertsCard />
               <RemovedJobsCard />
               <AccountCard user={user} />

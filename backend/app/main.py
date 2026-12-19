@@ -52,6 +52,7 @@ from app.push_api import router as push_router
 from app.outreach_api import router as outreach_router
 from app.apply_api import router as apply_router
 from app.hidden_api import router as hidden_router
+from app.oflc_api import router as oflc_router
 from app.company_report import router as company_report_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
 from app.pipeline.poller import (
@@ -284,6 +285,7 @@ app.include_router(push_router)
 app.include_router(outreach_router)
 app.include_router(apply_router)
 app.include_router(hidden_router)
+app.include_router(oflc_router)
 app.include_router(company_report_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
@@ -426,6 +428,9 @@ class JobOut(BaseModel):
     momentum: dict | None = None
     stale: bool = False
     wage_level: str | None = None
+    # The OFLC prevailing-wage level the stated pay reaches in the job's county for its occupation (app/oflc.py):
+    # level 0 (below Level I) to 4, the lottery entries it would get, and the place it was judged in.
+    pay_level: dict | None = None
     # Days since the job was last listed on its own board, when that is UNSEEN_DAYS or more (else None): the board
     # has been failing (Workday's block) or no longer lists it in the scans we can do, so it may have closed. A badge.
     unseen_days: int | None = None
@@ -547,6 +552,7 @@ class JobDetailOut(JobOut):
     # clearance_required, evidence (the sentence it relied on) and model. None until the job has been read.
     visa_ai: dict | None = None
     removed: dict | None = None  # {"reason", "employer"} when the user removed this job or its employer
+    pay_levels: dict | None = None  # oflc.job_levels with detail: thresholds, the raise to the next level, last year
     freshness: dict | None = None  # employer_signals.freshness: verdict, reasons, open days, usual time to close
 
 
@@ -707,7 +713,7 @@ def unseen_days(job: Job, now: datetime | None = None) -> int | None:
 
 def _job_out(job: Job, repeat_kind: str | None = None, application: Application | None = None) -> dict:
     skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely",
-            "cap_exempt", "momentum", "stale", "wage_level", "unseen_days")
+            "cap_exempt", "momentum", "stale", "wage_level", "pay_level", "unseen_days")
     data = {k: getattr(job, k) for k in JobOut.model_fields if k not in skip}
     data["unseen_days"] = unseen_days(job)
     if job.is_repost:  # jobs flagged before kinds were recorded: no original means resurfaced
@@ -848,6 +854,32 @@ def _usual_level(session: Session, job: Job) -> str | None:
     return level
 
 
+_pay_level_cache: dict[tuple, tuple[float, dict | None]] = {}
+
+
+def _pay_level(session: Session, job: Job, education: bool = False, detail: bool = False) -> dict | None:
+    """The OFLC wage level the job's stated pay reaches in its US places (oflc.job_levels), cached an hour."""
+    if job.pay_min is None:
+        return None
+    places = tuple((p.city, p.state) for p in job.places if p.country == "United States" and p.state)[:5]
+    if not places:
+        return None
+    key = (job.company_key, job.title, job.pay_min, job.pay_max, job.pay_period, job.pay_currency, places,
+           education, detail)
+    hit = _pay_level_cache.get(key)
+    if hit and time.monotonic() - hit[0] < 3600:
+        return hit[1]
+    from app import oflc
+
+    out = oflc.job_levels(session, company=job.company_name or job.company.name, title=job.title,
+                          pay_min=job.pay_min, pay_max=job.pay_max, period=job.pay_period,
+                          currency=job.pay_currency, places=list(places), education=education, detail=detail)
+    if len(_pay_level_cache) > 50_000:
+        _pay_level_cache.clear()
+    _pay_level_cache[key] = (time.monotonic(), out)
+    return out
+
+
 def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
     """Card badges for a page of jobs: likely cap-exempt, hiring momentum, stale, usual wage level. Never fails
     the page: a signal that errors is left out."""
@@ -863,6 +895,7 @@ def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
     for j in jobs:
         try:
             out[j.id]["wage_level"] = _usual_level(session, j)
+            out[j.id]["pay_level"] = _pay_level(session, j, education=bool(out[j.id].get("cap_exempt")))
             # Stale needs the employer's history; only jobs open a while are worth the two index-only lookups.
             start = j.listed_at or j.first_seen_at
             if start and (datetime.now(timezone.utc) - start).days >= 30:
@@ -1306,6 +1339,10 @@ def get_job(job_id: int, session: Session = Depends(get_session), user: User = D
     data["h1b_roles"] = role_history(session, job.company_name or job.company.name, job.title)
     data.update(_page_signals(session, [job]).get(job.id, {}))
     data["freshness"] = employer_signals.freshness(session, job)
+    try:
+        data["pay_levels"] = _pay_level(session, job, education=bool(data.get("cap_exempt")), detail=True)
+    except Exception:
+        log.warning("Pay level failed for job %s", job.id, exc_info=True)
     data["everify_info"] = everify_lookup(session, job.company_name or job.company.name)
     data["uscis"] = uscis_lookup(session, job.company_name or job.company.name)
     data["hiring_posts_url"] = hiring_posts_url(job.company_name or job.company.name, job.title, job.first_seen_at)

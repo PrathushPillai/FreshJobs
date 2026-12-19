@@ -65,6 +65,8 @@ export interface Job {
   momentum?: Momentum | null
   stale?: boolean
   wage_level?: WageLevelName | null
+  /** The OFLC prevailing-wage level the stated pay reaches in the job's county (backend app/oflc.py). */
+  pay_level?: PayLevel | null
   /** Days since its own board last listed it, when 14 or more (backend main.unseen_days): it may have closed. */
   unseen_days?: number | null
   /** Pay the posting states (backend: the ATS's own pay field, else a figure read from the description). */
@@ -77,6 +79,49 @@ export interface Job {
 }
 
 export type WageLevelName = 'I' | 'II' | 'III' | 'IV'
+
+export const LEVEL_NAMES = ['below Level I', 'Level I', 'Level II', 'Level III', 'Level IV']
+
+/** The level (0 = below Level I, 1-4) the low end of a job's stated pay reaches in OFLC's prevailing-wage table for
+ * its occupation and county, and the H-1B lottery entries that gives (FY2027 wage-weighted lottery). */
+export interface PayLevel {
+  year: string
+  soc: string
+  soc_by: 'employer' | 'title'
+  level: number
+  level_top: number | null
+  entries: number
+  place: string
+  pay_low: number
+  pay_high: number | null
+}
+
+export interface PlaceLevel {
+  place: string
+  area: string
+  area_name: string
+  level: number
+  level_top: number | null
+  entries: number
+  thresholds: number[]
+  next: { level: WageLevelName; raise: number; at: number } | null
+}
+
+export interface PayLevels extends PayLevel {
+  soc_title: string
+  places: PlaceLevel[]
+  next: PlaceLevel['next']
+  thresholds: number[]
+  area_name: string
+  last_year?: { year: string; level: number } | null
+}
+
+export interface WageCalc {
+  year: string | null
+  soc: string
+  soc_title: string
+  places: ((PlaceLevel & { found: true; last_year: number | null }) | { place: string; found: false })[]
+}
 
 /** New IT jobs found at the employer in the last 7 days, and its usual week (the 4 weeks before). */
 export interface Momentum {
@@ -171,6 +216,7 @@ export const REPEAT_LABELS: Record<RepeatKind, { label: string; hint: string }> 
 
 export interface JobDetail extends Job {
   description: string
+  pay_levels?: PayLevels | null
   repost_of: { id: number; title: string; company: string; url: string; first_seen_at: string; closed_at: string | null } | null
   h1b_roles: H1BHistory | null
   match: MatchDetail | null
@@ -674,6 +720,9 @@ export const api = {
   matches: (ids: number[]) => request<Record<string, MatchBrief>>(`/api/matches?${toParams({ ids })}`),
   jobs: (query: JobQuery) => request<{ total: number; total_capped: boolean; related_terms: string[]; items: Job[]; fresh?: { '1': number; '6': number; '24': number } | null }>(`/api/jobs?${toParams(query)}`),
   job: (id: number) => request<JobDetail>(`/api/jobs/${id}`),
+  wageLevels: (salary: number, soc: string, places: string[], education = false) =>
+    request<WageCalc>(`/api/wage-levels?${toParams({ salary, soc, places, education })}`),
+  occupations: (q: string) => request<{ soc: string; title: string }[]>(`/api/wage-levels/occupations?${toParams({ q })}`),
   verify: (id: number) =>
     request<{ open: boolean | null; detail: string; checked_at: string; closed_at: string | null }>(`/api/jobs/${id}/verify`, { method: 'POST' }),
   /** Fetch a job's description from its source when it was saved without one. */

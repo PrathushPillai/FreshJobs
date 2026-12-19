@@ -6,7 +6,7 @@ import { noteApplyClick } from '../applyWatch'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -302,7 +302,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
             <SponsorBadge filings={job.h1b_filings} />
             <VisaSignalBadges job={job} />
             <CapExemptBadge on={job.cap_exempt} />
-            <WageLevelBadge level={job.wage_level} />
+            {job.pay_level ? <PayLevelBadge p={job.pay_level} /> : <WageLevelBadge level={job.wage_level} />}
             <MomentumBadge m={job.momentum} />
             <EmployerKindBadge kind={job.employer_kind} />
             <ListingFlagBadge flag={job.listing_flag} />
