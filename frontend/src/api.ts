@@ -87,7 +87,7 @@ export const LEVEL_NAMES = ['below Level I', 'Level I', 'Level II', 'Level III',
 export interface PayLevel {
   year: string
   soc: string
-  soc_by: 'employer' | 'title'
+  soc_by: 'employer' | 'filings' | 'title'
   level: number
   level_top: number | null
   entries: number

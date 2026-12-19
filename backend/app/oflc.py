@@ -38,7 +38,7 @@ from pathlib import Path
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
-from app.models import CityCounty, OflcCounty, OflcOccupation, OflcWage
+from app.models import CityCounty, OflcCounty, OflcOccupation, OflcTitleSoc, OflcWage
 
 log = logging.getLogger(__name__)
 
@@ -204,6 +204,50 @@ def learn_counties(paths: list[Path]) -> dict[str, dict[str, int]]:
     return {k: dict(v) for k, v in seen.items()}
 
 
+# Level and other words that don't change the occupation: "Sr. Software Engineer II (Remote)" -> "software engineer".
+_TITLE_NOISE = re.compile(
+    r"\b(?:senior|sr|junior|jr|lead|staff|principal|associate|assoc|entry level|mid level|intern|level|"
+    r"i{1,3}|iv|v|[1-5]|remote|hybrid|onsite|contract|full time|part time|new grad|graduate)\b")
+TITLE_MIN_FILINGS = 5
+
+
+def title_key(title: str) -> str:
+    s = (title or "").lower()
+    s = re.sub(r"\(.*?\)|\[.*?\]", " ", s)
+    s = re.split(r"\s[-|–—:]\s|,", s)[0]  # "Data Engineer - Payments", "Engineer, Backend" keep the first part
+    s = re.sub(r"[^a-z0-9+#/ ]", " ", s)
+    s = _TITLE_NOISE.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()[:120]
+
+
+def learn_title_socs(paths: list[Path]) -> dict[str, dict[str, int]]:
+    """{"data engineer": {"15-1252": 900, "15-1243": 700}} from LCA job titles and the SOC filed."""
+    seen: dict[str, Counter] = defaultdict(Counter)
+    for i, r in enumerate(_lca_rows(paths), 1):
+        if i % 200_000 == 0:
+            log.info("read %d rows", i)
+        soc = str(r.get("SOC_CODE") or "").strip()[:7]
+        key = title_key(str(r.get("JOB_TITLE") or ""))
+        if key and re.fullmatch(r"\d\d-\d{4}", soc):
+            seen[key][soc] += 1
+    return {k: dict(v) for k, v in seen.items() if sum(v.values()) >= TITLE_MIN_FILINGS}
+
+
+def import_title_socs(session: Session, learned: dict[str, dict[str, int]]) -> int:
+    session.execute(delete(OflcTitleSoc))
+    rows = []
+    for key, socs in learned.items():
+        total = sum(socs.values())
+        if total < TITLE_MIN_FILINGS:
+            continue
+        soc, n = max(socs.items(), key=lambda kv: kv[1])
+        rows.append({"title": key, "soc": soc, "filings": total, "share": round(n / total, 3)})
+    for i in range(0, len(rows), 5000):
+        session.execute(OflcTitleSoc.__table__.insert(), rows[i:i + 5000])
+    session.commit()
+    return len(rows)
+
+
 def import_counties(session: Session, learned: dict[str, dict[str, int]]) -> int:
     session.execute(delete(CityCounty))
     rows = []
@@ -308,6 +352,11 @@ def soc_for(session: Session, company: str, title: str) -> tuple[str, str] | Non
     match = (hist or {}).get("match")
     if match and match.get("soc_code"):
         return match["soc_code"], "employer"
+    key = title_key(title)
+    if key:
+        row = session.get(OflcTitleSoc, key)
+        if row is not None:
+            return row.soc, "filings"
     lowered = (title or "").lower()
     for pattern, soc in _LEVEL_SOC:
         if re.search(pattern, lowered):
@@ -516,6 +565,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("files", nargs="*")
     s.add_argument("--save-to")
     s.add_argument("--from-file")
+    s = sub.add_parser("titles")
+    s.add_argument("files", nargs="*")
+    s.add_argument("--save-to")
+    s.add_argument("--from-file")
     s = sub.add_parser("eval")
     s.add_argument("files", nargs="+")
     s.add_argument("--limit", type=int, default=200_000)
@@ -539,6 +592,16 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"saved {len(learned):,} cities to {a.save_to}")
             else:
                 print(f"imported {import_counties(session, learned):,} cities")
+        elif a.cmd == "titles":
+            if a.from_file:
+                learned = json.loads(Path(a.from_file).read_text(encoding="utf-8"))
+            else:
+                learned = learn_title_socs([Path(f) for f in a.files])
+            if a.save_to:
+                Path(a.save_to).write_text(json.dumps(learned), encoding="utf-8")
+                print(f"saved {len(learned):,} titles to {a.save_to}")
+            else:
+                print(f"imported {import_title_socs(session, learned):,} titles")
         elif a.cmd == "eval":
             print(json.dumps(evaluate(session, [Path(f) for f in a.files], a.limit), indent=1))
         elif a.cmd == "lookup":

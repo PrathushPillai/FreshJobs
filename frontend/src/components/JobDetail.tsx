@@ -640,7 +640,7 @@ function PayLevelInfo({ p }: { p: PayLevels }) {
         ))}
       </div>
       <p className="mt-2 text-xs text-slate-500">
-        {p.soc_title} ({p.soc}{p.soc_by === 'employer' ? ', the occupation this employer files this kind of role under' : ', the usual occupation for this title'}), {p.area_name}, wage year {p.year}
+        {p.soc_title} ({p.soc}{p.soc_by === 'employer' ? ', the occupation this employer files this kind of role under' : p.soc_by === 'filings' ? ', the occupation employers most often file this title under' : ', the usual occupation for this title'}), {p.area_name}, wage year {p.year}
         {p.last_year && p.last_year.level !== p.level && <> · last year's tables ({p.last_year.year}) gave {LEVEL_NAMES[p.last_year.level]}</>}
         {p.places.length > 1 && <> · best of {p.places.length} places</>}. An estimate: the employer picks the occupation and worksite when it files.
       </p>

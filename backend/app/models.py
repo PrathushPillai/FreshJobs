@@ -779,6 +779,18 @@ class OflcOccupation(Base):
     title: Mapped[str] = mapped_column(String(200))
 
 
+class OflcTitleSoc(Base):
+    """The occupation employers most often file a job title under, learned from H-1B LCA filings (app/oflc.py,
+    title_key strips level words): "senior data engineer ii" and "data engineer" are one key."""
+
+    __tablename__ = "oflc_title_socs"
+
+    title: Mapped[str] = mapped_column(String(120), primary_key=True)
+    soc: Mapped[str] = mapped_column(String(7))
+    filings: Mapped[int] = mapped_column(Integer, default=0)
+    share: Mapped[float] = mapped_column(Float, default=0.0)  # of this title's filings under that occupation
+
+
 class CityCounty(Base):
     """The county a US city is in, learned from the worksite city and county of H-1B LCA filings (app/oflc.py):
     jobs give a city and state, OFLC's wage areas are made of counties."""

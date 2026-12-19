@@ -174,3 +174,15 @@ def test_title_occupations_for_wage_levels(session, monkeypatch):
         assert oflc.soc_for(session, "X", title) == (soc, "title"), title
     assert oflc.soc_for(session, "X", "Account Executive") is None
     assert oflc.soc_for(session, "X", "Financial Analyst") is None
+
+
+def test_titles_learned_from_filings_come_before_the_rules(session, monkeypatch):
+    """Employers file most "Project Manager" titles as 15-1299, not as managers: the learned table wins, and level
+    words, brackets and a team after a dash don't change the title."""
+    monkeypatch.setattr("app.h1b.role_history", lambda *a, **k: None)
+    assert oflc.title_key("Sr. Software Engineer II (Remote)") == "software engineer"
+    assert oflc.title_key("Data Engineer - Payments") == "data engineer"
+    learned = {"project manager": {"15-1299": 30, "11-3021": 10}, "rare software title": {"15-1299": 2}}
+    assert oflc.import_title_socs(session, learned) == 1  # under 5 filings: not kept
+    assert oflc.soc_for(session, "X", "Senior Project Manager (Hybrid)") == ("15-1299", "filings")
+    assert oflc.soc_for(session, "X", "Rare Software Title") == ("15-1252", "title")  # falls back to the rules
