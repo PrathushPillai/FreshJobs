@@ -784,8 +784,49 @@ def _has_all_words(q: str):
 def _fts(name: str, match: str):
     """jobs whose title/company FTS5 entry matches (db._ensure_title_search keeps jobs_fts in sync)."""
     # A real IN expression (not raw SQL), so a search's ranking tiers can negate it ("typed but not the phrase").
-    matches = text(f"SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :{name}").bindparams(**{name: match})
+    # fts_lo: only matches with a newer id (0 = all); FTS5 seeks there instead of reading every older id. Set per query
+    # with .params(fts_lo=...) by _recent_first, the same for every full-text list in the statement.
+    matches = text(f"SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :{name} AND rowid > :fts_lo").bindparams(
+        **{name: match, "fts_lo": 0})
     return Job.id.in_(matches.columns(column("rowid", Integer)))
+
+
+# Recent-first windows for a broad search (ids newer than the newest id minus this; then all of them). Job ids grow with
+# the time we found the job (~100k a day with first scans), and a page sorted newest or posted shows recent jobs.
+RECENT_WINDOWS = (100_000, 400_000)
+RECENT_MARGIN = timedelta(hours=2)  # lanes save in parallel, so ids and found times are only nearly in step
+
+
+def _recent_first(session: Session, stmt, sort_col, need: int):
+    """Rows of a walk ordered by sort_col DESC (limit need), looked for among recent jobs first. A window's answer is
+    taken only when it fills the page and its last job is newer than anything outside the window (the newest found or
+    posted time of the ids just below it, plus a margin), so the result is the same as the full query's. Else the next
+    window, and last the full query. need=None counts instead: a window with more than COUNT_CAP matches is the capped
+    count. "engineer" 5 s -> 0.4 s: every "jobs.id IN (MATCH)" list is built only for the window (2026-12-19)."""
+    top = session.scalar(select(func.max(Job.id))) or 0
+    for size in RECENT_WINDOWS:
+        lo = top - size
+        if lo <= 0:
+            break
+        windowed = stmt.where(Job.id > lo).params(fts_lo=lo)
+        if need is None:
+            n = session.scalar(select(func.count()).select_from(windowed.limit(COUNT_CAP + 1).subquery()))
+            if n > COUNT_CAP:
+                return n
+            continue
+        got = list(session.scalars(windowed.limit(need)))
+        if len(got) < need:
+            continue
+        older = indexed_by(select(func.max(Job.first_seen_at), func.max(Job.listed_at))
+                           .where(Job.id > lo - 5000, Job.id <= lo), "ix_jobs_id_feed")
+        newest_found, newest_listed = session.execute(older).one()
+        bound = max([t for t in (newest_found, newest_listed) if t is not None], default=None)
+        last = session.scalar(indexed_by(select(sort_col).where(Job.id == got[-1]), "ix_jobs_id_feed"))
+        if bound is not None and last is not None and last > bound + RECENT_MARGIN:
+            return got
+    if need is None:
+        return session.scalar(select(func.count()).select_from(stmt.limit(COUNT_CAP + 1).subquery()))
+    return list(session.scalars(stmt.limit(need)))
 
 
 FTS_FIRST_MAX = 20_000
@@ -809,16 +850,13 @@ def _narrow_matches(session: Session, match: str, countries: list[str], states: 
     writing one takes no lock on the database."""
     session.execute(text("CREATE TEMP TABLE IF NOT EXISTS search_ids (id INTEGER PRIMARY KEY)"))
     session.execute(text("DELETE FROM temp.search_ids"))
-    matched = (select(literal_column("rowid")).select_from(text("jobs_fts"))
-               .where(text("jobs_fts MATCH :m").bindparams(m=match)))
-    target = sa_table("search_ids", column("id"), schema="temp")
-    if not (countries or states or cities):  # a broad search with no place: its matches alone, read once
-        session.execute(sa_insert(target).from_select(["id"], matched))
-        return
     place = select(JobLocation.job_id).where(*[cond for cond in (
         JobLocation.country.in_(countries) if countries else None,
         JobLocation.state.in_(states) if states else None,
         JobLocation.city.in_(cities) if cities else None) if cond is not None])
+    matched = (select(literal_column("rowid")).select_from(text("jobs_fts"))
+               .where(text("jobs_fts MATCH :m").bindparams(m=match)))
+    target = sa_table("search_ids", column("id"), schema="temp")
     session.execute(sa_insert(target).from_select(["id"], matched.intersect(place)))
 
 
@@ -1029,17 +1067,10 @@ def list_jobs(
             # Every narrowed match is the typed search or a related role, so the related tier is the rest: no
             # second read of its (broad) match list.
             tiers[2] = and_(~tiers[0], ~tiers[1])
-    # A broad search anywhere else: its full-text matches are also read once, into the same temp table, and the count
-    # and every tier take them from there (a rowid lookup per walked job). Each "jobs.id IN (MATCH)" built the whole
-    # list again: a pasted title ("Software/Firmware Engineering Internship/Co-Op") pulls in every software and
-    # engineer role, 461k jobs, ~0.9 s a list, three lists a page: 3.5 s warm, 12 s cold. Once: 1.0 s (2026-12-19).
-    # The place filter stays as it was (only the narrowed path folds it in).
-    searched_once = (combined is not None and not fts_first and not narrowed and sort in WALK_INDEX
-                     and not split_repeats_wanted(show_reposts, repeat_kinds) and session.bind.dialect.name == "sqlite")
-    if searched_once:
-        _narrow_matches(session, combined, [], [], [])
-        if len(tiers) == 3:
-            tiers[2] = and_(~tiers[0], ~tiers[1])
+    # A broad search sorted newest or posted looks among recent jobs first (see _recent_first): every "jobs.id IN
+    # (MATCH)" builds its whole id list first, 856k ids for "engineer" (5 s), 461k for a pasted title's related roles.
+    recent_first = (combined is not None and not fts_first and not narrowed and sort in WALK_INDEX and not show_reposts
+                    and offset == 0 and session.bind.dialect.name == "sqlite")
 
     def build(fts_first: bool, with_search: bool = True, repeats_part: str = "", count: bool = False):
         """The filtered query. With fts_first, status filters are written so SQLite starts from the search's
@@ -1123,8 +1154,8 @@ def list_jobs(
         if company_id:
             stmt = stmt.where(Job.company_id == company_id)
 
-        if (narrowed or searched_once) and with_search:
-            # The search (and, narrowed, the place) read once (see _narrow_matches).
+        if narrowed and with_search:
+            # The search and the place together, read once (see _narrow_matches).
             stmt = stmt.where(Job.id.in_(text("SELECT id FROM temp.search_ids")))
         elif search_clause is not None and with_search:
             stmt = stmt.where(search_clause)
@@ -1230,7 +1261,10 @@ def list_jobs(
     if tier_matches:
         # A search: count its full-text matches through ix_jobs_id_feed, never their rows (see db.indexed_by).
         count_ids = indexed_by(count_ids, "ix_jobs_id_feed")
-    total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
+    if recent_first:
+        total = _recent_first(session, count_ids, None, None)
+    else:
+        total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
     order = {
         "newest": (Job.first_seen_at.desc(), Job.id.desc()),
         # listed_at is set whenever the source gives a date; undated jobs (NULL) sort last in DESC order.
@@ -1309,8 +1343,11 @@ def list_jobs(
                     continue
             # With a state or city SQLite starts from the matches anyway (looking each up by rowid), never walking the
             # sort index: "tableau developer" in CA's related roles read their rows for 5 of 10 s.
-            got = list(session.scalars(by_id(tier_ids, from_matches or bool(states or cities), walk=True)
-                                       .order_by(*order).limit(wanted).offset(to_skip)))
+            walked = by_id(tier_ids, from_matches or bool(states or cities), walk=True).order_by(*order)
+            if recent_first and not from_matches and not to_skip:
+                got = _recent_first(session, walked, Job.first_seen_at if sort == "newest" else Job.listed_at, wanted)
+            else:
+                got = list(session.scalars(walked.limit(wanted).offset(to_skip)))
             page_ids += got
             wanted -= len(got)
             to_skip = 0

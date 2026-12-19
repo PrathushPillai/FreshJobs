@@ -919,10 +919,11 @@ def test_role_suggestions_are_warmed_for_each_users_own_roles(client, session):
     assert not main._suggestions_refreshing
 
 
-def test_a_broad_search_reads_its_matches_once_with_the_same_results(session, now, monkeypatch):
-    """A search too broad to start from its matches (over FTS_FIRST_MAX) reads them once into temp.search_ids for the
-    count and every ranking tier (2026-12-19: a pasted title pulled in 461k related-role jobs and built that list three
-    times a page). Forced here by FTS_FIRST_MAX = 0: same jobs, same order, same count as the per-tier plan."""
+def test_a_broad_search_looks_among_recent_jobs_first_with_the_same_results(session, now, monkeypatch):
+    """A search too broad to start from its matches (over FTS_FIRST_MAX), sorted newest or posted, looks among jobs
+    with recent ids first (main._recent_first: "engineer" built an 856k-id list, 5 s, 2026-12-19). A window's answer
+    counts only when it fills the page and its last job is newer than everything below the window; otherwise the
+    full query runs. Either way: the same jobs in the same order as the full query."""
     from sqlalchemy import event
 
     from app import db, main
@@ -930,26 +931,64 @@ def test_a_broad_search_reads_its_matches_once_with_the_same_results(session, no
     session.add(acme)
     session.flush()
     prefs = get_prefs(session)
-    process_company(session, acme, [], prefs, now - timedelta(hours=2))
+    process_company(session, acme, [], prefs, now - timedelta(hours=30))
     titles = ["Data Engineer", "Engineer, Data Platform", "Senior Data Engineer", "ETL Developer", "Data Analyst",
               "Software Engineer", "Nurse", "Data Engineer II"]
-    for i, t in enumerate(titles):
+    for i, t in enumerate(titles):  # found an hour apart, newest last
         process_company(session, acme, [nj(str(i), t, "Austin, TX", "Build pipelines in Python and SQL.")], prefs,
-                        now - timedelta(minutes=50 - i))
+                        now - timedelta(hours=len(titles) - i))
     session.commit()
-    params = {"q": "data engineer", "sort": "posted", "countries": "United States", "it_only": "false"}
+    monkeypatch.setattr(main, "FTS_FIRST_MAX", 0)  # every search counts as broad
+    seen = []
+    listener = lambda conn, cur, stmt, params, *a: seen.append((stmt, params))  # noqa: E731
+
+    def page(sort, limit, windows, margin=timedelta(0)):
+        monkeypatch.setattr(main, "RECENT_WINDOWS", windows)
+        monkeypatch.setattr(main, "RECENT_MARGIN", margin)
+        main._jobs_cache.clear()
+        seen.clear()
+        r = c.get("/api/jobs", params={"q": "data engineer", "sort": sort, "limit": limit, "it_only": "false",
+                                       "countries": "United States"}).json()
+        return [j["id"] for j in r["items"]], r["total"]
+
     with TestClient(app) as c:
         sign_up(c)
-        before = c.get("/api/jobs", params=params).json()
-        main._jobs_cache.clear()
-        monkeypatch.setattr(main, "FTS_FIRST_MAX", 0)
-        seen = []
-        listener = lambda conn, cur, stmt, *a: seen.append(stmt)  # noqa: E731
         event.listen(db.engine, "before_cursor_execute", listener)
         try:
-            after = c.get("/api/jobs", params=params).json()
+            for sort in ("posted", "newest"):
+                full = page(sort, 2, ())
+                assert page(sort, 2, (3,)) == full  # the newest 3 ids hold the page, and they are newer: window used
+                assert any("jobs.id > ?" in st and "rowid > ?" in st for st, _ in seen)
+                assert page(sort, 2, (3,), margin=timedelta(days=1)) == full  # not provably newer: full query
+                assert page(sort, 5, (3,)) == page(sort, 5, ())  # the window can't fill the page: full query
         finally:
             event.remove(db.engine, "before_cursor_execute", listener)
-    assert [j["title"] for j in after["items"]] == [j["title"] for j in before["items"]]
-    assert after["total"] == before["total"] and before["items"][0]["title"].lower().startswith("data engineer")
-    assert sum("search_ids (id) SELECT rowid" in s for s in seen) == 1  # the match list, read once
+
+
+def test_recent_first_answers_from_the_window_when_it_proves_the_page(session, now, monkeypatch):
+    from sqlalchemy import event, select
+
+    from app import db, main
+    acme = Company(name="Acme", ats="greenhouse", slug="acme")
+    session.add(acme)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, acme, [], prefs, now - timedelta(hours=30))
+    for i in range(8):
+        process_company(session, acme, [nj(str(i), f"Engineer {i}")], prefs, now - timedelta(hours=8 - i))
+    session.commit()
+    monkeypatch.setattr(main, "RECENT_WINDOWS", (3,))
+    monkeypatch.setattr(main, "RECENT_MARGIN", timedelta(0))
+    stmt = select(Job.id).where(Job.closed_at.is_(None)).order_by(Job.first_seen_at.desc(), Job.id.desc())
+    full = list(session.scalars(stmt.limit(2)))
+    seen = []
+    listener = lambda conn, cur, st, *a: seen.append(st)  # noqa: E731
+    event.listen(db.engine, "before_cursor_execute", listener)
+    try:
+        got = main._recent_first(session, stmt, Job.first_seen_at, 2)
+    finally:
+        event.remove(db.engine, "before_cursor_execute", listener)
+    assert got == full
+    walks = [st for st in seen if "ORDER BY" in st]
+    assert len(walks) == 1 and "jobs.id > ?" in walks[0]  # answered by the window; no full walk after it
+    assert main._recent_first(session, stmt, Job.first_seen_at, 4) == list(session.scalars(stmt.limit(4)))
