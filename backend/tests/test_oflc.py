@@ -168,7 +168,8 @@ def test_title_occupations_for_wage_levels(session, monkeypatch):
     cases = {"Manager, Product Management- Card Account Participant Services": "11-3021",
              "Engineering Manager, Payments": "11-3021", "Senior Solutions Architect": "15-1299",
              "IT Support Technician": "15-1232", "SAP FICO Consultant": "15-1299", "Senior Data Engineer": "15-1243",
-             "Backend Software Engineer": "15-1252"}
+             "Backend Software Engineer": "15-1252", "Senior Product Designer": "15-1255",
+             "Technical Writer II": "27-3042", "Principal Architect": "15-1299"}
     for title, soc in cases.items():
         assert oflc.soc_for(session, "X", title) == (soc, "title"), title
     assert oflc.soc_for(session, "X", "Account Executive") is None

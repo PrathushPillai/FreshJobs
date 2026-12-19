@@ -231,6 +231,8 @@ def area_for(session: Session, year: str, state: str, city: str | None = None, c
     names = []
     if county:
         names.append(key[3])
+    elif state == "DC":  # one county: "DC, USA" names no city
+        names.append("district of columbia")
     elif city:
         row = session.get(CityCounty, (state, key[2]))
         if row is not None:
@@ -286,6 +288,9 @@ _LEVEL_SOC = [
     (r"help ?desk|desktop support|it support|technical support|service desk|support (?:engineer|specialist|technician)|"
      r"it technician", "15-1232"),
     (r"database administrator|\bdba\b", "15-1242"),
+    (r"product designer|ux designer|ui designer|ui/ux|ux/ui|interaction designer", "15-1255"),
+    (r"technical writer|documentation (?:writer|specialist)", "27-3042"),
+    (r"\barchitect\b", "15-1299"),
     (r"(?:sap|salesforce|servicenow|workday|oracle|erp|crm|dynamics|netsuite|peoplesoft)\b.*(?:consultant|analyst|"
      r"developer|engineer|administrator|architect)", "15-1299"),
     (r"(?:it|systems?|technical|technology) (?:analyst|consultant)", "15-1211"),
