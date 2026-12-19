@@ -737,11 +737,9 @@ def _applications_for(session: Session, user: User, job_ids: list[int]) -> dict[
         select(Application).where(Application.user_id == user.id, Application.job_id.in_(job_ids)))}
 
 
-def _own_roles(session: Session, user: User):
-    """The extra condition for this user's For you, or None when Job.role_match already is exactly their roles.
-
-    Job.role_match is everyone's roles together (prefs.get_prefs); a user's own roles, minus the words only they
-    exclude, are a full-text match on titles (an id set, so the sort-index walk stays index-only)."""
+def _own_roles_match(session: Session, user: User) -> str | bool | None:
+    """The full-text match of this user's own For-you roles (see _own_roles); None when role_match already is exactly
+    their roles, False when they have none."""
     from app.pipeline.search import fts_any_term
 
     mine, everyone = get_prefs(session, user.id), get_prefs(session)
@@ -750,16 +748,29 @@ def _own_roles(session: Session, user: User):
         return None
     include = fts_any_term(mine.include_keywords or [])
     if include is None:
-        return false()
+        return False
     extra_exclude = [w for w in mine.exclude_keywords or [] if w not in set(everyone.exclude_keywords or [])]
     exclude = fts_any_term(extra_exclude) if extra_exclude else None
-    match = f"({include}) NOT ({exclude})" if exclude else include
+    return f"({include}) NOT ({exclude})" if exclude else include
+
+
+def _own_roles(session: Session, user: User):
+    """The extra condition for this user's For you, or None when Job.role_match already is exactly their roles.
+
+    Job.role_match is everyone's roles together (prefs.get_prefs); a user's own roles, minus the words only they
+    exclude, are a full-text match on titles (an id set, so the sort-index walk stays index-only)."""
+    match = _own_roles_match(session, user)
+    if match is None:
+        return None
+    if match is False:
+        return false()
     if session.get_bind().dialect.name != "sqlite":
         return _fts("fts_own_roles", match)
     # "+jobs.id", so SQLite walks the sort index (role_match and it_role are in it: index-only) and checks each id
     # against the match list; as a plain IN it started from every job ever matching the roles and read each row past
     # its description, then sorted them: 4-50 s for a For you page after each poll (2026-12-17).
-    matches = text("SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :fts_own_roles").bindparams(fts_own_roles=match)
+    matches = text("SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :fts_own_roles AND rowid > :fts_lo").bindparams(
+        fts_own_roles=match, fts_lo=0)
     return literal_column("+jobs.id").in_(matches.columns(column("rowid", Integer)))
 
 
@@ -813,9 +824,9 @@ def _recent_first(session: Session, stmt, sort_col, need: int | None, match: str
         lo = top - size
         if lo <= 0:
             break
-        raw = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m AND rowid > :lo"
-                                  " LIMIT :cap)"), {"m": match, "lo": lo, "cap": enough})
-        if raw < enough:
+        # The size check over a window rounded down to a 1,000-id step, so it's remembered between polls (a slightly
+        # bigger window: at worst a window is tried that can't fill the page, and the next one runs).
+        if _fts_count(session, match, enough, lo - lo % 1000) < enough:
             continue
         windowed = stmt.where(Job.id > lo).params(fts_lo=lo)
         if need is None:
@@ -839,6 +850,23 @@ def _recent_first(session: Session, stmt, sort_col, need: int | None, match: str
 
 
 FTS_FIRST_MAX = 20_000
+_fts_counts: dict[tuple, tuple[float, int]] = {}
+FTS_COUNT_SECONDS = 300
+
+
+def _fts_count(session: Session, match: str, cap: int, lo: int = 0) -> int:
+    """Full-text matches (newer than id lo), counted up to cap, remembered FTS_COUNT_SECONDS: a search asks the same
+    size questions on every visit and page, ~0.4 s each for a broad one ("engineer": 4 a page, 2026-12-19)."""
+    key = (match, cap, lo)
+    hit = _fts_counts.get(key)
+    if hit and time.monotonic() - hit[0] < FTS_COUNT_SECONDS:
+        return hit[1]
+    n = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m AND rowid > :lo"
+                            " LIMIT :cap)"), {"m": match, "lo": lo, "cap": cap})
+    if len(_fts_counts) > 5000:
+        _fts_counts.clear()
+    _fts_counts[key] = (time.monotonic(), n)
+    return n
 # A state or city with more jobs than this is walked in the sort index instead of looked up job by job: lookups read
 # each job's row past its description (it_role is stored after it), so California took 54 s (2026-11-19).
 PLACE_WALK_MIN = 3_000
@@ -1038,8 +1066,7 @@ def list_jobs(
             # matches (via ix_jobs_id_feed) instead of walking every open job: "react" 1.5 s -> 0.03 s.
             # A broad one ("software engineer", tens of thousands of titles) is faster the other way.
             search_clause = _fts("fts_all", combined)
-            matches = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m LIMIT :cap)"),
-                                     {"m": combined, "cap": FTS_FIRST_MAX + 1})
+            matches = _fts_count(session, combined, FTS_FIRST_MAX + 1)
             fts_first = matches <= FTS_FIRST_MAX
         # The exact phrase first ("Data Analyst II"), then every word in any order ("Analyst, Data"),
         # then related roles; each group in the chosen sort.
@@ -1230,6 +1257,7 @@ def list_jobs(
     shown_kinds = [k for k in repeat_kinds if k in REPEAT_KINDS]
     split_repeats = show_reposts and bool(shown_kinds) and len(set(shown_kinds)) < len(REPEAT_KINDS)
     mine = _own_roles(session, user) if alert_roles_only else None
+    own_match = _own_roles_match(session, user) if alert_roles_only and mine is not None else None
     stmt = build(fts_first)
 
     # Count and sort on IDs only, so SQLite answers from ix_jobs_feed without reading the wide rows
@@ -1272,8 +1300,12 @@ def list_jobs(
     if tier_matches:
         # A search: count its full-text matches through ix_jobs_id_feed, never their rows (see db.indexed_by).
         count_ids = indexed_by(count_ids, "ix_jobs_id_feed")
-    if recent_first:
-        total = _recent_first(session, count_ids, None, None, combined)
+    # The count doesn't depend on the sort: any broad full-text list (a search, or this user's own For-you roles) is
+    # counted among recent jobs first, and more than COUNT_CAP there is the answer ("2,000+").
+    count_match = combined if combined is not None else (own_match if isinstance(own_match, str) else None)
+    if (count_match is not None and not fts_first and not narrowed and not tracked == "tracked"
+            and session.bind.dialect.name == "sqlite"):
+        total = _recent_first(session, count_ids, None, None, count_match)
     else:
         total = session.scalar(select(func.count()).select_from(count_ids.limit(COUNT_CAP + 1).subquery()))
     order = {
@@ -1340,8 +1372,7 @@ def list_jobs(
         for i, tier in enumerate(tiers):
             tier_ids, from_matches = ids.where(tier), fts_first
             if tier_matches and not fts_first and tier_matches[i]:
-                few = session.scalar(text("SELECT count(*) FROM (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH :m LIMIT :cap)"),
-                                     {"m": tier_matches[i], "cap": FTS_FIRST_MAX + 1}) <= FTS_FIRST_MAX
+                few = _fts_count(session, tier_matches[i], FTS_FIRST_MAX + 1) <= FTS_FIRST_MAX
                 if few:  # start this tier from its own matches, like a narrow search
                     # Without the whole search's (broad) match set, so SQLite starts from this tier's few.
                     tier_ids = with_match(build(True, with_search=False).with_only_columns(Job.id)).where(tier)

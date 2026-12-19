@@ -41,6 +41,7 @@ def session():
     main._suggestion_cache.clear()
     main._open_counts.clear()
     main._pay_level_cache.clear()
+    main._fts_counts.clear()  # remembered full-text size checks
     from app import oflc
     oflc.clear_caches()  # wage areas and levels, cached per process
     from app import auth

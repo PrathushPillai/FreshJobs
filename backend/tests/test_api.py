@@ -1006,7 +1006,7 @@ def test_recent_first_skips_a_window_without_enough_matches(session, now, monkey
     session.flush()
     prefs = get_prefs(session)
     process_company(session, acme, [], prefs, now - timedelta(hours=30))
-    for i in range(8):
+    for i in range(5):  # under RECENT_SPARE x 2 = 6 matches in all
         process_company(session, acme, [nj(str(i), f"Engineer {i}")], prefs, now - timedelta(hours=8 - i))
     session.commit()
     monkeypatch.setattr(main, "RECENT_WINDOWS", (3,))
@@ -1015,7 +1015,7 @@ def test_recent_first_skips_a_window_without_enough_matches(session, now, monkey
     listener = lambda conn, cur, st, *a: seen.append(st)  # noqa: E731
     event.listen(db.engine, "before_cursor_execute", listener)
     try:
-        got = main._recent_first(session, stmt, Job.first_seen_at, 2, '"engineer"')  # needs 6 raw, the window has 3
+        got = main._recent_first(session, stmt, Job.first_seen_at, 2, '"engineer"')  # needs 6 raw matches, there are 5
     finally:
         event.remove(db.engine, "before_cursor_execute", listener)
     assert got == list(session.scalars(stmt.limit(2)))
