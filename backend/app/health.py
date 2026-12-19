@@ -46,6 +46,7 @@ PORTAL_CHECK_HOURS = 24  # how often check_portal.py runs (it signs in and sends
 HEARTBEAT_FAIL_MINUTES = 5
 # How long since a lane's last finished poll is too long (minutes): fast polls every 5, slow and bulk take longer.
 POLL_AGE = {"fast": (25, 60), "hr": (25, 60), "slow": (120, 360), "workday": (120, 360), "bulk": (180, 480)}  # (warn, fail)
+PACED_LANES = {"bulk"}  # lanes whose platforms set the pace: passes always end at their deadline
 NEW_JOBS_HOURS = 3  # no new job found in this long means the pollers find nothing
 PLATFORM_MIN_BOARDS = 20  # a platform with at least this many boards...
 PLATFORM_FAILING_SHARE = 0.4  # ...failing this share at once is a platform-wide problem (outage, block, API change)
@@ -180,7 +181,11 @@ def check_lanes(now: datetime) -> list[Check]:
                   f"{last.get('new_jobs', 0):,} new jobs")
         if cut:
             detail += f", {cut:,} cut short"
-        if level == "ok" and sources and cut / sources > 0.3:
+        # The bulk lane's platforms (Workable, JazzHR, YC) answer only at a set pace, so a pass always reaches its
+        # 30-minute deadline with boards left for the next one; that is how it works, not a lane falling behind
+        # (2026-12-19: Workable boards that list jobs were last checked 2.4 h ago on average, inside their 4 h
+        # interval, while each pass cut 100-390). "platform freshness" watches whether those boards stay fresh.
+        if level == "ok" and sources and cut / sources > 0.3 and lane not in PACED_LANES:
             level, detail = "warn", detail + " (the lane can't keep up)"
         if level == "ok" and sources >= 100 and errors / sources > 0.2:
             level, detail = "warn", detail + " (many boards failing)"

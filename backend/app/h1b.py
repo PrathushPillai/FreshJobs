@@ -263,6 +263,9 @@ SERVICES_NAME = re.compile(r"\b(consult\w*|staffing|outsourc\w*|infotech|it serv
 
 # Job sources used almost only by staffing agencies: their jobs are posted by the agency, not the employer.
 STAFFING_SOURCES = {"jobdiva", "bullhorn"}
+# Training-and-placement firms whose names don't say so (2026-12-19 feed read: SynergisticIT's "Entry Level Data
+# Analyst" posts through Google Jobs are its paid job-ready program, placing graduates at clients).
+_PLACEMENT_FIRMS = re.compile(r"(?<![a-z])synergistic ?it(?![a-z])", re.I)
 _STAFFING_WORDS = re.compile(r"(?<![a-z])(staffing|recruit\w*|manpower|talent solutions|workforce solutions)(?![a-z])", re.I)
 
 
@@ -271,6 +274,8 @@ def job_employer_kind(company_name: str, source_ats: str, index: SponsorIndex) -
     consultancies & staffing" filter (2026-11-12). From the employer's own H-1B filings (SponsorIndex.kind) when it
     has any; else a staffing agency's job system (STAFFING_SOURCES), or a name that says so (SERVICES_NAME:
     "... Consulting", "... Staffing")."""
+    if _PLACEMENT_FIRMS.search(company_name or ""):
+        return "staffing"
     kind = index.kind(company_name)
     if kind:
         return kind

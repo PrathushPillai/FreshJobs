@@ -603,6 +603,7 @@ def test_job_employer_kind_rules():
     assert job_employer_kind("Blue Ridge Consulting Group", "lever", idx) == "consultancy"  # the name says so
     assert job_employer_kind("TekPro Staffing", "ashby", idx) == "staffing"
     assert job_employer_kind("Stripe", "greenhouse", idx) == ""
+    assert job_employer_kind("SynergisticIT", "jsearch", idx) == "staffing"  # a paid training-and-placement firm
 
 
 def test_non_it_jobs_are_hidden_by_default_and_shown_with_it_only_off(session, now):

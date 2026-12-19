@@ -275,3 +275,12 @@ def test_a_language_tag_after_a_us_state_is_not_a_country():
     assert is_us_location("Austin, TX (FR) | Boston, MA", False)
     assert not is_us_location("Munich (DE)", False)
     assert not is_us_location("Perth, WA (AU)", False)
+
+
+def test_a_last_two_letter_country_code_that_is_no_us_state_is_abroad():
+    # 2026-12-19: "MX Remote Work, MX" (Farmers Group's Mexican remote jobs) was in the US feed.
+    from app.pipeline.filters import is_us_location
+    assert not is_us_location("MX Remote Work, MX", True)
+    assert not is_us_location("Manila, PH", False)
+    for place in ("Omaha, NE", "Wilmington, DE", "Indianapolis, IN", "Remote, US"):
+        assert is_us_location(place, "Remote" in place), place

@@ -290,6 +290,11 @@ def _parse_part(part: str) -> list[Place]:
             state, country = PROVINCE_NAME_TO_CODE[low], "Canada"
         elif i > 0 and len(raw) == 3 and raw.isupper() and raw in COUNTRY_CODES:
             country = COUNTRY_CODES[raw]
+        elif (i > 0 and i == len(tokens) - 1 and len(raw) == 2 and raw.isupper() and raw in COUNTRY_CODES
+              and raw not in US_STATES and raw not in CA_PROVINCES and country is None):
+            # A last two-letter code that is a country and no US state: "MX Remote Work, MX" (Farmers' SuccessFactors
+            # site, 2026-12-19) was a remote US job, since nothing named a country.
+            country = COUNTRY_CODES[raw]
         elif low in _REGIONS:
             continue
         elif raw == "CA" and country == "Canada":

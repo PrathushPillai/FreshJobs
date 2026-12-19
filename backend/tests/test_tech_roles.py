@@ -293,3 +293,23 @@ def test_data_center_trades_are_not_it_but_running_one_is():
     for title in ("Data Center Technician", "Data Center Operations Engineer", "Data Center Network Engineer",
                   "Data Center Infrastructure Engineer", "Sr. Electrical Engineer, Data Center Engineering"):
         assert classify(title) != "other", title
+
+
+def test_care_and_trade_techs_billers_and_welding_inspectors_are_not_it():
+    # 2026-12-19 board review: titles that let hospital, pediatric and engineering-inspection boards in as IT.
+    for title in ("PATIENT SAFETY TECH - FLOAT", "ER TECH", "Rad Tech - Midcity", "Line Tech", "Shipping Tech",
+                  "CSS Technician, Full-Time", "MEDICAL LAB SCIENTIST II", "Laboratory Scientist/MLS/CLS/MT",
+                  "Medical Biller and Coder - Experienced", "Special Inspector - AWS CWI/ICC Welding",
+                  "Data Center Energy Manager"):
+        assert classify(title) == "other", title
+    for title in ("Senior Tech Lead", "AWS Cloud Engineer", "HTML/CSS Developer", "Data Center Technician",
+                  "Senior IT Tech", "Lab Data Scientist"):
+        assert classify(title) == "tech", title
+
+
+def test_feed_read_of_2026_12_19_non_it_titles():
+    for title in ("Liquid Product Manager - Texoma", "Gasoline Roller Engineer - (Seasonal)",
+                  "Injury Prevention Data Abstractor", "Warranty Resolution Specialist - Largo, FL", "Systems Assembler"):
+        assert classify(title) == "other", title
+    assert classify("Product Manager") != "other"
+    assert classify("Data Engineer") == "tech"

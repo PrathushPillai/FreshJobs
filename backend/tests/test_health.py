@@ -293,3 +293,19 @@ def test_package_audit_warns_on_known_vulnerabilities_and_on_a_stale_report(tmp_
     assert health.check_packages(tmp_path, now).level == "warn"
     (tmp_path / "pip-audit.err").write_text("pip-audit failed with exit code 2")
     assert health.check_packages(tmp_path, now).level == "warn"
+
+
+def test_a_paced_lane_reaching_its_deadline_is_not_a_lane_falling_behind(monkeypatch):
+    # 2026-12-19: the bulk lane (Workable, JazzHR, YC) always ends a pass at its deadline with boards left, while
+    # its boards stay inside their intervals; the fast lane cutting most of its boards is still a warning.
+    import app.lanes as lanes
+    now = datetime.now(timezone.utc)
+    beat = (now - timedelta(seconds=30)).isoformat()
+    finished = (now - timedelta(minutes=5)).isoformat()
+    last = {"finished_at": finished, "sources": 1000, "errors": 3, "new_jobs": 5, "cut_short": 400}
+    monkeypatch.setattr(health.settings, "scheduler_enabled", True)
+    monkeypatch.setattr(lanes, "lane_status", lambda lane: {"heartbeat": beat, "last": last})
+    monkeypatch.setattr(lanes, "recent_restarts", lambda *a, **k: [], raising=False)
+    checks = {c.name: c for c in health.check_lanes(now)}
+    assert checks["bulk polls"].level == "ok"
+    assert checks["fast polls"].level == "warn"

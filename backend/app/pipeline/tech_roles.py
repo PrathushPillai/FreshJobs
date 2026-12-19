@@ -69,7 +69,7 @@ _NOT_TECH = _words(
     # "Project Manager - Data Center Construction", "Data Center HVAC Technician", "Data Center Logistics Associate").
     # Data center technicians, operations and network engineers stay IT.
     r"data cent(?:er|re)s? (?:construction|facilit\w*|hvac|logistics|critical facilities|safety|mechanical|civil|"
-    r"structural|cost|scheduler|superintendent|chiller)",
+    r"structural|cost|scheduler|superintendent|chiller|energy)",
     r"(?:hvac|chiller|construction|logistics|facilit\w*|safety|cost manager|quantity surveyor|superintendent|"
     r"scheduler|civil|structural|mep|mechanical)(?:\s+[\w/&()-]+){0,6}?[\s,–-]+data cent(?:er|re)s?",
     r"data entry", r"data collect(?:or|ion) (?:driver|specialist|associate|technician)", r"data collector",
@@ -137,6 +137,14 @@ _NOT_TECH = _words(
     r"(?:field|land development|reconstruction|mitigation|on-site|onsite) project manager",
     r"roadway", r"civil design", r"substation", r"transmission line", r"office engineer",
     r"clinical lab(?:oratory)? scientist",
+    # 2026-12-19 board review: "PATIENT SAFETY TECH", "ER TECH", "Rad Tech", "Line Tech" (aviation), "Shipping Tech",
+    # "CSS Technician" (central sterile supply), "MEDICAL LAB SCIENTIST II", "Laboratory Scientist/MLS/CLS/MT",
+    # "Medical Biller and Coder", and a welding inspector's "AWS CWI" (the American Welding Society).
+    r"(?:patient safety|er|rad|line|shipping|receiving|sterile)[ -]techs?", r"css technician",
+    r"(?:medical )?lab(?:oratory)? scientist", r"mls/cls", r"biller", r"aws cwi", r"cwi", r"welding",
+    # 2026-12-19 feed read: Caris's oncology sales reps ("Liquid Product Manager - Texoma"), a city's "Gasoline Roller
+    # Engineer" (a road roller driver), "Injury Prevention Data Abstractor", "Warranty Resolution Specialist".
+    r"liquid product manager", r"roller engineer", r"data abstractor", r"warranty resolution", r"systems assembler",
 )
 
 # Machine-tool and inspection programmers (2026-12-12: "CNC Programmer" matched "programmer" and added machine shops
