@@ -61,3 +61,10 @@ def test_teamtailor_connect_login_pages_are_not_avature_portals():
     assert avature.detect("https://securitas.teamtailor.com/connect/Login") is None
     assert detect_board("https://securitas.teamtailor.com/connect/Login") == ("teamtailor", "securitas.teamtailor.com")
     assert avature.detect("https://careers.acme.com/careers/JobDetail/1") == "careers.acme.com/careers"
+
+
+def test_teamtailor_country_georgia_becomes_its_code():
+    xml = FEED.replace("<tt:city>Austin</tt:city><tt:country>United States</tt:country>",
+                       "<tt:city>Tbilisi</tt:city><tt:country>Georgia</tt:country>")
+    job = teamtailor.parse_feed(xml)[0]
+    assert job.locations[1] == "Tbilisi, GE"

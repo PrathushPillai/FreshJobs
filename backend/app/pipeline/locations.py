@@ -112,7 +112,7 @@ COUNTRY_CODES = {
     "DEU": "Germany", "FR": "France", "FRA": "France", "NL": "Netherlands", "NLD": "Netherlands", "ES": "Spain",
     "ESP": "Spain", "PT": "Portugal", "PRT": "Portugal", "IT": "Italy", "ITA": "Italy", "PL": "Poland",
     "POL": "Poland", "CH": "Switzerland", "CHE": "Switzerland", "SE": "Sweden", "SWE": "Sweden", "NO": "Norway",
-    "NOR": "Norway", "DK": "Denmark", "DNK": "Denmark", "FI": "Finland", "FIN": "Finland", "AT": "Austria",
+    "NOR": "Norway", "GE": "Georgia (country)", "DK": "Denmark", "DNK": "Denmark", "FI": "Finland", "FIN": "Finland", "AT": "Austria",
     "BE": "Belgium", "CZ": "Czechia", "RO": "Romania", "IL": "Israel", "ISR": "Israel", "IN": "India",
     "IND": "India", "SG": "Singapore", "SGP": "Singapore", "JP": "Japan", "JPN": "Japan", "KR": "South Korea",
     "KOR": "South Korea", "CN": "China", "CHN": "China", "TW": "Taiwan", "AU": "Australia", "AUS": "Australia",
@@ -398,11 +398,17 @@ _LANGUAGE_TAG = re.compile(r"(,\s*(?:%s))\s*\((?:EN|ES|FR|DE|PT|IT|NL|JA|ZH|KO)\
                            % "|".join(sorted(US_STATES)))
 
 
+# Georgia the country: its cities have no US namesake, so "Tbilisi, Georgia" (Teamtailor, Workable) is the country's
+# code, not the US state (2026-12-20: TradingView's and SoftSwiss' Tbilisi jobs were in the US feed).
+_GEORGIA_COUNTRY = re.compile(r"\b(t'?bilisi|batumi|kutaisi|rustavi)\s*,\s*georgia\b(?!\s*,\s*(?:united states|usa|us)\b)", re.I)
+
+
 def bracket_codes(location: str) -> str:
     """"Tel Aviv (IL)" -> "Tel Aviv, IL", so the code is read the way "City, XX" is (a city abroad whose country code is
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
     location = region_then_country(country_first(location or ""))
+    location = _GEORGIA_COUNTRY.sub(r"\1, GE", location)
     location = _LANGUAGE_TAG.sub(r"\1", location)
     return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location)
 

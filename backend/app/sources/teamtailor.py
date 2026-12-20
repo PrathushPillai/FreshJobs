@@ -23,6 +23,7 @@ from app.sources.base import Adapter, NormalizedJob
 _DETECT = re.compile(r"(?<![a-z0-9-])([a-z0-9][a-z0-9-]{0,62}\.(?:[a-z]{2}\.)?teamtailor\.com)", re.I)
 PAGE_MARKER = re.compile(r"(?<![a-z0-9-])[a-z0-9-]{1,63}\.(?:[a-z]{2}\.)?teamtailor\.com", re.I)
 _NOT_SITES = ("www.", "app.", "assets.", "scripts.", "api.", "support.", "docs.", "status.", "partner.", "cdn.")
+_STATE_NAMED = {"georgia": "GE"}
 _ITEM = re.compile(r"<item>(.*?)</item>", re.S)
 _LOCATION = re.compile(r"<tt:location>(.*?)</tt:location>", re.S)
 
@@ -58,7 +59,10 @@ def parse_feed(xml: str) -> list[NormalizedJob]:
             continue
         places = []
         for loc in _LOCATION.findall(item):
-            parts = [_tag(loc, "tt:city"), _tag(loc, "tt:country")]
+            country = _tag(loc, "tt:country")
+            # A country named like a US state ("Tbilisi, Georgia") would read as that state: its ISO code instead.
+            country = _STATE_NAMED.get(country.lower(), country)
+            parts = [_tag(loc, "tt:city"), country]
             place = ", ".join(p for p in parts if p) or _tag(loc, "tt:name")
             if place:
                 places.append(place)

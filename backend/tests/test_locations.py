@@ -294,3 +294,13 @@ def test_bogota_distrito_capital_and_remote_regions_abroad():
     assert foreign_region("Europe") == "Europe" and foreign_region("Remote - EMEA | APAC") == "EMEA"
     for text in ("Americas | EMEA", "Remote, AMER", "Anywhere", "Remote", "Remote - US or Europe", ""):
         assert foreign_region(text) is None, text
+
+
+def test_tbilisi_georgia_is_the_country_not_the_state():
+    # Teamtailor's TradingView and SoftSwiss jobs in "T'bilisi, Georgia" read as the US state (2026-12-20).
+    from app.pipeline.filters import is_us_location
+    from app.pipeline.locations import parse_locations
+    assert not is_us_location("Tbilisi, Georgia", False) and not is_us_location("T'bilisi, Georgia", False)
+    assert not is_us_location("Rustavi, GE", False)
+    assert parse_locations("Tbilisi, Georgia")[0].country == "Georgia (country)"
+    assert is_us_location("Atlanta, Georgia", False) and is_us_location("Savannah, GA", False)

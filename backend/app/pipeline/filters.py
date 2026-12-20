@@ -75,6 +75,7 @@ FOREIGN_CITIES = {
 # Cities that are never a US place whatever state code follows them: "Bangalore, CA" (478 jobs) is India. Only
 # cities with no US namesake of note (not Vancouver, WA; Berlin, NH; Salem, OR; Delhi, NY; Ottawa, IL).
 NEVER_US = {city: country for country, cities in (
+    ("Georgia", ("tbilisi", "t'bilisi", "batumi", "kutaisi", "rustavi")),  # "Tbilisi, Georgia" is the country
     ("India", ("hyderabad", "secunderabad", "bangalore", "bengaluru", "pune", "chennai", "mumbai", "navi mumbai",
                "gurgaon", "gurugram", "noida", "greater noida", "kolkata", "kochi", "cochin", "coimbatore",
                "trivandrum", "thiruvananthapuram", "mohali", "ahmedabad", "visakhapatnam", "bhubaneswar", "mysuru",
