@@ -102,7 +102,8 @@ def _place(loc: dict) -> str:
     if not isinstance(loc, dict):
         return ""
     code = _text(loc.get("country")).upper()
-    country = COUNTRY_CODES.get(code) or MORE_COUNTRIES.get(code) or ("" if code in US_STATES else code)
+    # GE stays a code (the name "Georgia" reads as the US state; "Tbilisi, GE" is read as the country).
+    country = "GE" if code == "GE" else (COUNTRY_CODES.get(code) or MORE_COUNTRIES.get(code) or ("" if code in US_STATES else code))
     city, state, name = _text(loc.get("city")), _text(loc.get("state")), _text(loc.get("name"))
     if city and code == "US" and not re.search(r"[A-Za-z]", city):
         city = ""  # a garbled city (VAST Data's "California" is "בשךןכםרמןש, CA, US"): the state still places it
