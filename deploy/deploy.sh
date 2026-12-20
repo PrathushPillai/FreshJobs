@@ -83,6 +83,33 @@ done
 $FULL && scope=backend
 if [ "$scope" = polling ] && echo "$CHANGED" | grep -q '^backend/app/pipeline/'; then scope=backend; fi
 
+# Rule check (2026-12-20): a change to the job rules (IT label, US place, visa wording, years, pay, scam flags) is run
+# over the same ~12,000 live jobs with the deployed code and the new code first, and every job whose label changes is
+# listed with examples. Rule fixes kept bringing side effects found days later in the feed; a big change to the IT
+# label or the US place stops the deploy until the examples were read: then RULES_REVIEWED=1 deploy.sh ...
+RULE_RE='^backend/app/pipeline/(tech_roles|filters|locations|sponsorship|normalize|pay|listing_quality)\.py$'
+if echo "$CHANGED" | grep -Eq "$RULE_RE" && [ "${RULES_REVIEWED:-}" != 1 ]; then
+  echo "== rule check: the new rules over live jobs (a few minutes)"
+  git -c core.autocrlf=false archive --format=tar "$HEAD" -- backend/app backend/scripts/rule_snapshot.py | gzip \
+    | $SSH "$HOST" 'rm -rf ~/rulecheck/new && mkdir -p ~/rulecheck/new && tar -xzf - -C ~/rulecheck/new'
+  set +e
+  $SSH "$HOST" 'set -e; cd ~/freshjobs/backend
+    export RULECHECK_DB=$(PYTHONPATH=. .venv/bin/python -c "from app.config import settings; print(settings.database_url.split(\"///\")[-1])")
+    S=~/rulecheck/new/backend/scripts/rule_snapshot.py; IDS=~/rulecheck/ids-$(date +%F).json; OLD=~/rulecheck/old-$(cat ~/freshjobs/.deployed).json
+    [ -f "$IDS" ] || PYTHONPATH=. nice .venv/bin/python "$S" ids "$IDS"
+    { [ -f "$OLD" ] && [ "$OLD" -nt "$IDS" ]; } || PYTHONPATH=. nice .venv/bin/python "$S" snap "$IDS" "$OLD"
+    PYTHONPATH=~/rulecheck/new/backend nice .venv/bin/python "$S" snap "$IDS" ~/rulecheck/new.json
+    find ~/rulecheck -name "*.json" -mtime +3 -delete
+    .venv/bin/python "$S" diff "$OLD" ~/rulecheck/new.json'
+  rc=$?
+  set -e
+  if [ "$rc" = 3 ]; then
+    echo "!! stopped: read the rule check above. If every change is right: RULES_REVIEWED=1 deploy/deploy.sh ..." >&2
+    exit 1
+  fi
+  [ "$rc" = 0 ] || { echo "!! the rule check failed (exit $rc)" >&2; exit 1; }
+fi
+
 QUEUED=$($SSH "$HOST" 'cat ~/freshjobs-staged/head 2>/dev/null || true')
 if ! $NOW && { [ "$scope" != none ] || [ -n "$QUEUED" ] || [ -n "${PRE_RESTART:-}" ]; }; then
   [ "$scope" = none ] && scope=$($SSH "$HOST" 'cat ~/freshjobs-staged/scope 2>/dev/null || echo backend')
