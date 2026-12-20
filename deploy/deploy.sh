@@ -31,6 +31,9 @@ KEY="${FRESHJOBS_KEY:-$HOME/.ssh/freshjobs_oracle}"
 SSH_BIN="${FRESHJOBS_SSH:-ssh}"
 case "$HOST" in *-iap) [ -z "${FRESHJOBS_SSH:-}" ] && [ -x /c/Windows/System32/OpenSSH/ssh.exe ] && SSH_BIN=/c/Windows/System32/OpenSSH/ssh.exe ;; esac
 SSH="$SSH_BIN -i $KEY -o StrictHostKeyChecking=accept-new"
+# No input for the remote commands that read none: through the IAP tunnel such an ssh waited on the caller's input
+# and the deploy hung on its first command (2026-12-20). Commands that send data pipe or redirect their own.
+exec </dev/null
 FULL=false
 NOW=false
 for arg in "$@"; do
