@@ -313,5 +313,5 @@ def test_feed_read_places_abroad_of_2026_12_20():
                 "Remote work throughout Bulgaria, optionally, at our location", "Pune, Maharashtra, IN"]:
         assert not is_us_location(loc, True), loc
     for loc in ["Charlotte, Mecklenburg County, NC", "Atlanta, , GA", "US-CA-Menlo Park", "Peru, IN",
-                "Remote - United States", "Berlin, NH"]:
+                "Remote - United States", "Berlin, NH", "US-Remote, Canada"]:
         assert is_us_location(loc, False), loc

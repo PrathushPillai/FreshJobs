@@ -135,7 +135,7 @@ _FOREIGN_STATES = re.compile(
     r"maharashtra|karnataka|telangana|tamil nadu|haryana|uttar pradesh|andhra pradesh|kerala|west bengal|gujarat|"
     r"rajasthan|guangdong|jiangsu|zhejiang|catalonia|catalu[nñ]a|lombardy|lombardia|[iî]le[- ]de[- ]france)\b", re.I)
 # A part that starts with a country code: "IN-HR-Gurgaon-...", "DE-Munich-MSO".
-_CODE_FIRST = re.compile(r"^\s*[A-Z]{2,3}-[A-Za-z]")
+_CODE_FIRST = re.compile(r"^\s*(?!USA?-)[A-Z]{2,3}-[A-Za-z]")
 _STATE_CODE = re.compile(r",\s*(" + "|".join(US_STATES) + r")\b")
 # "Baja California" is in Mexico, not the US state inside its name.
 _STATE_NAME = re.compile(r"(?<!baja )\b(" +"|".join(US_STATES.values()) + r")\b", re.I)
