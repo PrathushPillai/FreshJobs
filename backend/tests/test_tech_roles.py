@@ -369,3 +369,10 @@ def test_maintenance_and_engineering_rule_is_only_the_plant_managers_title():
     assert classify("Mgr, Maintenance & Engineering") == "other"
     assert classify("Software Engineer – SOMES Satellite Operations, Maintenance & Engineering") == "tech"
     assert classify("Product Lead, AI Underwriter (P&C)") != "other"
+
+
+def test_cypress_the_place_is_not_the_testing_tool():
+    assert classify("Urgent Care Nurse Practitioner (FNP) $75/hr Cypress, TX") == "other"
+    assert classify("Store Manager - Cypress Creek") == "other"
+    assert classify("QA Engineer (Cypress, Playwright)") == "tech"
+    assert classify("Cypress Automation Engineer") == "tech"

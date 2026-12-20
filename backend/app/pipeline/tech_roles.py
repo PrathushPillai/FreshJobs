@@ -265,6 +265,8 @@ _STORE_TAIL = re.compile(r"\s*[-,]?\s*Store\s*#.*$", re.I)
 # St. Cloud (Minnesota, Florida) is a city, not the cloud: "Brand Ambassador - St. Cloud, FL" and "Nurse - St
 # Cloud Hospital" read as IT (2026-12-20).
 _CLOUD_CITY = re.compile(r"\b(?:St\.?|Saint)\s+Cloud\b", re.I)
+# Cypress the place (Cypress, TX; Cypress Creek), not the testing tool (2026-12-20: a nurse practitioner job was IT).
+_CYPRESS_PLACE = re.compile(r"\bCypress(?=,\s*[A-Z]{2}\b|\s+(?:Creek|Gardens|Point|Woods|Lake|Station|Bay|Hills|Ridge|Springs|Pkwy|Parkway|Rd|Road|Blvd)\b)")
 
 # "IT" only in capitals: a lowercase "it" is the pronoun ("Make it happen").
 _IT = re.compile(r"(?<![A-Za-z0-9])IT(?![A-Za-z0-9])")
@@ -275,7 +277,7 @@ def classify(title: str) -> str:
     t = (title or "").strip()
     # A store address after "Store#" is not part of the role: Starbucks' "barista - Store# 84486, S MISSION &
     # APPIAN WAY" read as IT (Appian, a low-code platform), as did "... CYPRESS CREEK" (Cypress, a test tool).
-    t = _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", t)).strip()
+    t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", t))).strip()
     if not t:
         return "other"
     if _TECH_FIRST.search(t):
