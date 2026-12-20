@@ -116,19 +116,23 @@ def past_employers(r: dict | None) -> list[str]:
     return out
 
 
-_SCHOOL = re.compile(r"((?:[A-Z][\w&.'-]*\s+){0,5}(?:University|College|Institute of Technology|Institute)"
-                     r"(?:\s+(?:of|at|for)(?:\s+[A-Z][\w&.'-]*){1,4})?)")
+# A school's name sits on one line: words on the lines above it (a heading, a job title) are never part of it.
+_SCHOOL = re.compile(r"((?:[A-Z][\w&.'-]*[ \t]+){0,5}(?:University|College|Institute of Technology|Institute)"
+                     r"(?:[ \t]+(?:of|at|for)(?:[ \t]+[A-Z][\w&.'-]*){1,4})?)")
+# Section headings that can share the school's line ("EDUCATION Northeastern University").
+_HEADING = re.compile(r"^(?:(?:EDUCATION|ACADEMICS?|ACADEMIC BACKGROUND|SCHOOLING)\b[\s:|-]*)+", re.I)
 
 
 def school_of(r: dict | None, text: str = "") -> str:
     """The user's most recent school: from the resume sections (education is listed newest first), else the
     first "... University" / "University of ..." / "... College" the resume text names."""
     for e in (r or {}).get("education") or []:
-        school = (e.get("school") or "").strip()
+        school = _HEADING.sub("", (e.get("school") or "").strip()).strip()
         if school:
             return school
     m = _SCHOOL.search(text or "")
-    return m.group(1).strip() if m and len(m.group(1).split()) >= 2 else ""
+    school = _HEADING.sub("", m.group(1)).strip() if m else ""
+    return school if len(school.split()) >= 2 else ""
 
 
 # --- AI drafts -----------------------------------------------------------------------------------------------------

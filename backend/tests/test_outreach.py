@@ -102,3 +102,13 @@ def test_drafts_are_limited_per_day(client, monkeypatch):  # noqa: F811
     job_id = client.get("/api/jobs", params={"hide_no_sponsor": False}).json()["items"][0]["id"]
     r = client.post(f"/api/jobs/{job_id}/outreach/drafts")
     assert r.status_code == 429 and "draft sets" in r.json()["detail"]
+
+
+def test_the_school_name_never_takes_the_heading_or_lines_above_it():
+    from app.outreach import school_of
+    # A demo resume read "EDUCATION Northeastern University" (2026-12-20): the pattern ran across lines.
+    assert school_of(None, "Alex Morgan\nEXPERIENCE\nData Analyst\nEDUCATION\nNortheastern University, Boston, MA") == "Northeastern University"
+    assert school_of(None, "EDUCATION Northeastern University") == "Northeastern University"
+    assert school_of(None, "Education: Massachusetts Institute of Technology") == "Massachusetts Institute of Technology"
+    assert school_of(None, "M.S. in Data Science, University of Southern California") == "University of Southern California"
+    assert school_of({"education": [{"school": "EDUCATION Northeastern University"}]}) == "Northeastern University"

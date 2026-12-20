@@ -208,10 +208,10 @@ export function payVsH1b(
 /** Why a job is hidden as a repeat: same job re-posted, the same job on another site, or an old job re-listed. */
 export type RepeatKind = 'repost' | 'duplicate' | 'resurfaced'
 export const REPEAT_KINDS: RepeatKind[] = ['repost', 'duplicate', 'resurfaced']
-export const REPEAT_LABELS: Record<RepeatKind, { label: string; hint: string }> = {
-  repost: { label: 'Repost', hint: 'The same job was posted before by this company' },
-  duplicate: { label: 'Duplicate', hint: 'The same job is also listed, still open, on another site we track' },
-  resurfaced: { label: 'Resurfaced', hint: 'Newly listed, but the company dates it more than a week ago: an old job re-listed' },
+export const REPEAT_LABELS: Record<RepeatKind, { label: string; plural: string; hint: string }> = {
+  repost: { label: 'Repost', plural: 'Reposts', hint: 'The same job was posted before by this company' },
+  duplicate: { label: 'Duplicate', plural: 'Duplicates', hint: 'The same job is also listed, still open, on another site we track' },
+  resurfaced: { label: 'Resurfaced', plural: 'Resurfaced jobs', hint: 'Newly listed, but the company dates it more than a week ago: an old job re-listed' },
 }
 
 export interface JobDetail extends Job {
@@ -307,6 +307,8 @@ export interface User {
   email_verified: boolean
   /** The account asks for an authenticator code after the password. */
   two_factor?: boolean
+  /** The email isn't confirmed yet: the portal shows only the confirm screen until it is. */
+  confirm_required?: boolean
   /** Set while the admin views the portal as this user (read-only). */
   viewing_as?: { admin_email: string; until?: string | null }
 }
@@ -665,6 +667,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new BackendDown()
   }
+  if (res.status === 403 && !path.startsWith('/api/auth/')) {
+    // The account must confirm its email first: App shows the confirm screen.
+    const peek = await res.clone().json().catch(() => null)
+    if (peek?.detail === 'email_not_confirmed') window.dispatchEvent(new Event('freshjobs:confirm-email'))
+  }
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
     // The session ended (logged out elsewhere, expired): App shows the login screen.
     window.dispatchEvent(new Event('freshjobs:logged-out'))
@@ -771,6 +778,8 @@ export const api = {
     request<User>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password, code }) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   verifyEmail: (token: string) => request<User>('/api/auth/verify', { method: 'POST', body: JSON.stringify({ token }) }),
+  changeEmail: (email: string) =>
+    request<User & { sent: boolean }>('/api/auth/change-email', { method: 'POST', body: JSON.stringify({ email }) }),
   resendVerification: () => request<{ sent: boolean; already_verified?: boolean }>('/api/auth/resend-verification', { method: 'POST' }),
   forgotPassword: (email: string) => request<{ ok: boolean }>('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email }) }),
   resetPassword: (token: string, password: string, code = '') =>

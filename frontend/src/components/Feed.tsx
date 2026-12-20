@@ -971,7 +971,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                         }}
                       />
                       <span>
-                        {REPEAT_LABELS[k].label}s
+                        {REPEAT_LABELS[k].plural}
                         <span className="block text-xs text-slate-400">{REPEAT_LABELS[k].hint}</span>
                       </span>
                     </label>

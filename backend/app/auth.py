@@ -16,6 +16,7 @@ import hmac
 import logging
 import re
 import secrets
+import socket
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -148,6 +149,10 @@ def current_user(request: Request, db: Session = Depends(get_session)) -> User:
 
 
 VIEW_AS_ALLOWED = {"/api/admin/view-as/stop", "/api/auth/logout"}
+# What an account that hasn't confirmed its email may still do: ask for the link again, fix the address, leave.
+UNCONFIRMED_ALLOWED = {"/api/auth/resend-verification", "/api/auth/change-email", "/api/auth/logout",
+                       "/api/auth/account"}
+EMAIL_NOT_CONFIRMED = "email_not_confirmed"
 
 
 def require_login(request: Request, db: Session = Depends(get_session)) -> None:
@@ -157,7 +162,9 @@ def require_login(request: Request, db: Session = Depends(get_session)) -> None:
         return
     if request.url.path.startswith("/api/ext/"):
         return  # the browser extension: its own key (apply_api.ext_user), never the cookie
-    current_user(request, db)
+    user = current_user(request, db)
+    if not viewing_as(request) and request.url.path not in UNCONFIRMED_ALLOWED and confirm_required(user):
+        raise HTTPException(403, EMAIL_NOT_CONFIRMED)
     if viewing_as(request):
         if request.url.path in VIEW_AS_ALLOWED:
             return
@@ -262,9 +269,82 @@ class PasswordIn(BaseModel):
     new: str
 
 
+def confirm_required(user: User) -> bool:
+    """True while an account must confirm its email before using the portal: only once email really goes out
+    (a test or unset mail server could never deliver the link). A made-up address ("sid@gmail.com", 2026-12-20)
+    then never gets past the confirm screen."""
+    from app.notify.email import email_mode
+
+    return (settings.require_confirmed_email and user.email_verified_at is None and not user.is_admin
+            and email_mode() == "on")
+
+
 def _me(user: User) -> dict:
     return {"id": user.id, "email": user.email, "name": user.name, "is_admin": user.is_admin,
-            "email_verified": user.email_verified_at is not None, "two_factor": bool(user.totp_enabled)}
+            "email_verified": user.email_verified_at is not None, "two_factor": bool(user.totp_enabled),
+            "confirm_required": confirm_required(user)}
+
+
+# ------------------------------------------------------------------------------------- email addresses
+
+def _nameservers() -> list[str]:
+    try:
+        with open("/etc/resolv.conf") as f:
+            return [ln.split()[1] for ln in f if ln.startswith("nameserver") and len(ln.split()) > 1][:2]
+    except OSError:
+        return []
+
+
+def _dns_query(name: str, qtype: int, server: str, timeout: float = 3.0) -> tuple[int, int] | None:
+    """(response code, answer count) for one DNS question, asked of the machine's own resolver. None if no answer."""
+    qid = secrets.randbelow(65536)
+    labels = b"".join(bytes([len(p)]) + p.encode("idna") for p in name.strip(".").split(".") if p)
+    packet = qid.to_bytes(2, "big") + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + labels + b"\x00" \
+        + qtype.to_bytes(2, "big") + b"\x00\x01"
+    with socket.socket(socket.AF_INET6 if ":" in server else socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(timeout)
+        try:
+            s.sendto(packet, (server, 53))
+            data = s.recv(4096)
+        except OSError:
+            return None
+    if len(data) < 12 or int.from_bytes(data[:2], "big") != qid:
+        return None
+    return data[3] & 0x0F, int.from_bytes(data[6:8], "big")
+
+
+def domain_takes_mail(email: str) -> bool:
+    """False only when DNS says plainly that the address's domain can't receive mail: the domain doesn't exist
+    (gmial.con), or it has neither a mail server (MX) nor an address (A). Any doubt (no resolver, a timeout) is a
+    yes: a real person must never be turned away by a DNS hiccup."""
+    domain = email.rsplit("@", 1)[-1].lower()
+    for server in _nameservers():
+        mx = _dns_query(domain, 15, server)
+        if mx is None:
+            continue
+        rcode, answers = mx
+        if rcode == 3:  # NXDOMAIN: no such domain
+            return False
+        if rcode != 0 or answers:
+            return True
+        a = _dns_query(domain, 1, server)
+        return a is None or a[0] != 0 or a[1] > 0
+    return True
+
+
+def _log_link(kind: str, email: str, link: str) -> None:
+    """An email that didn't go out. Without a real mail server (the laptop copy, a first setup) the link is
+    written to the log so the account can still be confirmed; with one, never: a link in the log would let anyone
+    who can read it confirm an address they don't own, or reset someone's password."""
+    from app.notify.email import email_mode
+
+    if email_mode() == "on":
+        log.warning("%s email to %s could not be sent; the link was not logged", kind, email)
+    else:
+        log.info("%s email not sent (email not set up); link for %s: %s", kind, email, link)
+
+
+_NO_MAIL = "That email address can't receive mail (its domain doesn't exist). Check it for typos."
 
 
 # --------------------------------------------------------------------------------------------- second step
@@ -321,6 +401,9 @@ def signup(body: SignupIn, request: Request, response: Response, db: Session = D
     if not _EMAIL.match(email):
         raise HTTPException(400, "That doesn't look like an email address.")
     _check_password(body.password)
+    if not domain_takes_mail(email):
+        record("signup_refused", None, f"no mail domain: {email.rsplit('@', 1)[-1]}", request)
+        raise HTTPException(400, _NO_MAIL)
     # Every sign-up sends a welcome email from the site's mail account: a script signing up in a loop would
     # get that account flagged for spam. Per client address, then all sign-ups together. Counted once the form is
     # well formed: typos used to count, so a few mistakes locked a person, or a whole campus network behind one
@@ -344,7 +427,7 @@ def signup(body: SignupIn, request: Request, response: Response, db: Session = D
     record("signup", user.id, "admin" if admin else "", request)
     link = f"{settings.public_url.rstrip('/')}/?verify={make_token(db, user, 'verify', VERIFY_HOURS)}"
     if not send_welcome(user, link):
-        log.info("Welcome email not sent (email not set up); confirmation link for %s: %s", email, link)
+        _log_link("Welcome", email, link)
     _start_session(db, user, response)
     return _me(user)
 
@@ -474,9 +557,43 @@ def resend_verification(user: User = Depends(current_user), db: Session = Depend
     link = f"{settings.public_url.rstrip('/')}/?verify={make_token(db, user, 'verify', VERIFY_HOURS)}"
     sent = send_welcome(user, link)
     if not sent:
-        log.info("Confirmation email not sent (email not set up); link for %s: %s", user.email, link)
+        _log_link("Confirmation", user.email, link)
     record("verification_resent", user.id, "sent" if sent else "not sent")
     return {"sent": sent}
+
+
+@router.post("/api/auth/change-email")
+def change_email(body: EmailIn, request: Request, user: User = Depends(current_user), db: Session = Depends(get_session)):
+    """Fix the address of an account that hasn't confirmed it yet (a typo, or an address that doesn't exist), and
+    send the confirmation link there. A confirmed address isn't changed here."""
+    from app.notify.email import send_welcome
+
+    from app.ratelimit import limits
+
+    if viewing_as(request):
+        raise HTTPException(403, "You're viewing the portal as this user: it's read-only.")
+    if user.email_verified_at:
+        raise HTTPException(400, "Your email is already confirmed.")
+    email = body.email.strip().lower()
+    if not _EMAIL.match(email):
+        raise HTTPException(400, "That doesn't look like an email address.")
+    if not domain_takes_mail(email):
+        raise HTTPException(400, _NO_MAIL)
+    if not limits.allow(f"verify:{user.id}", settings.verification_emails_per_hour, 3600):
+        raise HTTPException(429, "We've sent a few confirmation emails already. Try again in an hour.")
+    if email != user.email:
+        if db.scalar(select(User).where(User.email == email)):
+            raise HTTPException(409, "There's already an account with that email. Log in to it instead.")
+        old = user.email
+        user.email = email
+        db.execute(delete(AuthToken).where(AuthToken.user_id == user.id, AuthToken.purpose == "verify"))
+        db.commit()
+        record("email_changed", user.id, f"{old} -> {email} (not confirmed yet)", request)
+    link = f"{settings.public_url.rstrip('/')}/?verify={make_token(db, user, 'verify', VERIFY_HOURS)}"
+    sent = send_welcome(user, link)
+    if not sent:
+        _log_link("Confirmation", user.email, link)
+    return _me(user) | {"sent": sent}
 
 
 @router.post("/api/auth/forgot")
@@ -494,7 +611,7 @@ def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_s
             record("password_reset_requested", user.id, "", request)
             link = f"{settings.public_url.rstrip('/')}/?reset={make_token(db, user, 'reset', RESET_HOURS)}"
             if not send_reset(user, link):
-                log.info("Reset email not sent (email not set up); link for %s: %s", email, link)
+                _log_link("Reset", email, link)
     return {"ok": True}
 
 

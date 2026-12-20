@@ -119,6 +119,7 @@ class Settings(BaseSettings):
     signups_per_hour_per_client: int = 5
     signups_per_hour: int = 50  # all sign-ups together: each one sends a welcome email from the site's account
     verification_emails_per_hour: int = 3  # "Resend confirmation", per account
+    require_confirmed_email: bool = True  # a new account must confirm its email before using the portal
     email_daily_limit: int = 450  # emails sent in 24 h; Gmail allows 500 a day for a personal account
 
 

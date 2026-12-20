@@ -5,6 +5,7 @@ import { AccountCard, AlertsCard, PhoneNotificationsCard, RemovedJobsCard, Verif
 import { Toaster } from './components/ui'
 import { ApplyPrompt } from './components/ApplyPrompt'
 import AuthScreen from './components/AuthScreen'
+import ConfirmEmailScreen from './components/ConfirmEmailScreen'
 import DownScreen from './components/DownScreen'
 import Feed from './components/Feed'
 import { PrivacyDialog, SupportDialog } from './components/SupportDialog'
@@ -146,6 +147,13 @@ export default function App() {
     return () => window.removeEventListener('freshjobs:logged-out', out)
   }, [queryClient])
 
+  // A request refused because the email isn't confirmed yet: reload the account, which shows the confirm screen.
+  useEffect(() => {
+    const ask = () => queryClient.invalidateQueries({ queryKey: ['me'] })
+    window.addEventListener('freshjobs:confirm-email', ask)
+    return () => window.removeEventListener('freshjobs:confirm-email', ask)
+  }, [queryClient])
+
   // A confirmation link from the welcome email.
   const verified = useRef(false)
   useEffect(() => {
@@ -218,6 +226,8 @@ export default function App() {
       />
     )
   }
+
+  if (user.confirm_required && !user.viewing_as) return <ConfirmEmailScreen user={user} />
 
   const tabs = ALL_TABS.filter((t) => user.is_admin || !ADMIN_TABS.includes(t))
   if (!tabs.includes(tab)) setTimeout(() => goTo('Feed'))  // e.g. "View as user" from the Admin tab

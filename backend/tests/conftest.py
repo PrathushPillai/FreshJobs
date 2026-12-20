@@ -94,3 +94,14 @@ def _no_dns_guard(request, monkeypatch):
     from app.sources import http_util
 
     monkeypatch.setattr(http_util, "PUBLIC_ONLY", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_mail_domain_lookup(request, monkeypatch):
+    """Sign-ups check that the email's domain takes mail (a DNS question); tests' made-up domains don't, and
+    tests never ask real DNS. Tested on its own (tests named *mail_domain*)."""
+    if "mail_domain" in request.node.name:
+        return
+    from app import auth
+
+    monkeypatch.setattr(auth, "domain_takes_mail", lambda email: True)

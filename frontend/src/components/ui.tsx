@@ -111,10 +111,10 @@ export function SponsorLikelyBadge({ job }: { job: Pick<Job, 'sponsor_likely' | 
  * filings, a staffing agency's job system, or its name). Shown, never hidden unasked; More can hide them. */
 export function EmployerKindBadge({ kind }: { kind: Job['employer_kind'] }) {
   if (kind === 'consultancy') {
-    return <Badge tone="amber" dot title="A consultancy: most of its H-1B workers are placed at client companies (US Department of Labor data), or its name says so. More → Hide consultancies & staffing firms leaves these out.">Consultancy</Badge>
+    return <Badge tone="amber" dot title="A consultancy: most of its H-1B workers are placed at client companies (US Department of Labor data), or its name says so. Hidden by default: More → Show consultancies & staffing firms too brings them back.">Consultancy</Badge>
   }
   if (kind === 'staffing') {
-    return <Badge tone="amber" dot title="A staffing firm: it recruits for client companies, so the job is with one of its clients. More → Hide consultancies & staffing firms leaves these out.">Staffing firm</Badge>
+    return <Badge tone="amber" dot title="A staffing firm: it recruits for client companies, so the job is with one of its clients. Hidden by default: More → Show consultancies & staffing firms too brings them back.">Staffing firm</Badge>
   }
   return null
 }
