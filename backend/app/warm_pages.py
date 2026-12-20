@@ -62,11 +62,16 @@ def _save(state: dict) -> None:
     os.replace(tmp, p)
 
 
+REPLAY_HEADER = "X-FreshJobs-Warm"  # marks a replay: not counted in the slow-request log or the speed line
+
+
 def first_page(query: str) -> bool:
     """A Feed list's first page (no offset, or 0), not a later page, a count or a prefetch of the next."""
     params = dict(parse_qsl(query))
-    # A one-job count or a script's cache-busting probe (the portal check's "_check=") is not a page anyone opens.
-    if "_check" in params or not params.get("limit", "50").isdigit() or int(params.get("limit", "50")) < 10:
+    # A one-job count or a script's probe is not a page anyone opens: the portal check's "_check=", and any parameter
+    # starting with "_" (2026-12-19: profiling runs' "_prof=" and "_w=" were remembered as two people's first pages,
+    # so the warm-up replayed test searches instead of theirs). The site's own requests never use one.
+    if any(k.startswith("_") for k in params) or not params.get("limit", "50").isdigit() or int(params.get("limit", "50")) < 10:
         return False
     return params.get("offset", "0") in ("", "0")
 
@@ -143,7 +148,7 @@ def _warm(app) -> dict:
         try:
             for query in entry.get("queries", []):
                 start = time.monotonic()
-                client.get(f"/api/jobs?{query}", headers={"Cookie": f"{COOKIE}={token}"})
+                client.get(f"/api/jobs?{query}", headers={"Cookie": f"{COOKIE}={token}", REPLAY_HEADER: "1"})
                 took += time.monotonic() - start
                 done += 1
         finally:

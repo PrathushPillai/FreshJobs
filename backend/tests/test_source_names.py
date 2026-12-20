@@ -224,3 +224,11 @@ def test_name_from_own_jobs_renames_once(session):
     out = sn.name_from_own_jobs(session)
     assert out["renamed"] == 1 and session.get(Company, c.id).name == "Morris Technology"
     assert sn.name_from_own_jobs(session)["tried"] == 0  # each board is tried once
+
+
+def test_a_lowercase_slug_as_the_name_needs_a_name():
+    from app.models import Company
+    from app.pipeline.source_names import needs_name
+    assert needs_name(Company(name="tanium", ats="greenhouse", slug="tanium"))
+    assert needs_name(Company(name="maven agi", ats="ashby", slug="mavenagi"))
+    assert not needs_name(Company(name="Tanium Inc.", ats="greenhouse", slug="tanium"))

@@ -322,3 +322,16 @@ def test_network_and_hardware_technicians_could_be_it_by_title():
         assert classify(title) != "other", title
     for title in ("Installation Technician", "Pharmacy Technician"):
         assert classify(title) == "other", title
+
+
+def test_feed_audit_titles_of_2026_12_19():
+    """Recruiters hiring for IT, banking associates covering IT, warehouse mechatronics techs, sales and event roles."""
+    for title in ("IT Recruiter", "Recruiter - Sales, IT & Support Functions",
+                  "Campus Recruiting - 2027 Investment Banking Summer Associate - Healthcare Services & IT",
+                  "Mechatronics & Robotics Technician", "Outside Sales Representative - Digital Marketing",
+                  "Event Planner, Analyst", "Equity Research Senior Associate", "Sr. Analyst, Commercial Finance",
+                  "Earned Value Analyst & Scheduler", "Digital Sales Coordinator", "Southwest Airlines Data Entry Jobs"):
+        assert classify(title) == "other", title
+    for title in ("IT Audit Manager", "Recruiting Systems Analyst", "Software Engineer, Recruiting Platform",
+                  "Digital Sales Engineer", "Robotics Technician", "Robotics Software Engineer"):
+        assert classify(title) != "other", title

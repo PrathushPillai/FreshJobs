@@ -306,6 +306,8 @@ async def _log_slow(request: Request, call_next):
     start = time.monotonic()
     response = await call_next(request)
     took = time.monotonic() - start
+    if request.headers.get(warm_pages.REPLAY_HEADER):
+        return response  # the warm-up's own replay of someone's first page: nobody waited for it
     api_timings.record(request.method, request.url.path, str(request.url.query), took)  # the health check's speed line
     if took > SLOW_REQUEST_SECONDS and request.url.path.startswith("/api/"):
         log.warning("slow request %.1fs %s %s?%s", took, request.method, request.url.path, str(request.url.query)[:400])

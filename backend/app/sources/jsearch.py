@@ -14,7 +14,8 @@ employer whose site refuses readers (Tesla, 2026-12-11; "Tesla data OR software 
 Tesla, "Tesla jobs in USA" found Tesla's own). Needs JSEARCH_API_KEY (free tier: 200 requests/month).
 """
 
-from urllib.parse import parse_qsl
+import re
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
@@ -30,6 +31,24 @@ def _apply_url(j: dict) -> str:
         if option.get("is_direct") and option.get("apply_link"):
             return option["apply_link"]
     return j.get("job_apply_link") or j.get("job_google_link") or ""
+
+
+# Hosts that only repost other sites' jobs (often stale, behind sign-ups), free web hosts a spam post sits on, and
+# "employers" that are no employer (2026-12-19 feed audit: "Southwest Airlines Data Entry Jobs" on infinityfreeapp.com,
+# "Remote Freelance", jooble/recruit.net/whatjobs copies). LinkedIn, Indeed and ZipRecruiter links stay: they are how
+# jobs found only there reach the feed.
+_REPOST_HOSTS = re.compile(r"(?:^|\.)(?:jooble\.org|recruit\.net|jobright\.ai|learn4good\.com|talents\.vaia\.com|"
+                           r"whatjobs\.com|jobsora\.com|jobilize\.com|talent\.com|careerjet\.com|adzuna\.com|"
+                           r"infinityfreeapp\.com|000webhostapp\.com|wixsite\.com|blogspot\.com|weebly\.com|"
+                           r"sites\.google\.com|carrd\.co)$", re.I)
+_NO_EMPLOYER = re.compile(r"^(?:remote freelance|freelance|tech consulting|placements?\s*\d*|confidential|"
+                          r"hiring now|work from home|data entry)\b", re.I)
+
+
+def junk(j: dict, url: str) -> bool:
+    """A Google for Jobs result that is a repost or spam, not an employer's posting."""
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(_REPOST_HOSTS.search(host)) or bool(_NO_EMPLOYER.match((j.get("employer_name") or "").strip()))
 
 
 def _description(j: dict) -> str:
@@ -83,13 +102,16 @@ class JSearchAdapter(Adapter):
                 continue
             if employer and not (j.get("employer_name") or "").lower().startswith(employer):
                 continue  # "Tesla jobs" also finds jobs that only mention Tesla
+            url = _apply_url(j)
+            if junk(j, url):
+                continue
             place = ", ".join(x for x in (j.get("job_city"), j.get("job_state"), j.get("job_country")) if x)
             publisher = j.get("job_publisher") or ""
             jobs.append(
                 NormalizedJob(
                     external_id=j["job_id"],
                     title=(j.get("job_title") or "").strip(),
-                    url=_apply_url(j),
+                    url=url,
                     locations=[place or j.get("job_location") or ""],
                     remote=bool(j.get("job_is_remote")),
                     description=_description(j),

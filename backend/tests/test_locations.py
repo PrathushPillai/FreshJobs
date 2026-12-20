@@ -284,3 +284,13 @@ def test_a_last_two_letter_country_code_that_is_no_us_state_is_abroad():
     assert not is_us_location("Manila, PH", False)
     for place in ("Omaha, NE", "Wilmington, DE", "Indianapolis, IN", "Remote, US"):
         assert is_us_location(place, "Remote" in place), place
+
+
+def test_bogota_distrito_capital_and_remote_regions_abroad():
+    from app.pipeline.filters import foreign_region
+    from app.pipeline.locations import parse_locations
+    assert [(p.country, p.city) for p in parse_locations("Bogota, DC, CO")] == [("Colombia", "Bogota")]
+    assert [(p.country, p.state) for p in parse_locations("Bogota, NJ")] == [("United States", "NJ")]
+    assert foreign_region("Europe") == "Europe" and foreign_region("Remote - EMEA | APAC") == "EMEA"
+    for text in ("Americas | EMEA", "Remote, AMER", "Anywhere", "Remote", "Remote - US or Europe", ""):
+        assert foreign_region(text) is None, text

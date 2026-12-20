@@ -35,7 +35,7 @@ from app.pipeline.harvest import harvest
 from app.pipeline.liveness import verify_due
 from app.pipeline.startup_lists import maybe_sync_lists
 from app.pipeline.startups import maybe_sync_yc
-from app.pipeline.filters import is_us_location, role_matches
+from app.pipeline.filters import foreign_region, is_us_location, role_matches
 from app.pipeline.locations import parse_locations
 from app.pipeline.pay import per_year, stated_pay
 from app.pipeline.normalize import clean_title, company_key, experience_level, experience_years, listed_window, seniority
@@ -139,6 +139,10 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
         if job.it_role != "other" and _reported_not_it(session, job.title):
             job.it_role = "other"  # the admin reported this title "Not an IT job" in the Feed
     job.places =[JobLocation(city=p.city, state=p.state, country=p.country) for p in parse_locations(job.location)]
+    if not job.places and (region := foreign_region(job.location)):
+        # A remote job open only in "Europe", "Asia", "EMEA" has no city to parse, and the US feed shows remote jobs
+        # with no place: 12 of the newest 3,000 were abroad (2026-12-19). The region becomes its place.
+        job.places = [JobLocation(country=region)]
     if job.pay_source != "ats" and job.description:  # the ATS's own pay field wins over the text
         if found := stated_pay(job.description):
             job.pay_min, job.pay_max, job.pay_period = found

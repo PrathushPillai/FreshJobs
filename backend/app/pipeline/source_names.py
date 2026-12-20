@@ -57,8 +57,12 @@ def needs_name(company: Company) -> bool:
     if getattr(ADAPTERS.get(company.ats), "aggregator", False) or company.ats in ("yc", "website"):
         return False
     # Boards added before 2026-12-15 may still carry the portal's words ("External Careers Friedkin").
-    return company.name in (name_from_slug(company.slug), name_from_slug(company.slug, keep_portal_words=True),
-                            legacy_name_from_slug(company.slug))
+    if company.name in (name_from_slug(company.slug), name_from_slug(company.slug, keep_portal_words=True),
+                        legacy_name_from_slug(company.slug)):
+        return True
+    # The raw lowercase slug as the name ("tanium", "maven agi", 2026-12-19 feed audit): lists gave it that way.
+    name = company.name or ""
+    return name.islower() and bool(_compact(name)) and _compact(name) in _compact(company.slug)
 
 
 def _compact(s: str) -> str:

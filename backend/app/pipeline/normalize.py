@@ -1,3 +1,4 @@
+import html
 import re
 from datetime import timedelta
 from html.parser import HTMLParser
@@ -63,6 +64,8 @@ def clean_title(title: str) -> str:
     """A title as shown: without a country tag every title of a board carries ("(USA) Produce Lead": Walmart),
     leading punctuation (":Line Cook", "- Admissions Counselor") or runs of spaces."""
     title = fix_mojibake(title or "")
+    if "&" in title and ";" in title:  # "Executive &#8211; Heavy Truck" from a job sitemap's page (CDK Global, 2026-12-19)
+        title = html.unescape(html.unescape(title))
     cleaned = re.sub(r"\s+", " ", _TITLE_PREFIX.sub("", title)).strip()
     return cleaned or title.strip()
 

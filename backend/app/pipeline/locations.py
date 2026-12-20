@@ -385,8 +385,9 @@ def region_then_country(location: str) -> str:
         country = COUNTRY_CODES.get(m.group("cc"))
         if not country or country == "United States":
             continue
-        if m.group("region") in ("US", "USA") or (m.group("cc") in US_STATES and m.group("region") in US_STATES):
-            continue  # "India, US, UK" lists three countries
+        if m.group("region") in ("US", "USA") or (m.group("cc") in US_STATES and m.group("region") in US_STATES
+                                                   and not foreign_country(m.group("city").strip(), m.group("cc"))):
+            continue  # "India, US, UK" lists three countries; "Bogota, DC, CO" is Bogotá's Distrito Capital (2026-12-19)
         parts[i] = f"{m.group('city').strip()}, {country}"
     return "".join(parts)
 

@@ -9,6 +9,7 @@ from app.sources.base import Adapter, NormalizedJob
 from app.sources.breezy import BreezyAdapter
 from app.sources.bullhorn import BullhornAdapter
 from app.sources.comeet import ComeetAdapter
+from app.sources.jobscore import JobScoreAdapter
 from app.sources.eightfold import EightfoldAdapter
 from app.sources.gem import GemAdapter
 from app.sources.google import GoogleAdapter
@@ -84,6 +85,7 @@ ADAPTERS: dict[str, Adapter] = {
         # auto_add is off, since most Jibe sites front an iCIMS or Workday board that is already tracked.
         JibeAdapter(),
         ComeetAdapter(),  # Comeet careers widgets (Nimble...), via the public careers API and the page's token
+        JobScoreAdapter(),  # careers.jobscore.com boards, one JSON feed each (2026-12-19)
         # Staffing and IT-consulting ATSs (much of LinkedIn's IT volume): the employer shown is the firm.
         JobDivaAdapter(),
         BullhornAdapter(),

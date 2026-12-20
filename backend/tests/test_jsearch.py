@@ -101,3 +101,12 @@ async def test_jsearch_keeps_only_the_named_employer_and_reads_no_results(monkey
         assert "employer" not in route.calls.last.request.url.params
         route.mock(return_value=httpx.Response(200, json={"status": "OK", "parameters": {}}))
         assert await JSearchAdapter().fetch(client, "query=nothing") == []
+
+
+def test_repost_sites_spam_hosts_and_non_employers_are_left_out():
+    from app.sources.jsearch import junk
+    assert junk({"employer_name": "Acme"}, "https://jooble.org/desc/123")
+    assert junk({"employer_name": "Databricks"}, "https://careerember.infinityfreeapp.com/southwest")
+    assert junk({"employer_name": "Remote Freelance"}, "https://acme.com/jobs/1")
+    assert not junk({"employer_name": "Tesla"}, "https://www.linkedin.com/jobs/view/123")
+    assert not junk({"employer_name": "Acme"}, "https://www.ziprecruiter.com/c/Acme/Job/1")

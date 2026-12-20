@@ -133,6 +133,30 @@ _NON_US = re.compile(
 )
 
 
+_REGION_NAMES = {"latin america": "Latin America", "latam": "Latin America", "south america": "South America",
+                 "central america": "Central America", "emea": "EMEA", "apac": "APAC", "asia": "Asia",
+                 "europe": "Europe", "eu": "Europe", "middle east": "Middle East", "africa": "Africa",
+                 "oceania": "Oceania", "anz": "Oceania", "caribbean": "Caribbean", "nordics": "Europe",
+                 "dach": "Europe", "benelux": "Europe"}
+
+
+def foreign_region(location: str) -> str | None:
+    """The region abroad a place-less location names, when every part names only regions abroad ("Europe",
+    "Remote - EMEA", "Asia | APAC"): "Europe" etc. None when any part could be the US ("Americas | EMEA", "Remote,
+    AMER", "Anywhere", "Remote") or names no region."""
+    if not location:
+        return None
+    found = None
+    for part in re.split(r"\s*\|\s*|;", location):
+        if not part.strip():
+            continue
+        m = _FOREIGN_REGIONS.search(part)
+        if not m or _US_WORDS.search(part) or re.search(r"\b(amer|global|worldwide|anywhere)\b", part, re.I):
+            return None
+        found = found or _REGION_NAMES.get(m.group(1).lower().replace("  ", " "), m.group(1).title())
+    return found
+
+
 def is_us_location(location: str, remote: bool) -> bool:
     """True if at least one of the job's locations is in the US (or remote without a non-US region)."""
     if not location:

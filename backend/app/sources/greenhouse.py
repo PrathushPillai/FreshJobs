@@ -113,7 +113,9 @@ class GreenhouseAdapter(Adapter):
     ats = "greenhouse"
     # 10 at once made a pass over ~2,700 boards take ~30 min (2026-11); 25 drew rate limits once there were ~6,000
     # boards (2026-11-23). A pass over 6,000 at 12 is a couple of minutes.
-    max_concurrency = 12
+    # 20 (was 12, 2026-12-19): no 429 in three days and the fast worker ~98% idle, while 809 Greenhouse boards waited
+    # 30+ minutes; the pace above still slows down on the first refusal.
+    max_concurrency = 20
     # Greenhouse accepts ~10 requests a second, so a 5-minute fast poll can't reach all ~6,200 boards: on
     # 2026-12-11 3,821 waited over 15 minutes (mean 11.6, other platforms ~4). Boards that posted today stay at
     # every poll, this week every 10 minutes, quiet ones every 20 (poller.QUIET_FACTORS).
