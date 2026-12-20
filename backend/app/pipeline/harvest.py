@@ -51,6 +51,10 @@ _DOMAIN_TAIL = re.compile(r"(?:\.icims\.com|[-_.](?:com|io))$", re.I)
 _PORTAL_PREFIX = re.compile(r"^(?:(?:external|internal|global|us)[-_])?(?:careers?|jobs)[-_](?=[a-z0-9]{3})", re.I)
 
 
+# A portal word glued or joined to the end: "koothjobs" -> "Kooth", "aalyria-careers" -> "Aalyria".
+_PORTAL_SUFFIX = re.compile(r"(?<=[a-z0-9]{3})[-_]?(?:careers?|jobs)$", re.I)
+
+
 def _tidy_slug_name(base: str, keep_portal_words: bool = False) -> str:
     stem = base
     while (shorter := _DOMAIN_TAIL.sub("", stem)) != stem and shorter:
@@ -58,6 +62,7 @@ def _tidy_slug_name(base: str, keep_portal_words: bool = False) -> str:
     # A portal address's own words ("external-careers-friedkin.icims.com") are not the employer's name.
     if not keep_portal_words:
         stem = _PORTAL_PREFIX.sub("", stem) or stem
+        stem = _PORTAL_SUFFIX.sub("", stem) or stem  # "koothjobs", "aalyria-careers" (2026-12-20)
     name = stem.replace("-", " ").replace("_", " ").title()
     return re.sub(r"(?<= )Ai$", "AI", name)  # "Blaze Ai" -> "Blaze AI"
 

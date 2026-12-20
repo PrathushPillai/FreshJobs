@@ -403,11 +403,15 @@ _LANGUAGE_TAG = re.compile(r"(,\s*(?:%s))\s*\((?:EN|ES|FR|DE|PT|IT|NL|JA|ZH|KO)\
 _GEORGIA_COUNTRY = re.compile(r"\b(t'?bilisi|batumi|kutaisi|rustavi)\s*,\s*georgia\b(?!\s*,\s*(?:united states|usa|us)\b)", re.I)
 
 
+_EMPTY_PARTS = re.compile(r"(?:\s*,\s*,)+\s*")
+
+
 def bracket_codes(location: str) -> str:
     """"Tel Aviv (IL)" -> "Tel Aviv, IL", so the code is read the way "City, XX" is (a city abroad whose country code is
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
-    location = region_then_country(country_first(location or ""))
+    location = _EMPTY_PARTS.sub(", ", location or "")  # "Tbilisi, , Georgia" (SmartRecruiters' blank region)
+    location = region_then_country(country_first(location))
     location = _GEORGIA_COUNTRY.sub(r"\1, GE", location)
     location = _LANGUAGE_TAG.sub(r"\1", location)
     return _BRACKET_CODE.sub(lambda m: f", {m.group(1)}" + (" | " if (m.group(2) or "").strip() else ""), location)

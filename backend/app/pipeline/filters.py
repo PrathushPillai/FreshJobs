@@ -121,6 +121,21 @@ _UK_COUNTIES = re.compile(r"\b(cambridgeshire|oxfordshire|hertfordshire|buckingh
                           r"northamptonshire|warwickshire|leicestershire|nottinghamshire|derbyshire|staffordshire|"
                           r"gloucestershire|wiltshire|worcestershire|lincolnshire|lancashire|yorkshire|shropshire|"
                           r"greater london|greater manchester|west midlands)\b", re.I)
+# A place written in a script the US never uses for place names (Hebrew, Arabic, Cyrillic, Greek, Thai, Devanagari,
+# CJK, kana, Hangul): "בית שמש, מזרח (אזור ירושלים), IL" was Illinois (2026-12-20).
+_FOREIGN_SCRIPT = re.compile("[\u0370-\u03ff\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f"
+                             "\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
+# States and provinces abroad with no US namesake, written before a country code that is also a US state code:
+# "Monheim, North Rhine-Westphalia, DE" was Delaware (2026-12-20). City-states (Berlin, Hamburg, Bremen) and
+# Brandenburg have US namesakes and are left out.
+_FOREIGN_STATES = re.compile(
+    r"\b(north rhine[- ]westphalia|nordrhein[- ]westfalen|baden[- ]w[uü]rtt?emberg|bavaria|bayern|hessen|hesse|"
+    r"lower saxony|niedersachsen|rhineland[- ]palatinate|rheinland[- ]pfalz|saxony[- ]anhalt|sachsen[- ]anhalt|"
+    r"schleswig[- ]holstein|thuringia|th[uü]ringen|mecklenburg[- ]vorpommern|saarland|sachsen|saxony|"
+    r"maharashtra|karnataka|telangana|tamil nadu|haryana|uttar pradesh|andhra pradesh|kerala|west bengal|gujarat|"
+    r"rajasthan|guangdong|jiangsu|zhejiang|catalonia|catalu[nñ]a|lombardy|lombardia|[iî]le[- ]de[- ]france)\b", re.I)
+# A part that starts with a country code: "IN-HR-Gurgaon-...", "DE-Munich-MSO".
+_CODE_FIRST = re.compile(r"^\s*[A-Z]{2,3}-[A-Za-z]")
 _STATE_CODE = re.compile(r",\s*(" + "|".join(US_STATES) + r")\b")
 # "Baja California" is in Mexico, not the US state inside its name.
 _STATE_NAME = re.compile(r"(?<!baja )\b(" +"|".join(US_STATES.values()) + r")\b", re.I)
@@ -129,7 +144,11 @@ _NON_US = re.compile(
     r"\b(canada|toronto|vancouver|montreal|uk|united kingdom|london|ireland|dublin|germany|berlin|munich|"
     r"france|paris|netherlands|amsterdam|spain|madrid|barcelona|poland|warsaw|india|bangalore|bengaluru|"
     r"hyderabad|pune|singapore|japan|tokyo|australia|sydney|melbourne|brazil|sao paulo|mexico|"
-    r"argentina|israel|tel aviv|emea|apac|latam|europe|portugal|lisbon|sweden|stockholm|switzerland|zurich)\b",
+    r"argentina|israel|tel aviv|emea|apac|latam|europe|portugal|lisbon|sweden|stockholm|switzerland|zurich|"
+    r"bulgaria|romania|ukraine|serbia|croatia|hungary|czechia|czech republic|slovakia|slovenia|greece|estonia|"
+    r"latvia|lithuania|denmark|norway|finland|italy|belgium|austria|egypt|nigeria|kenya|south africa|pakistan|"
+    r"bangladesh|philippines|vietnam|indonesia|malaysia|thailand|china|korea|taiwan|colombia|chile|uruguay|"
+    r"costa rica|new zealand|armenia|kazakhstan|uzbekistan)\b",
     re.I,
 )
 
@@ -167,11 +186,16 @@ def is_us_location(location: str, remote: bool) -> bool:
     for part in re.split(r"\s*\|\s*|;", bracket_codes(location)):
         # The parsed places first: a country found there settles it. Codes alone misled the checks below:
         # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
-        if _UK_COUNTIES.search(part) and not _US_NAMED.search(part):
-            continue
+        if (_UK_COUNTIES.search(part) or _FOREIGN_SCRIPT.search(part) or _FOREIGN_STATES.search(part)) \
+                and not _US_NAMED.search(part):
+            continue  # "Cambridgeshire"; a place written in Hebrew ("..., IL" was Illinois); "North Rhine-Westphalia, DE"
         countries = {p.country for p in parse_locations(part) if p.country}
-        if "United States" in countries or _US_NAMED.search(part):
+        if "United States" in countries:
             return True  # a list naming the US among others: "Canada (Remote), United States (Remote), UK (Remote)"
+        if countries and _CODE_FIRST.match(part):
+            continue  # "IN-HR-Gurgaon-US Holidays-DLF Cyber Greens": India, whatever "US Holidays" says
+        if _US_NAMED.search(part):
+            return True
         if countries:
             continue  # only places abroad
         if _FOREIGN_REGIONS.search(part) and not _US_WORDS.search(part):

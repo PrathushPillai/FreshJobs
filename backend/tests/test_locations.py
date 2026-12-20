@@ -304,3 +304,14 @@ def test_tbilisi_georgia_is_the_country_not_the_state():
     assert not is_us_location("Rustavi, GE", False)
     assert parse_locations("Tbilisi, Georgia")[0].country == "Georgia (country)"
     assert is_us_location("Atlanta, Georgia", False) and is_us_location("Savannah, GA", False)
+
+
+def test_feed_read_places_abroad_of_2026_12_20():
+    from app.pipeline.filters import is_us_location
+    for loc in ["Tbilisi, , Georgia", "בית שמש, מזרח (אזור ירושלים), IL", "Monheim, North Rhine-Westphalia, DE",
+                "IN-HR-Gurgaon-US Holidays-DLF Cyber Greens",
+                "Remote work throughout Bulgaria, optionally, at our location", "Pune, Maharashtra, IN"]:
+        assert not is_us_location(loc, True), loc
+    for loc in ["Charlotte, Mecklenburg County, NC", "Atlanta, , GA", "US-CA-Menlo Park", "Peru, IN",
+                "Remote - United States", "Berlin, NH"]:
+        assert is_us_location(loc, False), loc

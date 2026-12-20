@@ -82,7 +82,7 @@ def test_jibe_robots_disallow_keeps_the_portal(session, monkeypatch):
 
 
 def test_site_name_for_a_portal_named_after_its_host():
-    assert icims_jibe.site_name("www.osfcareers.org") == "Osfcareers"
+    assert icims_jibe.site_name("www.osfcareers.org") == "Osf"
     assert icims_jibe.site_name("careers.garmin.com/careers-home") == "Garmin"
 
 

@@ -352,3 +352,14 @@ def test_st_cloud_is_a_city_and_camp_programmers_are_not_it():
         assert classify(title) == "other", title
     assert classify("Cloud Engineer - St. Cloud, MN") == "tech"
     assert classify("IT Technician - St. Cloud") == "tech"
+
+
+def test_feed_read_titles_of_2026_12_20():
+    for title in ["SYEP Job Developer, Career Ready SYEP", "Senior Underwriter, Cyber", "AVP Cyber Claims",
+                  "Maintenance & Engineering Manager", "Learning Experience Developer",
+                  "Engineering (Non IT) and Research - Reliability Engineer",
+                  "UX: CDL-A Home Daily Driver – 2 Days Off Weekly"]:
+        assert classify(title) == "other", title
+    for title in ["Software Engineer - Underwriting Platform", "Linux Kernel Driver Developer",
+                  "Senior Data Engineer, Claims Platform", "Learning Experience Platform Engineer"]:
+        assert classify(title) != "other", title

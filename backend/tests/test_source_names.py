@@ -232,3 +232,11 @@ def test_a_lowercase_slug_as_the_name_needs_a_name():
     assert needs_name(Company(name="tanium", ats="greenhouse", slug="tanium"))
     assert needs_name(Company(name="maven agi", ats="ashby", slug="mavenagi"))
     assert not needs_name(Company(name="Tanium Inc.", ats="greenhouse", slug="tanium"))
+
+
+def test_slug_names_drop_a_glued_careers_or_jobs_ending():
+    from app.pipeline.harvest import name_from_slug
+    assert name_from_slug("koothjobs") == "Kooth"
+    assert name_from_slug("aalyria-careers") == "Aalyria"
+    assert name_from_slug("careers") == "Careers"
+    assert name_from_slug("koothjobs", keep_portal_words=True) == "Koothjobs"
