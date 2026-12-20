@@ -18,7 +18,7 @@ from app.sources import http_util
 from app.sources.base import Adapter, NormalizedJob, parse_iso
 
 HOST = "https://careers.jobscore.com"
-SITEMAP = f"{HOST}/sitemaps/careers.xml.gz"
+SITEMAP = "https://assets.jobscore.com/sitemaps/careers/sitemap.xml.gz"  # where /sitemaps/careers.xml.gz redirects
 _DETECT = re.compile(r"careers\.jobscore\.com/(?:careers|jobs)/([A-Za-z0-9_-]+)", re.I)
 PAGE_MARKER = re.compile(r"careers\.jobscore\.com/(?:careers|jobs)/[A-Za-z0-9_-]{1,80}", re.I)
 
