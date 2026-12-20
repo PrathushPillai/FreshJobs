@@ -5,7 +5,9 @@ part), no AI service.
 
 liked = the mean of the applied jobs' vectors, disliked = the mean of the not-a-fit ones (when there are enough).
 A job's nudge is how much closer it is to liked than to disliked (or than to a neutral cosine when nothing was
-removed yet), scaled to at most +/-MAX_POINTS. Only from TASTE_MIN examples (with MIN_APPLIED applied) on, and the
+removed yet), measured from the user's own typical job (the median over a sample of jobs already scored for them,
+`center`), scaled to at most +/-MAX_POINTS. Without that center every For-you job sat closer to "applied data jobs"
+than a fixed 0.66 and 11,424 of 32,139 got the full +6 (2026-12-19): a raise for everyone, not a preference. Only from TASTE_MIN examples (with MIN_APPLIED applied) on, and the
 user's jobs are rescored each time TASTE_STEP more have come in (`maybe_bump`, run by the scoring process).
 """
 from __future__ import annotations
@@ -17,7 +19,7 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Application, HiddenJob, Job, ProbeCache, UserProfile, utcnow
+from app.models import Application, HiddenJob, Job, JobMatch, JobVector, ProbeCache, UserProfile, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +31,7 @@ MAX_POINTS = 6
 SCALE = 60  # points per unit of cosine difference: same-role jobs sit ~0.70-0.75, neighbours ~0.66
 NEUTRAL = 0.66  # what "liked" is compared with when nothing was removed yet
 NOT_A_FIT = ("not_a_fit", "not_interested")
+CENTER_SAMPLE = 500  # the user's newest scored jobs, for their typical closeness
 _cache: dict[tuple[int, int], tuple[float, dict | None]] = {}
 CACHE_SECONDS = 600
 
@@ -70,18 +73,28 @@ def taste(session: Session, user_id: int | None, version: int = 0) -> dict | Non
         bad = [vectors[j] for j in disliked if j in vectors]
         if liked is not None:
             out = {"liked": liked, "disliked": _mean(bad) if len(bad) >= MIN_DISLIKED else None,
-                   "applied": len(applied), "disliked_n": len(disliked)}
+                   "applied": len(applied), "disliked_n": len(disliked), "center": 0.0}
+            sample = [np.frombuffer(v, dtype=np.float32) for v in session.scalars(
+                select(JobVector.vector).where(JobVector.job_id.in_(
+                    select(JobMatch.job_id).where(JobMatch.user_id == user_id)
+                    .order_by(JobMatch.job_id.desc()).limit(CENTER_SAMPLE))))]
+            if len(sample) >= 20:
+                out["center"] = float(np.median([_delta(out, v) for v in sample]))
     _cache[(user_id, version)] = (time.monotonic(), out)
     return out
 
 
+def _delta(t: dict, vector: np.ndarray) -> float:
+    like = float(np.dot(t["liked"], vector))
+    return like - (float(np.dot(t["disliked"], vector)) if t["disliked"] is not None else NEUTRAL)
+
+
 def points(t: dict | None, vector: np.ndarray | None) -> int:
-    """The nudge for one job: -MAX_POINTS..+MAX_POINTS."""
+    """The nudge for one job: -MAX_POINTS..+MAX_POINTS, 0 for the user's typical job."""
     if not t or vector is None:
         return 0
-    like = float(np.dot(t["liked"], vector))
-    other = float(np.dot(t["disliked"], vector)) if t["disliked"] is not None else NEUTRAL
-    return int(round(max(-MAX_POINTS, min(MAX_POINTS, SCALE * (like - other)))))
+    d = _delta(t, vector) - t.get("center", 0.0)
+    return int(round(max(-MAX_POINTS, min(MAX_POINTS, SCALE * d))))
 
 
 def adjust(result: dict, pts: int) -> dict:

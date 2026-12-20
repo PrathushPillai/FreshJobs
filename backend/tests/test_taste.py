@@ -76,3 +76,25 @@ def test_profile_view_carries_the_taste_for_scoring(session):
     user, profile, _ = _setup(session)
     view = scoring.profile_view(session, profile)
     assert view["taste"] is not None and view["taste"]["applied"] == 6
+
+
+def test_the_nudge_is_measured_from_the_users_typical_job(session):
+    """When every scored job looks like the applied ones, none is nudged: a preference, not a raise for all."""
+    from app.models import JobMatch
+    user, profile, ids = _setup(session, applied=10, not_fit=0)
+    for job_id in ids["applied"]:
+        session.add(JobMatch(user_id=user.id, job_id=job_id, profile_version=1, score=50, detail={}))
+    board_id = session.get(Job, ids["applied"][0]).company_id
+    now = utcnow()
+    for i in range(15):  # 25 scored jobs in all, most like the applied ones
+        job = Job(company_id=board_id, external_id=f"s{i}", title=f"s {i}", company_name="Acme", url=f"https://x/s{i}",
+                  fingerprint=f"fps{i}", company_key="acme", first_seen_at=now, last_seen_at=now)
+        session.add(job)
+        session.flush()
+        session.add(JobVector(job_id=job.id, vector=_unit(1, 0.1).tobytes(), described=True))
+        session.add(JobMatch(user_id=user.id, job_id=job.id, profile_version=1, score=50, detail={}))
+    session.commit()
+    t = taste.taste(session, user.id, 1)
+    assert t["disliked"] is None
+    assert taste.points(t, _unit(1, 0.1)) == 0  # the typical job
+    assert taste.points(t, _unit(0, 0, 1)) == -taste.MAX_POINTS  # far from what they apply to
