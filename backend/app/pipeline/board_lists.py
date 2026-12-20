@@ -56,6 +56,8 @@ SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", 
              "jobscore",
              # 2026-12-20: one RSS feed per Teamtailor site
              "teamtailor",
+             # 2026-12-20: one JSON list per ApplicantPro site (plus its /jobs/ page once for the domain id)
+             "applicantpro",
              # 2026-12-12: Comeet answers every position in one list request (details only for unknown ids)
              "comeet")
 # 8, not 20 (2026-11-30): the check shares the server's address with the polls, and Greenhouse and Workable both

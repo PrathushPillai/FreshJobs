@@ -12,6 +12,7 @@ from app.sources.comeet import ComeetAdapter
 from app.sources.gusto import GustoAdapter
 from app.sources.hiringthing import HiringThingAdapter
 from app.sources.teamtailor import TeamtailorAdapter
+from app.sources.applicantpro import ApplicantProAdapter
 from app.sources.jobscore import JobScoreAdapter
 from app.sources.eightfold import EightfoldAdapter
 from app.sources.gem import GemAdapter
@@ -91,6 +92,7 @@ ADAPTERS: dict[str, Adapter] = {
         JobScoreAdapter(),  # careers.jobscore.com boards, one JSON feed each (2026-12-19)
         GustoAdapter(),  # jobs.gusto.com: small US employers hiring through Gusto (2026-12-19)
         TeamtailorAdapter(),  # {company}.teamtailor.com career sites, one RSS feed each (2026-12-20)
+        ApplicantProAdapter(),  # {sub}.applicantpro.com (isolved Talent Acquisition) sites, one JSON list each (2026-12-20)
         HiringThingAdapter(),  # HiringThing and its white-label brands: ~2,700 small US employers (2026-12-20)
         # Staffing and IT-consulting ATSs (much of LinkedIn's IT volume): the employer shown is the firm.
         JobDivaAdapter(),
