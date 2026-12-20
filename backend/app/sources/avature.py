@@ -119,6 +119,9 @@ def _complete_places(html: str, job_id: str, locations: list[str]) -> list[str]:
 # Pages a portal's home links that are never its job search.
 _NOT_SEARCH = {"JobDetail", "Job-Description", "Home", "Login", "Register", "Logout", "ApplicationMethods", "sitemap.xml", "Profile",
                "SavedJobs", "TalentCommunity", "Privacy", "Cookies", "FAQ", "Accessibility"}
+_OTHER_PLATFORMS = (".teamtailor.com", ".greenhouse.io", ".lever.co", ".ashbyhq.com", ".workable.com",
+                    ".smartrecruiters.com", ".breezy.hr", ".recruitee.com", ".bamboohr.com", ".myworkdayjobs.com",
+                    ".icims.com", ".jobvite.com", ".applytojob.com")
 _NOT_PORTAL = {"portal", "_cms", "favicon.ico", "sitemap.xml", "robots.txt", "image", "images"}
 
 # Avature's portal assets and field markup.
@@ -150,6 +153,8 @@ def detect(url: str) -> str | None:
     url = url.strip()
     m = _DETECT.match(url)
     if m:
+        if m.group(1).lower().endswith(_OTHER_PLATFORMS):  # Teamtailor's /connect/login is no Avature portal
+            return None
         return f"{m.group(1).lower()}/{m.group(3)}"
     parts = urlsplit(url if "://" in url else f"https://{url}")
     host = (parts.hostname or "").lower()

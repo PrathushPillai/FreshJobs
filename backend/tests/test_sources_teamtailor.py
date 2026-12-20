@@ -54,3 +54,10 @@ def test_teamtailor_sites_are_detected_but_not_its_own_hosts():
     assert teamtailor.detect("https://acme.na.teamtailor.com/jobs") == "acme.na.teamtailor.com"
     assert teamtailor.detect("https://www.teamtailor.com/en/") is None
     assert detect_board("https://acme.teamtailor.com/jobs/123-x") == ("teamtailor", "acme.teamtailor.com")
+
+
+def test_teamtailor_connect_login_pages_are_not_avature_portals():
+    from app.sources import avature
+    assert avature.detect("https://securitas.teamtailor.com/connect/Login") is None
+    assert detect_board("https://securitas.teamtailor.com/connect/Login") == ("teamtailor", "securitas.teamtailor.com")
+    assert avature.detect("https://careers.acme.com/careers/JobDetail/1") == "careers.acme.com/careers"
