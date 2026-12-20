@@ -65,7 +65,7 @@ _NOT_TECH = _words(
     r"(?:it|technical|tech) recruiters?", r"recruiters?\s*[-–,:].{0,40}\bit\b",
     r"campus recruiting", r"investment banking", r"equity research", r"event planner", r"outside sales",
     r"mechatronics(?: (?:&|and) robotics)? technicians?", r"commercial finance", r"earned value",
-    r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?", r"(?:youth|recreation|after ?school|community|public|events?|arts?|library|museum|student) programming (?:coordinator|manager|director|specialist|assistant|lead)", r"fleet techs?",
+    r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?", r"(?:youth|recreation|after ?school|community|public|events?|arts?|library|museum|student) programming (?:coordinator|manager|director|specialist|assistant|lead)", r"educational programming", r"recreation programmers?", r"fleet techs?",
     # 2026-12-15 feed audit: the engineering manager of a plant, a trainer who writes courses, an aid program's lead.
     # 2026-12-17: "Mechanical Design Engineering Lead" read as IT through "engineering lead".
     r"(?:manufacturing|process|mechanical|civil|structural|industrial|chemical|plant|production|facilities|"
@@ -256,6 +256,9 @@ _EDGE = _words(
 _DATA_OR_AI = _words(r"data", r"ai", r"ml", r"llm", r"models?", r"algorithms?", r"gpu", r"compute")
 
 _STORE_TAIL = re.compile(r"\s*[-,]?\s*Store\s*#.*$", re.I)
+# St. Cloud (Minnesota, Florida) is a city, not the cloud: "Brand Ambassador - St. Cloud, FL" and "Nurse - St
+# Cloud Hospital" read as IT (2026-12-20).
+_CLOUD_CITY = re.compile(r"\b(?:St\.?|Saint)\s+Cloud\b", re.I)
 
 # "IT" only in capitals: a lowercase "it" is the pronoun ("Make it happen").
 _IT = re.compile(r"(?<![A-Za-z0-9])IT(?![A-Za-z0-9])")
@@ -266,7 +269,7 @@ def classify(title: str) -> str:
     t = (title or "").strip()
     # A store address after "Store#" is not part of the role: Starbucks' "barista - Store# 84486, S MISSION &
     # APPIAN WAY" read as IT (Appian, a low-code platform), as did "... CYPRESS CREEK" (Cypress, a test tool).
-    t = _STORE_TAIL.sub("", t).strip()
+    t = _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", t)).strip()
     if not t:
         return "other"
     if _TECH_FIRST.search(t):

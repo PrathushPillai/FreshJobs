@@ -343,3 +343,12 @@ def test_youth_programming_and_fleet_techs_are_not_it():
     assert classify("Fleet Tech") == "other"
     assert classify("Computer Programming Instructor") != "other"
     assert classify("Programming Coordinator") != "other"
+
+
+def test_st_cloud_is_a_city_and_camp_programmers_are_not_it():
+    for title in ("Brand Ambassador - St. Cloud, FL", "Nurse - St Cloud Hospital", "Sales Associate - Saint Cloud",
+                  "Therapeutic Recreation Programmer (Variable Hour)",
+                  "Educational Programming and Marketing Coordinator (part-time)"):
+        assert classify(title) == "other", title
+    assert classify("Cloud Engineer - St. Cloud, MN") == "tech"
+    assert classify("IT Technician - St. Cloud") == "tech"
