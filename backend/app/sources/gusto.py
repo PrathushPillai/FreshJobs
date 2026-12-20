@@ -11,7 +11,6 @@ slug: "jobs.gusto.com".
 """
 from __future__ import annotations
 
-import asyncio
 import re
 from typing import Set
 
@@ -80,8 +79,9 @@ class GustoAdapter(Adapter):
         # A first scan reads them all (FIRST_SCAN_MAX): read in batches, the old postings would arrive over later polls
         # as "new" and flood the newest-found list.
         limit = FIRST_SCAN_MAX if first_scan else DETAILS_PER_FETCH
+        pace = http_util.Spacer(CRAWL_DELAY)  # request starts CRAWL_DELAY apart: ~19 min for a first scan, not ~25
         for url, _words, uuid in [row for row in listed if row[2] not in known_ids][:limit]:
-            await asyncio.sleep(CRAWL_DELAY)
+            await pace.wait()
             try:
                 page = await http_util.get(client, url, headers=headers)
             except httpx.HTTPError:
