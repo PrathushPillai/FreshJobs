@@ -230,3 +230,11 @@ def test_the_model_can_never_hide_titles_with_an_it_word_or_a_bare_generic_role(
     for t in ("Senior Product Designer", "Production Planner", "Construction Senior Project Manager",
               "Senior Financial Analyst", "Landscape Architect", "Relief Licensed Clinical Social Worker"):
         assert not never_hide(t), t
+
+
+def test_titles_the_ai_wrongly_hid_on_2026_12_20_are_never_hidden():
+    from app.pipeline import ai_titles
+    for t in ["healthcare claims automation tester", "senior analyst, mis", "i3 insider risk analyst, emea",
+              "technical project manager (kalispell, mt)", "member of the research staff"]:
+        assert ai_titles.never_hide(t), t
+    assert not ai_titles.never_hide("senior trade analyst")
