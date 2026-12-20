@@ -68,8 +68,9 @@ _NOT_TECH = _words(
     r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?", r"(?:youth|recreation|after ?school|community|public|events?|arts?|library|museum|student) programming (?:coordinator|manager|director|specialist|assistant|lead)", r"educational programming", r"recreation programmers?", r"fleet techs?",
     # 2026-12-20 feed read: workforce "job developers", insurance underwriters and cyber claims, a plant's maintenance &
     # engineering manager, training designers, a title that says "(Non IT)", CDL drivers (Breezy titles carry "UX:").
-    r"job developers?", r"underwriters?", r"cyber claims", r"claims (?:adjuster|examiner|specialist|manager|director)",
-    r"maintenance (?:&|and) engineering", r"learning experience (?:developer|designer)", r"non[- ]?it",
+    r"job developers?", r"(?<!ai )underwriters?", r"cyber claims", r"claims (?:adjuster|examiner|specialist|manager|director)",
+    r"maintenance (?:&|and) engineering (?:manager|lead(?:er)?|supervisor|director|superintendent)",
+    r"(?:manager|mgr|director|superintendent|supervisor)[,.]?\s+(?:of\s+)?maintenance (?:&|and) engineering", r"learning experience (?:developer|designer)", r"non[- ]?it",
     r"cdl(?:-a)?", r"(?:truck|route|delivery|bus) drivers?",
     # 2026-12-15 feed audit: the engineering manager of a plant, a trainer who writes courses, an aid program's lead.
     # 2026-12-17: "Mechanical Design Engineering Lead" read as IT through "engineering lead".

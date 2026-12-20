@@ -363,3 +363,9 @@ def test_feed_read_titles_of_2026_12_20():
     for title in ["Software Engineer - Underwriting Platform", "Linux Kernel Driver Developer",
                   "Senior Data Engineer, Claims Platform", "Learning Experience Platform Engineer"]:
         assert classify(title) != "other", title
+
+
+def test_maintenance_and_engineering_rule_is_only_the_plant_managers_title():
+    assert classify("Mgr, Maintenance & Engineering") == "other"
+    assert classify("Software Engineer – SOMES Satellite Operations, Maintenance & Engineering") == "tech"
+    assert classify("Product Lead, AI Underwriter (P&C)") != "other"
