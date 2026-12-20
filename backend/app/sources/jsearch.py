@@ -38,7 +38,7 @@ def _apply_url(j: dict) -> str:
 # "Remote Freelance", jooble/recruit.net/whatjobs copies). LinkedIn, Indeed and ZipRecruiter links stay: they are how
 # jobs found only there reach the feed.
 _REPOST_HOSTS = re.compile(r"(?:^|\.)(?:jooble\.org|recruit\.net|jobright\.ai|learn4good\.com|talents\.vaia\.com|"
-                           r"whatjobs\.com|jobsora\.com|jobilize\.com|talent\.com|careerjet\.com|adzuna\.com|"
+                           r"whatjobs\.com|jobsora\.com|jobilize\.com|talent\.com|careerjet\.com|adzuna\.com|jobs2careers\.com|jobrapido\.com|lensa\.com|"
                            r"infinityfreeapp\.com|000webhostapp\.com|wixsite\.com|blogspot\.com|weebly\.com|"
                            r"sites\.google\.com|carrd\.co)$", re.I)
 _NO_EMPLOYER = re.compile(r"^(?:remote freelance|freelance|tech consulting|placements?\s*\d*|confidential|"

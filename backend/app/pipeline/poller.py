@@ -745,6 +745,7 @@ def process_company(
     if people and company.people != people:
         company.people = people
     company.poll_count += 1
+    note_recovery(company, now)
     company.last_polled_at = now
     company.last_ok_at = now
     company.last_status = f"ok ({len(seen_ids)} {'open' if complete else 'fetched'})"
@@ -844,6 +845,24 @@ def fetch_order(companies: list[Company], now: datetime, *, by_activity: bool) -
     return sorted(companies, key=key, reverse=True)
 
 
+# A platform coming back after an outage (iCIMS and Jibe failed for everyone from 2026-12-17): failing boards are
+# retried every idle_poll_minutes (3 h), so its boards would have trickled back over 3 hours. When a board that had
+# failed for over OUTAGE_HOURS answers again, every failing board of its platform (not rate-limited ones: Workday's
+# 429s stay paced) is due at once, in this worker.
+OUTAGE_HOURS = 1
+_platform_back: dict[str, datetime] = {}
+
+
+def note_recovery(company: Company, now: datetime) -> None:
+    status = company.last_status or ""
+    if (status.startswith("error") and "HTTP 429" not in status and company.last_ok_at is not None
+            and now - company.last_ok_at > timedelta(hours=OUTAGE_HOURS)):
+        if company.ats not in _platform_back:
+            log.warning("%s answers again after %s: its failing boards are due now", company.ats,
+                        now - company.last_ok_at)
+        _platform_back[company.ats] = now
+
+
 def _due(company: Company, now: datetime) -> bool:
     adapter = ADAPTERS.get(company.ats)
     if adapter is None or not adapter.is_configured():
@@ -881,7 +900,9 @@ def _due(company: Company, now: datetime) -> bool:
     elif empty_and_slowed:
         interval = max(interval, adapter.empty_interval_minutes or settings.idle_poll_minutes)
     elif failing and not retry_soon:
-        interval = max(interval, settings.idle_poll_minutes)
+        back = _platform_back.get(company.ats)
+        if not (back and company.last_polled_at < back):
+            interval = max(interval, settings.idle_poll_minutes)
     if interval <= 0:
         return True
     # A little slack so a 15-minute source doesn't slip to every 20 minutes with 5-minute polls.

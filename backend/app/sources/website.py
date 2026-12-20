@@ -266,12 +266,33 @@ async def sitemap_parts(client: httpx.AsyncClient, url: str) -> list[tuple[str, 
 _not_jobs: set[str] = set()
 
 
+# Job-board and aggregator hosts: a careers page whose jobs link there lists other employers' jobs. houston.com/jobs
+# (the Greater Houston Partnership's board of Adzuna listings) was tracked as "Houston Advanced Research Center" and
+# put 2,953 other employers' jobs under that name (found 2026-12-20).
+_JOB_BOARD_HOSTS = re.compile(r"(?:^|\.)(?:adzuna|indeed|ziprecruiter|linkedin|glassdoor|jooble|talent|careerbuilder|"
+                              r"monster|simplyhired|jobs2careers|recruit|careerjet|whatjobs|jobrapido|neuvoo|"
+                              r"snagajob|dice|builtin|wellfound|getwork|lensa)\.(?:com|net|co|io)$", re.I)
+
+
+def on_job_board(url: str) -> bool:
+    return bool(_JOB_BOARD_HOSTS.search(urlparse(url or "").hostname or ""))
+
+
 class WebsiteAdapter(Adapter):
     ats = "website"
     min_interval_minutes = 60
 
     async def fetch(
-        self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(), **_
+        self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(), **kw
+    ) -> list[NormalizedJob]:
+        jobs = await self._fetch(client, slug, known_ids=known_ids)
+        own = [j for j in jobs if not on_job_board(j.url)]
+        if jobs and not own:
+            raise ValueError("this page lists jobs on a job board (other employers' jobs), not its own")
+        return own
+
+    async def _fetch(
+        self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset()
     ) -> list[NormalizedJob]:
         url = slug if "://" in slug else "https://" + slug
         if urlparse(url).path.lower().endswith(".xml"):

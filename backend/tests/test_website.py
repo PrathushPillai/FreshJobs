@@ -191,3 +191,22 @@ async def test_website_sitemap_reads_a_job_built_from_script_variables():
     assert job.locations == ["Aberdeen, Maryland, United States of America"]
     assert "Splunk" in job.description and "<p>" not in job.description and "&lt;" not in job.description
     assert (job.posted_at.year, job.posted_at.month, job.posted_at.day) == (2026, 11, 19)
+
+
+@respx.mock
+def test_a_careers_page_that_lists_job_board_links_is_refused():
+    # houston.com/jobs (Adzuna listings) was tracked as one employer's careers page (2026-12-20).
+    import asyncio
+    import json as _json
+    from app.sources.website import WebsiteAdapter, on_job_board
+    ld = [{"@type": "JobPosting", "title": "Nurse", "url": "https://www.adzuna.com/land/ad/1",
+           "hiringOrganization": {"name": "X"}, "description": "<p>" + "Care for patients. " * 10 + "</p>"}]
+    respx.get("https://houston.example/jobs").mock(return_value=httpx.Response(
+        200, text=f'<script type="application/ld+json">{_json.dumps(ld)}</script>'))
+
+    async def run():
+        async with httpx.AsyncClient() as client:
+            return await WebsiteAdapter().fetch(client, "https://houston.example/jobs")
+    with pytest.raises(ValueError):
+        asyncio.run(run())
+    assert on_job_board("https://www.adzuna.com/land/ad/1") and not on_job_board("https://talent.acme.com/jobs/1")

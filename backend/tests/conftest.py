@@ -47,6 +47,9 @@ def session():
     from app.pipeline import taste
 
     taste._cache.clear()  # what a user applied to, cached per user and profile version
+    from app.pipeline import liveness, poller as _poller
+    _poller._platform_back.clear()  # platforms that answered again after an outage
+    liveness._outage.clear()  # platforms left out of liveness checks while down
     from app import auth
 
     auth._failures.clear()  # failed-login counts would outlive the test

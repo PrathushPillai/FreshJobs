@@ -944,3 +944,22 @@ def test_a_save_that_only_fills_in_descriptions_commits_as_it_goes(session, now,
     commits.clear()
     process_company(session, company, [nj(str(i)) for i in range(5)], prefs, now + timedelta(minutes=20), commit_every=200)
     assert commits == []  # a quick save still commits once, at the end, in its caller
+
+
+def test_when_a_platform_answers_again_its_failing_boards_are_due_at_once(session, now, monkeypatch):
+    # iCIMS and Jibe failed for everyone from 2026-12-17; failing boards wait idle_poll_minutes (3 h) between tries.
+    from datetime import timedelta as td
+    from app.models import Company
+    from app.pipeline import poller
+    from app.prefs import get_prefs
+    monkeypatch.setattr(poller, "_platform_back", {})
+    down = dict(last_status="error: HTTP 504", fail_streak=30, last_ok_at=now - td(days=3),
+                last_polled_at=now - td(minutes=20), poll_count=5)
+    a = Company(name="A", ats="lever", slug="a-co", **down)
+    b = Company(name="B", ats="lever", slug="b-co", **down)
+    refused = Company(name="C", ats="lever", slug="c-co", **{**down, "last_status": "error: HTTP 429"})
+    session.add_all([a, b, refused])
+    session.flush()
+    assert not poller._due(b, now)
+    poller.process_company(session, a, [], get_prefs(session), now)  # A answers again
+    assert poller._due(b, now) and not poller._due(refused, now)

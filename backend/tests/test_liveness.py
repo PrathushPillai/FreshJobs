@@ -155,3 +155,28 @@ def test_messages_inside_scripts_dont_close_a_job():
             '<div id="app"><h1>Senior Engineer</h1><p>Apply now</p></div></html>')
     assert _CLOSED.search(page) and not _CLOSED.search(visible_text(page))
     assert _CLOSED.search(visible_text("<p>This job is no longer available.</p>"))
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_platform_that_is_down_is_left_out_of_the_checks_for_a_while(session, now, monkeypatch):
+    # iCIMS answered 504 after 10 s to every page (2026-12-17): each fast poll spent ~8 minutes on such checks.
+    from app.pipeline import liveness
+    monkeypatch.setattr(liveness, "_outage", {})
+    muse = Company(name="The Muse", ats="themuse", slug="")
+    session.add(muse)
+    session.flush()
+    prefs = get_prefs(session)
+    process_company(session, muse, [], prefs, now - timedelta(hours=1))
+    process_company(session, muse, [
+        NormalizedJob(external_id=str(i), title=f"Data Analyst {i}", url=f"https://acme.com/jobs/{i}",
+                      locations=["Boston, MA"], company_name="Acme") for i in range(12)], prefs, now)
+    route = respx.get(url__regex=r"https://acme\.com/jobs/\d+").mock(return_value=httpx.Response(504))
+    monkeypatch.setattr(liveness, "CONCURRENCY", 1)
+    async with httpx.AsyncClient() as client:
+        assert await verify_due(session, client, 20, now) == 0
+        assert route.call_count == liveness.OUTAGE_AFTER  # then the rest are skipped
+        assert liveness._in_outage("themuse")
+        unchecked = session.query(Job).filter(Job.company_id == muse.id, Job.checked_at.is_(None)).count()
+        assert unchecked == 12 - liveness.OUTAGE_AFTER  # skipped jobs stay due for later
+        assert await verify_due(session, client, 20, now) == 0 and route.call_count == liveness.OUTAGE_AFTER

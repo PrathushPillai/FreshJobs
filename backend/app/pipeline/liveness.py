@@ -15,6 +15,7 @@ rendered client-side, so their JSON API is asked instead. LinkedIn, Indeed and G
 
 import asyncio
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
@@ -124,6 +125,19 @@ def close(session: Session, job: Job, why: str, now: datetime) -> None:
 
 # Job id -> when this process last checked it, so picking the next jobs doesn't re-read the rows just checked.
 _checked: dict[int, datetime] = {}
+# A platform that is down for everyone (iCIMS answered 504 after 10 s to every page from 2026-12-17) made each fast
+# poll spend ~8 minutes on 150 checks that could only fail. After OUTAGE_AFTER unclear answers in a row of the
+# outage kind (5xx, 429, timeouts, connection errors) a platform is left out of the checks for OUTAGE_MINUTES.
+OUTAGE_AFTER = 3
+OUTAGE_MINUTES = 30
+VERIFY_SECONDS = 120  # the whole step: checks not started by then wait for the next poll
+_OUTAGE_WHY = re.compile(r"^(HTTP (5\d\d|429)|\w*(Timeout|ConnectError|RemoteProtocolError|ReadError)\w*)$")
+_outage: dict[str, float] = {}  # ats -> time.monotonic() until which its jobs aren't checked
+
+
+def _in_outage(ats: str | None) -> bool:
+    until = _outage.get(ats or "")
+    return until is not None and until > time.monotonic()
 _CHUNK = 500
 
 
@@ -143,7 +157,9 @@ def due_jobs(session: Session, limit: int, now: datetime) -> list[Job]:
     (Looking up each candidate's date by id instead was random reads: over 10 minutes on the server.)"""
     aggregators = [ats for ats, a in ADAPTERS.items() if a.aggregator]
     stale_source = or_(Company.last_ok_at.is_(None), Company.last_ok_at < now - CHECK_EVERY)
-    company_ids = list(session.scalars(select(Company.id).where(or_(Company.ats.in_(aggregators), stale_source))))
+    resting = [a for a in list(_outage) if _in_outage(a)]
+    company_ids = list(session.scalars(select(Company.id).where(
+        or_(Company.ats.in_(aggregators), stale_source), Company.ats.not_in(resting or [""]))))
     since = now - CHECK_EVERY
     for k in [k for k, at in _checked.items() if at < since]:
         del _checked[k]
@@ -193,14 +209,33 @@ async def verify_due(session: Session, client: httpx.AsyncClient, limit: int, no
     if limit <= 0:
         return 0
     jobs = due_jobs(session, limit, now)
+    if not jobs:
+        return 0
+    ats_of = dict(session.execute(select(Company.id, Company.ats).where(
+        Company.id.in_({j.company_id for j in jobs}))).all())
     sem = asyncio.Semaphore(CONCURRENCY)
+    deadline = time.monotonic() + VERIFY_SECONDS
+    streak: dict[str, int] = {}
 
     async def one(job: Job):
         async with sem:
-            return job, await check(client, job.url)
+            ats = ats_of.get(job.company_id) or ""
+            if _in_outage(ats) or time.monotonic() > deadline:
+                return job, None  # not checked: stays due
+            result = await check(client, job.url)
+            if result[0] is None and _OUTAGE_WHY.match(result[1]):
+                streak[ats] = streak.get(ats, 0) + 1
+                if streak[ats] >= OUTAGE_AFTER:
+                    _outage[ats] = time.monotonic() + OUTAGE_MINUTES * 60
+            else:
+                streak[ats] = 0
+            return job, result
 
     closed = 0
-    for job, (is_open, why) in await asyncio.gather(*(one(j) for j in jobs)):
+    for job, result in await asyncio.gather(*(one(j) for j in jobs)):
+        if result is None:
+            continue
+        is_open, why = result
         job.checked_at = now
         _checked[job.id] = now
         if is_open is False:
