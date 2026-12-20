@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
+    from app.pipeline import ai_titles, applicantpro_sites, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
     from app import warn
 
@@ -43,6 +43,8 @@ def run() -> dict:
                     ("named", lambda s: source_names.name_some(s, limit=100)),
                     # boards whose own page gave no name: the spelling from their postings or CamelCase slug
                     ("named_from_own_jobs", lambda s: source_names.name_from_own_jobs(s, limit=300)),
+                    # every hour: new ApplicantPro sites from the platform's own sitemap index (one request)
+                    ("applicantpro_sites", lambda s: applicantpro_sites.step(s)),
                     # once a day at night: new boards on the community lists (board_lists.refresh_step)
                     ("board_lists", lambda s: board_lists.refresh_step(s)),
                     # once a week at night: own boards of employers only aggregators list (coverage.step)
