@@ -120,6 +120,9 @@ class GreenhouseAdapter(Adapter):
     # 2026-12-11 3,821 waited over 15 minutes (mean 11.6, other platforms ~4). Boards that posted today stay at
     # every poll, this week every 10 minutes, quiet ones every 20 (poller.QUIET_FACTORS).
     paced_by_activity = True
+    # Quiet boards every 30 minutes, not 20 (2026-12-20): with the fast lane's saving as the limit, ~3,100 of
+    # ~6,250 boards still waited past 20 minutes each poll; boards that posted this week keep their pace.
+    quiet_factor = 6
 
     async def fetch(
         self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(), **_

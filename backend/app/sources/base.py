@@ -66,6 +66,8 @@ class Adapter(ABC):
     # posted within a day, x2 within a week, else x4), even while settings.activity_pacing is off. For a platform
     # whose own pace can't cover every board at its interval (Paylocity, 2026-12-09).
     paced_by_activity: bool = False
+    # With paced_by_activity: the factor for a board quiet for over a week (None = poller.QUIET_FACTOR, x4).
+    quiet_factor: int | None = None
     # Polls between full scans. Adapters that can cheaply fetch just the newest jobs (e.g. Workday)
     # do a partial scan most polls and a full scan every `full_scan_every` polls.
     full_scan_every: int = 1

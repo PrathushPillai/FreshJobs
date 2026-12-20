@@ -815,7 +815,12 @@ def activity_factor(company: Company) -> int:
     activity_pacing is on or the board's platform is paced_by_activity."""
     adapter = ADAPTERS.get(company.ats)
     paced = settings.activity_pacing or (adapter is not None and adapter.paced_by_activity)
-    return activity_class(company) if paced else 1
+    if not paced:
+        return 1
+    cls = activity_class(company)
+    if cls == QUIET_FACTOR and adapter is not None and adapter.quiet_factor:
+        return adapter.quiet_factor
+    return cls
 
 
 def activity_class(company: Company) -> int:

@@ -569,7 +569,7 @@ def test_quiet_boards_are_checked_less_often(now, monkeypatch):
     monkeypatch.setitem(poller._activity, "cuts", {1: 1000, 7: 500})
     monkeypatch.setitem(poller._activity, "max_id", {1: 1200, 2: 800, 3: 100})  # posted today / this week / long ago
     boards = [Company(id=i, name=f"B{i}", ats="greenhouse", slug=f"b{i}", last_status="ok (5 open)") for i in (1, 2, 3, 4)]
-    assert [activity_factor(b) for b in boards] == [1, 2, 4, 4]  # board 4 has no jobs at all
+    assert [activity_factor(b) for b in boards] == [1, 2, 6, 6]  # board 4 has no jobs at all; Greenhouse's quiet factor is 6
     for b in boards:
         b.last_polled_at = now - timedelta(minutes=12)
     assert [_due(b, now) for b in boards] == [True, True, False, False]  # 5, 10, 20, 20 minutes
@@ -619,6 +619,12 @@ def test_greenhouse_is_paced_by_activity(now, monkeypatch):
     for b in boards:
         b.last_polled_at = now - timedelta(minutes=12)
     assert [poller._due(b, now) for b in boards] == [True, True, False]
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=22)
+    assert [poller._due(b, now) for b in boards] == [True, True, False]  # quiet ones every 30 minutes since 12-20
+    for b in boards:
+        b.last_polled_at = now - timedelta(minutes=30)
+    assert [poller._due(b, now) for b in boards] == [True, True, True]
 
 
 def test_boards_that_posted_lately_get_fetch_slots_first(now, monkeypatch):
@@ -672,7 +678,7 @@ def test_board_activity_loads_from_the_database(session, monkeypatch):
     poller.refresh_activity.__globals__["_activity"].update(at=None, max_id={}, cuts={})
     poller.refresh_activity(wait=True)
     assert poller._activity["max_id"] == {old.id: 1, fresh.id: 2}
-    assert poller.activity_factor(fresh) == 1 and poller.activity_factor(old) == 4
+    assert poller.activity_factor(fresh) == 1 and poller.activity_factor(old) == 6  # Greenhouse's quiet factor
     poller._activity.update(at=None, max_id={}, cuts={})
 
 
