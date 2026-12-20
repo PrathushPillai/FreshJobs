@@ -65,7 +65,7 @@ _NOT_TECH = _words(
     r"(?:it|technical|tech) recruiters?", r"recruiters?\s*[-–,:].{0,40}\bit\b",
     r"campus recruiting", r"investment banking", r"equity research", r"event planner", r"outside sales",
     r"mechatronics(?: (?:&|and) robotics)? technicians?", r"commercial finance", r"earned value",
-    r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?",
+    r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?", r"(?:youth|recreation|after ?school|community|public|events?|arts?|library|museum|student) programming (?:coordinator|manager|director|specialist|assistant|lead)", r"fleet techs?",
     # 2026-12-15 feed audit: the engineering manager of a plant, a trainer who writes courses, an aid program's lead.
     # 2026-12-17: "Mechanical Design Engineering Lead" read as IT through "engineering lead".
     r"(?:manufacturing|process|mechanical|civil|structural|industrial|chemical|plant|production|facilities|"

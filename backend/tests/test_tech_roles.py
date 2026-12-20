@@ -335,3 +335,11 @@ def test_feed_audit_titles_of_2026_12_19():
     for title in ("IT Audit Manager", "Recruiting Systems Analyst", "Software Engineer, Recruiting Platform",
                   "Digital Sales Engineer", "Robotics Technician", "Robotics Software Engineer"):
         assert classify(title) != "other", title
+
+
+def test_youth_programming_and_fleet_techs_are_not_it():
+    # HiringThing's first scan (2026-12-20): event/youth "programming" and vehicle fleet techs.
+    assert classify("Youth Programming Coordinator") == "other"
+    assert classify("Fleet Tech") == "other"
+    assert classify("Computer Programming Instructor") != "other"
+    assert classify("Programming Coordinator") != "other"
