@@ -10,6 +10,7 @@ from app.sources.breezy import BreezyAdapter
 from app.sources.bullhorn import BullhornAdapter
 from app.sources.comeet import ComeetAdapter
 from app.sources.gusto import GustoAdapter
+from app.sources.hiringthing import HiringThingAdapter
 from app.sources.jobscore import JobScoreAdapter
 from app.sources.eightfold import EightfoldAdapter
 from app.sources.gem import GemAdapter
@@ -88,6 +89,7 @@ ADAPTERS: dict[str, Adapter] = {
         ComeetAdapter(),  # Comeet careers widgets (Nimble...), via the public careers API and the page's token
         JobScoreAdapter(),  # careers.jobscore.com boards, one JSON feed each (2026-12-19)
         GustoAdapter(),  # jobs.gusto.com: small US employers hiring through Gusto (2026-12-19)
+        HiringThingAdapter(),  # HiringThing and its white-label brands: ~2,700 small US employers (2026-12-20)
         # Staffing and IT-consulting ATSs (much of LinkedIn's IT volume): the employer shown is the firm.
         JobDivaAdapter(),
         BullhornAdapter(),
