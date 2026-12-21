@@ -33,6 +33,7 @@ def _words(*patterns: str) -> re.Pattern:
 # Infrastructure"), a medical-records coder, a creative agency's "Forward Deployed" designers (2026-12-20 checkup).
 # Checked before _TECH_FIRST.
 _NOT_TECH_FIRST = _words(
+    r"recruit(?:er|ers|ing (?:coordinator|partner|manager|specialist|lead))", r"talent (?:acquisition|specialist|partner)",
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
@@ -309,7 +310,7 @@ def classify(title: str) -> str:
         return "other"
     if _NOT_TECH_FIRST.search(t):
         return "other"
-    if _TECH_FIRST.search(t):
+    if _TECH_FIRST.search(t) or _CODE_TITLE.search(t):
         return "tech"
     if _EDGE_FIRST.search(t):
         return "edge"
@@ -328,6 +329,13 @@ def classify(title: str) -> str:
     return "other"
 
 
+# A title naming code work is IT whatever business word sits beside it: "VP - Java Lead for Investment Banking
+# Advisory Technology", "Food Safety Data Intelligence Data Governance Specialist" (2026-12-20 relabel read).
+_CODE_TITLE = _words(r"java(?!\s*(?:cafe|coffee|house))", r"python", r"c\+\+", r"golang", r"\.net", r"typescript",
+                     r"software (?:engineer|developer|architect)", r"data (?:engineer|governance|scientist|architect)",
+                     r"devops", r"full[- ]?stack", r"(?:front|back)[- ]?end (?:developer|engineer)", r"sre")
+
+
 def ruled_out(title: str) -> bool:
     """Whether a rule says this title is not IT (_NOT_TECH_FIRST, or _NOT_TECH unless an IT rule comes first): an AI
     review that called the title IT never overrides it (2026-12-20: "CNC Programmer", "Customer Service Technician",
@@ -335,7 +343,7 @@ def ruled_out(title: str) -> bool:
     t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", (title or "").strip()))).strip()
     if _NOT_TECH_FIRST.search(t):
         return True
-    if _TECH_FIRST.search(t) or _EDGE_FIRST.search(t):
+    if _TECH_FIRST.search(t) or _CODE_TITLE.search(t) or _EDGE_FIRST.search(t):
         return False
     return bool(_NOT_TECH.search(t)) or bool(_MACHINING.search(t) and not _MACHINING_IT.search(t))
 

@@ -406,3 +406,11 @@ def test_description_look_needs_more_than_boilerplate():
     assert classify_job("Manager, Development", "Manage donor records in Salesforce and report in Tableau.") == "other"
     assert classify_job("Investment Risk Manager", "Some Python a plus.") == "other"
     assert classify_job("Analyst", "Build data pipelines in Python and SQL on AWS.") == "edge"
+
+
+def test_a_title_naming_code_work_beats_a_business_word_but_not_recruiting():
+    from app.pipeline.tech_roles import classify
+    assert classify("Vice President - Java Lead for Investment Banking Advisory Technology") == "tech"
+    assert classify("Food Safety Data Intelligence Data Governance Specialist") == "tech"
+    for t in ["Python Recruiter", "Technical IT Recruiter", "Barista - Java House"]:
+        assert classify(t) == "other", t
