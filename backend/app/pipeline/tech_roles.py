@@ -44,7 +44,7 @@ _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      r"(?:ia|information assurance|digital|cyber ?space|cyber)\s*/?\s*(?:security )?(?:specialist|planner|operator|analyst)",
                      r"(?:windows |linux |unix )?server administrator",
                      r"(?:jira|confluence|datadog|qualys|splunk|okta|entra(?: id)?|intune|jamf|sccm|tanium|crowdstrike) (?:administrator|admin|specialist|engineer)",
-                     r"entra id", r"performance tester", r"(?:qa|test|qa/test|quality assurance) manager",
+                     r"entra id", r"performance tester", r"(?:qa|test|qa/test) manager",
                      r"technology risk", r"(?:iaas|paas|saas) engineer", r"cyberspace",
                      r"production engineer,?\s*-?\s*(?:iaas|paas|saas|infrastructure|platform|sre)",
                      r"(?:principal|senior|sr\.?|staff|lead) tpm", r"tpm,? (?:ai|ml|infrastructure|platform|software|cloud)",
@@ -391,7 +391,8 @@ _BUSINESS_TITLE = _words(
 )
 _DATA_WORK = ({"python", "sql"}, {"ml", "data"})
 # ...unless the title also names IT work: "Senior Security Risk & Compliance Analyst" is cybersecurity.
-_BUSINESS_BUT_IT = _words(r"security", r"cyber\w*", r"grc", r"information", r"systems?", r"technology", r"software")
+_BUSINESS_BUT_IT = _words(r"security", r"cyber\w*", r"grc", r"information", r"systems?", r"technology", r"software",
+                           r"(?-i:IS|IT) (?:internal )?audit\w*")
 
 
 def description_signals(description: str) -> set[str]:

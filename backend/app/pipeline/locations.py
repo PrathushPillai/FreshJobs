@@ -407,7 +407,7 @@ _EMPTY_PARTS = re.compile(r"(?:\s*,\s*,)+\s*")
 # 2026-12-20 checkup: "Essen, NW, DE, 45141 +1 weitere" (a count of more places), "UK Cambridge" (country first, no
 # comma), "Charlestown-MA" (a US state code after a hyphen).
 _MORE_PLACES = re.compile(r"\s*\+\s*\d+\s*(?:weitere|more|others?|autres|más|mas|altri|locations?)\b.*$", re.I)
-_COUNTRY_SPACE_CITY = re.compile(r"^\s*(UK|U\.K\.|England|Scotland|Ireland|Canada|India|Germany|Australia)\s+([A-Z][\w'.-]+(?:\s+[A-Z][\w'.-]+)*)\s*$")
+_COUNTRY_SPACE_CITY = re.compile(r"^\s*(UK|U\.K\.|England|Scotland|Ireland|Canada|India|Germany|Australia)\s+(?!(?:Only|Remote|Wide|Based)\b)([A-Z][\w'.-]+(?:\s+[A-Z][\w'.-]+)*)\s*$")
 _CITY_HYPHEN_STATE = re.compile(r"^\s*([A-Z][A-Za-z .']+?)-([A-Z]{2})\s*$")
 
 
