@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, applicantpro_sites, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
+    from app.pipeline import ai_titles, applicantpro_sites, feed_audit, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
     from app import warn
 
@@ -51,6 +51,9 @@ def run() -> dict:
                     ("aggregator_only_employers", lambda s: coverage.step(s)),
                     # once a night: the AI's second opinion on new titles the rules hid (only ever keeps jobs)
                     ("ai_titles", lambda s: ai_titles.step(s)),
+                    # once a night: the AI reads the newest feed jobs and the health check names any plainly not IT
+                    # or not in the US (pipeline/feed_audit; changes nothing)
+                    ("feed_audit", lambda s: feed_audit.step(s)),
                     # once a night: one board tracked twice (same platform and host, same jobs): the copy goes off
                     ("copy_boards", lambda s: copy_boards.step(s)),
                     # every hour: new boards that finished their first scan, checked once by rule (board_review)

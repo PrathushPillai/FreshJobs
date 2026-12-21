@@ -282,7 +282,9 @@ const REMOVE_REASONS: [string, string][] = [
 ]
 
 /** "Remove from my feed", like LinkedIn's "Not interested": a reason, or every job of this employer. Undo in a toast. */
-export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' | 'company'>; compact?: boolean }) {
+/** `siblings`: the same posting in other places on one card; removing it removes them too, only for not interested, not a fit, wrong level or spam
+ *  (a card's Stubhub role stayed in the feed under its New York copy, 2026-12-20 checkup). */
+export function RemoveJobButton({ job, compact = false, siblings = [] }: { job: Pick<Job, 'id' | 'company'>; compact?: boolean; siblings?: number[] }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   // Where the menu floats: fixed to the screen, so a card's rounded clipping can't cut it off.
@@ -322,7 +324,12 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
     void queryClient.invalidateQueries({ queryKey: ['applications'] })
   }
   const hide = useMutation({
-    mutationFn: ({ reason, employer }: { reason: string; employer: boolean }) => api.hideJob(job.id, reason, employer),
+    mutationFn: async ({ reason, employer }: { reason: string; employer: boolean }) => {
+      const r = await api.hideJob(job.id, reason, employer)
+      if (!employer && ['not_interested', 'not_a_fit', 'seniority', 'spam'].includes(reason))
+        await Promise.all(siblings.map((id) => api.hideJob(id, reason).catch(() => null)))
+      return r
+    },
     onSuccess: (r) => {
       setOpen(false)
       refresh()
@@ -340,7 +347,7 @@ export function RemoveJobButton({ job, compact = false }: { job: Pick<Job, 'id' 
             : 'Removed from your feed.'
       toast(
         text,
-        () => api.unhideJob(job.id).then(refresh),
+        () => Promise.all([job.id, ...siblings].map((id) => api.unhideJob(id).catch(() => null))).then(refresh),
         s
           ? {
               label: s.label,
@@ -504,7 +511,15 @@ export function FilterPill({ label, active, onClear, onApply, onCancel, dirty, c
       panel.style.left = `${dx}px`
       // And inside its height: the choices scroll, the Apply row stays in view (a phone's Visa panel ran to
       // y=1188 of 812; walkthrough 2026-12-13).
-      panel.style.maxHeight = `${Math.max(240, window.innerHeight - box.top - margin)}px`
+      // A pill low on a short window left too little room under it (Apply at y=792-820 of 768, 2026-12-20): scroll
+      // the page up first, so the panel and its Apply row fit.
+      const need = Math.min(panel.scrollHeight, 360)
+      let room = window.innerHeight - box.top - margin
+      if (room < need) {
+        window.scrollBy(0, need - room)
+        room = window.innerHeight - panel.getBoundingClientRect().top - margin
+      }
+      panel.style.maxHeight = `${Math.max(200, room)}px`
     }
     place()
     window.addEventListener('resize', place)

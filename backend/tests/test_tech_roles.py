@@ -376,3 +376,33 @@ def test_cypress_the_place_is_not_the_testing_tool():
     assert classify("Store Manager - Cypress Creek") == "other"
     assert classify("QA Engineer (Cypress, Playwright)") == "tech"
     assert classify("Cypress Automation Engineer") == "tech"
+
+
+def test_checkup_of_2026_12_20_titles():
+    from app.pipeline.tech_roles import classify, ruled_out
+    for t in ["MRA Coder", "Finance Manager, AWS Infrastructure", "Energy Procurement Manager, AWS Energy Team",
+              "Forward Deployed Creative", "Assistant Designer Dresses", "Associate Designer [Swim]", "Plumbing Designer",
+              "Food System & Safety Agent", "Fire Systems Technician", "Research Technician (Phlebotomist)",
+              "Marine Mammal System Assistant", "Tactical Fuel Systems Specialist", "I&E Designer",
+              "Customer Service Technician", "EV Technician", "QA Technician 3rd Shift", "Warehouse Associate"]:
+        assert classify(t) == "other", t
+        assert ruled_out(t), t
+    for t in ["Silicon Validation Engineer", "System Validation Engineer", "Senior Manager Enterprise Network",
+              "Lead IA/Security Specialist", "Digital Security Specialist", "Cyberspace Exercise Planner",
+              "Windows Server Administrator", "Jira Administrator", "Datadog Administrator", "Qualys Administrator",
+              "Network Manager", "Performance Tester", "QA/Test Manager", "Technology Risk Analyst",
+              "Entra ID Specialist", "Production Engineer IaaS", "Principal TPM", "IS Technician III",
+              "Warehouse Management Systems Analyst", "WMS Developer - Warehouse"]:
+        assert classify(t) == "tech", t
+        assert not ruled_out(t), t
+    assert classify("Production Engineer") != "tech"  # a plant's
+    assert classify("TPM Coordinator") != "tech"  # total productive maintenance
+
+
+def test_description_look_needs_more_than_boilerplate():
+    from app.pipeline.tech_roles import classify_job
+    assert classify_job("Shift Supervisor", "You will be at the helm of our store. We value software development "
+                        "partners and our culture.") == "other"
+    assert classify_job("Manager, Development", "Manage donor records in Salesforce and report in Tableau.") == "other"
+    assert classify_job("Investment Risk Manager", "Some Python a plus.") == "other"
+    assert classify_job("Analyst", "Build data pipelines in Python and SQL on AWS.") == "edge"

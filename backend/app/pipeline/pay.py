@@ -139,6 +139,34 @@ def per_year(pay_min: float | None, pay_max: float | None, period: str | None,
     return year if ANNUAL_MIN <= year <= SORT_YEAR_MAX else None
 
 
+HOURLY_MIN = 5  # an hourly figure under this is a typo or a placeholder ($0.01/hr, $1/hr)
+MONTHLY_MAX = 50_000  # a monthly figure over this is a yearly one in the wrong field
+SPAN_MAX = 10  # a range whose top is over 10x its bottom is two figures that don't belong together ($130K-$1.8M)
+
+
+def sane_pay(pay_min: float | None, pay_max: float | None, period: str | None
+             ) -> tuple[float | None, float | None, str | None]:
+    """A stated pay range made sensible, or (None, None, None) when it can't be (2026-12-20 checkup: $0.01/hr,
+    "$90-$110,000", $100,000/month, $130K-$1.8M were shown). A bottom written in thousands beside a full top
+    ("$90-$110,000") is read as $90,000."""
+    if pay_min is None:
+        return None, None, None
+    lo, hi = pay_min, (pay_max if pay_max is not None else pay_min)
+    if lo > hi:
+        lo, hi = hi, lo
+    if hi >= 1000 and lo < 1000 and 0.3 <= lo * 1000 / hi <= 1:
+        lo *= 1000
+    if lo <= 0 or hi / lo > SPAN_MAX:
+        return None, None, None
+    if period == "hour" and lo < HOURLY_MIN:
+        return None, None, None
+    if period == "month" and hi > MONTHLY_MAX:
+        return None, None, None
+    if period == "year" and not (ANNUAL_MIN <= hi <= ANNUAL_MAX):
+        return None, None, None
+    return lo, (hi if pay_max is not None else None), period
+
+
 def pay_label(pay_min: float | None, pay_max: float | None, period: str | None) -> str | None:
     """"$266K–$385K / yr", "$45–$60 / hr" (the frontend's statedPay); None when no pay is stated."""
     if pay_min is None:

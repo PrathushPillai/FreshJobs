@@ -319,7 +319,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
           <div className="mt-3 flex items-center justify-between gap-2 border-t border-dashed border-slate-200 pt-3">
             <span className="truncate text-xs font-medium text-slate-400">via {SOURCE_LABELS[job.source] ?? job.source}</span>
             <div className="flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-              <RemoveJobButton job={job} compact />
+              <RemoveJobButton job={job} compact siblings={places.filter((p) => p.id !== job.id).map((p) => p.id)} />
               <TrackControl job={job} compact />
               <a
                 href={job.url}
@@ -674,7 +674,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             {forYou
               ? 'Your roles, straight from company career sites, with H-1B, E-Verify and OPT signals on every job.'
               : q
-                ? 'Searching every open job, related roles included. Exact matches come first.'
+                ? `Searching every open job${filters.for_you ? ', not just your roles' : ''}${exact ? ', exact title only.' : ', related roles included. Exact matches come first.'}`
                 : `${stats ? stats.open_jobs.toLocaleString() : 'All the'} open jobs from ${stats ? stats.companies.toLocaleString() : 'thousands of'} company boards, newest first.`}
           </p>
           <div className="mt-5 flex items-center gap-2 rounded-2xl bg-white p-1.5 pl-4 text-slate-900 shadow-2xl shadow-brand-950/40 ring-4 ring-white/10 transition focus-within:ring-white/30">
@@ -799,7 +799,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
                 <option value="">Any years required</option>
                 {[0, 1, 2, 3, 4, 5, 7, 10].map((y) => (
                   <option key={y} value={y}>
-                    Asks ≤ {y} years
+                    {y === 0 ? 'No experience asked' : `Asks ≤ ${y} year${y === 1 ? '' : 's'}`}
                   </option>
                 ))}
               </select>

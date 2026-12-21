@@ -288,9 +288,9 @@ def resume_degree(text: str) -> str:
     t = text or ""
     if re.search(r"\bph\.?\s?d\b|doctor of philosophy|doctorate", t, re.I):
         return "phd"
-    if re.search(r"\bmaster'?s?\b|\bm\.?\s?s\.?\s+(?:in|of)\b|\bmba\b|\bm\.?eng\b|\bm\.?tech\b|\bms\b", t, re.I):
+    if re.search(r"\bmaster'?s?\b|\bm\.?\s?s\.?\s+(?:in|of)\b|\bmba\b|\bm\.?eng\b|\bm\.?tech\b|\bms\b|\bm\.\s?s\.(?=[\s,])|\bm\.?\s?sc\b|\bm\.\s?a\.\s+(?:in|of)\b", t, re.I):  # "M.S. Computer Science", "MSc" (2026-12-20 checkup)
         return "masters"
-    if re.search(r"\bbachelor'?s?\b|\bb\.?\s?s\.?\s+(?:in|of)\b|\bb\.?tech\b|\bb\.?e\.?\b|\bb\.?a\.?\s+(?:in|of)\b|\bbs\b", t, re.I):
+    if re.search(r"\bbachelor'?s?\b|\bb\.?\s?s\.?\s+(?:in|of)\b|\bb\.?tech\b|\bb\.?e\.?\b|\bb\.?a\.?\s+(?:in|of)\b|\bbs\b|\bb\.\s?s\.(?=[\s,])|\bb\.?\s?sc\b", t, re.I):
         return "bachelors"
     return ""
 

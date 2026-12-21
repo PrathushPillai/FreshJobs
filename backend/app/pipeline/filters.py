@@ -81,7 +81,7 @@ NEVER_US = {city: country for country, cities in (
                "trivandrum", "thiruvananthapuram", "mohali", "ahmedabad", "visakhapatnam", "bhubaneswar", "mysuru",
                "hinjewadi", "whitefield", "gachibowli", "madhapur", "cheyyar", "cheyyar cc", "madhurantakam",
                "madhurantaka", "sriperumbudur", "oragadam")),
-    ("Canada", ("toronto", "montreal", "montréal", "mississauga", "brampton")),
+    ("Canada", ("toronto", "montreal", "montréal", "mississauga", "brampton", "kitchener", "greater kitchener")),
     ("Israel", ("tel aviv", "tel aviv-yafo", "herzliya", "petah tikva", "petach tikva", "ra'anana", "raanana")),
     ("Germany", ("munich", "münchen", "frankfurt am main", "düsseldorf")),
     ("Colombia", ("bogotá", "medellín", "medellin")),
@@ -89,6 +89,11 @@ NEVER_US = {city: country for country, cities in (
     ("Indonesia", ("jakarta",)),
     ("Morocco", ("casablanca",)),
 ) for city in cities}
+
+
+# A part naming one of those cities and no US state ("Greater Kitchener-Cambridge-Waterloo"): abroad.
+_NEVER_US_WORD = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(c) for c in sorted(NEVER_US, key=len, reverse=True))
+                            + r")(?![a-z])", re.I)
 
 
 def foreign_country(city: str, code: str) -> str | None:
@@ -181,34 +186,52 @@ def is_us_location(location: str, remote: bool) -> bool:
     """True if at least one of the job's locations is in the US (or remote without a non-US region)."""
     if not location:
         return remote
-    from app.pipeline.locations import bracket_codes, parse_locations
+    from app.pipeline.locations import bracket_codes
 
+    remote_only = abroad = False
     for part in re.split(r"\s*\|\s*|;", bracket_codes(location)):
-        # The parsed places first: a country found there settles it. Codes alone misled the checks below:
-        # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
-        if (_UK_COUNTIES.search(part) or _FOREIGN_SCRIPT.search(part) or _FOREIGN_STATES.search(part)) \
-                and not _US_NAMED.search(part):
-            continue  # "Cambridgeshire"; a place written in Hebrew ("..., IL" was Illinois); "North Rhine-Westphalia, DE"
-        countries = {p.country for p in parse_locations(part) if p.country}
-        if "United States" in countries:
-            return True  # a list naming the US among others: "Canada (Remote), United States (Remote), UK (Remote)"
-        if countries and _CODE_FIRST.match(part):
-            continue  # "IN-HR-Gurgaon-US Holidays-DLF Cyber Greens": India, whatever "US Holidays" says
-        if _US_NAMED.search(part):
+        verdict = _part_is_us(part)
+        if verdict is True:
             return True
-        if countries:
-            continue  # only places abroad
-        if _FOREIGN_REGIONS.search(part) and not _US_WORDS.search(part):
-            continue  # "Latin America", "EMEA (Remote)"
-        if (m := _CITY_CODE.search(part)) and foreign_country(m.group(1), m.group(2)) and not _US_WORDS.search(part):
-            continue  # "Hyderabad, IN" is India, not Indiana
-        if _PROVINCE_THEN_CA.search(part) and not _US_WORDS.search(part):
-            continue
-        if _US_WORDS.search(part) or _STATE_CODE.search(part) or _STATE_NAME.search(part) or _CITY.search(part):
-            return True
-        if "remote" in part.lower() and not _NON_US.search(part):
-            return True
-        # "Washington" alone could be the state; "New Mexico" contains "mexico" — both handled above.
+        if verdict == "remote":
+            remote_only = True
+        elif verdict == "abroad":
+            abroad = True
+    # A bare "Remote" beside places abroad is remote from there: "Munich | Remote" (2026-12-20 checkup).
+    return remote_only and not abroad
+
+
+def _part_is_us(part: str):
+    """True (a US place), "remote" (only remote, no country), "abroad", or False (nothing recognised)."""
+    from app.pipeline.locations import parse_locations
+
+    # The parsed places first: a country found there settles it. Codes alone misled the checks below:
+    # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
+    if (_UK_COUNTIES.search(part) or _FOREIGN_SCRIPT.search(part) or _FOREIGN_STATES.search(part)) \
+            and not _US_NAMED.search(part):
+        return "abroad"  # "Cambridgeshire"; a place written in Hebrew ("..., IL" was Illinois); "North Rhine-Westphalia, DE"
+    countries = {p.country for p in parse_locations(part) if p.country}
+    if "United States" in countries:
+        return True  # a list naming the US among others: "Canada (Remote), United States (Remote), UK (Remote)"
+    if countries and _CODE_FIRST.match(part):
+        return "abroad"  # "IN-HR-Gurgaon-US Holidays-DLF Cyber Greens": India, whatever "US Holidays" says
+    if _US_NAMED.search(part):
+        return True
+    if _NEVER_US_WORD.search(part) and not _STATE_CODE.search(part) and not _STATE_NAME.search(part):
+        return "abroad"  # "Greater Kitchener-Cambridge-Waterloo"
+    if countries:
+        return "abroad"  # only places abroad
+    if _FOREIGN_REGIONS.search(part) and not _US_WORDS.search(part):
+        return "abroad"  # "Latin America", "EMEA (Remote)"
+    if (m := _CITY_CODE.search(part)) and foreign_country(m.group(1), m.group(2)) and not _US_WORDS.search(part):
+        return "abroad"  # "Hyderabad, IN" is India, not Indiana
+    if _PROVINCE_THEN_CA.search(part) and not _US_WORDS.search(part):
+        return "abroad"
+    if _US_WORDS.search(part) or _STATE_CODE.search(part) or _STATE_NAME.search(part) or _CITY.search(part):
+        return True
+    if "remote" in part.lower() and not _NON_US.search(part):
+        return "remote"
+    # "Washington" alone could be the state; "New Mexico" contains "mexico" — both handled above.
     return False
 
 
@@ -233,6 +256,18 @@ def _pattern(keywords: tuple[str, ...], variants: bool) -> re.Pattern | None:
     return re.compile(r"(?<![a-z0-9])(?:" + "|".join(alternatives) + r")(?![a-z0-9])")
 
 
+# A left-out level word also leaves out its short forms: "senior" in Settings kept "Sr. Data Engineer" and "Data
+# Engineer I-SR" in For you (2026-12-20 checkup).
+_LEVEL_ALIASES = {"senior": ("sr", "snr"), "junior": ("jr",), "manager": ("mgr",), "principal": ("princ",)}
+
+
+def exclude_terms(exclude: list[str]) -> list[str]:
+    out = list(exclude)
+    for w in exclude:
+        out += [a for a in _LEVEL_ALIASES.get(w.strip().lower(), ()) if a not in out]
+    return out
+
+
 def role_matches(title: str, include: list[str], exclude: list[str]) -> bool:
     """Whether a title is one of the user's roles ("For you" and alerts).
 
@@ -240,7 +275,7 @@ def role_matches(title: str, include: list[str], exclude: list[str]) -> bool:
     (GET /api/roles/suggestions), never added behind the user's back. Exclude keywords are literal.
     """
     t = _norm(title)
-    ex = _pattern(tuple(exclude), False)
+    ex = _pattern(tuple(exclude_terms(exclude)), False)
     if ex is not None and ex.search(t):
         return False
     inc = _pattern(tuple(include), True)

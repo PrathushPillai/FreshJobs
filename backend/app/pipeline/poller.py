@@ -28,7 +28,7 @@ from app.h1b import job_employer_kind, sponsor_index
 from app.models import Company, Job, JobEvent, JobLocation, UserPrefs
 from app.pipeline.dedupe import find_original, fingerprint
 from app.pipeline.listing_quality import listing_flag
-from app.pipeline.tech_roles import classify_job
+from app.pipeline.tech_roles import classify_job, ruled_out as tech_ruled_out
 from app.pipeline.visa_reader import apply_verdict, verdict_for
 from app.pipeline.discovery import discover
 from app.pipeline.harvest import harvest
@@ -37,7 +37,7 @@ from app.pipeline.startup_lists import maybe_sync_lists
 from app.pipeline.startups import maybe_sync_yc
 from app.pipeline.filters import foreign_region, is_us_location, role_matches
 from app.pipeline.locations import parse_locations
-from app.pipeline.pay import per_year, stated_pay
+from app.pipeline.pay import per_year, sane_pay, stated_pay
 from app.pipeline.normalize import clean_title, company_key, experience_level, experience_years, listed_window, seniority
 from app.everify import status_for as everify_status
 from app.pipeline.sponsorship import find_no_sponsor_phrase, mentions_everify, says_sponsors, student_visa_signal
@@ -130,7 +130,7 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
     job.listing_flag = listing_flag(job.title, job.description) or ("blast" if job.listing_flag == "blast" else None)
     if job.it_role != "kept":  # a person marked it as IT ("This is an IT job"): never relabelled
         job.it_role = classify_job(job.title, job.description)
-        if job.it_role == "other" and _ai_rescued(session, job.title):  # the nightly AI review called this title IT
+        if job.it_role == "other" and _ai_rescued(session, job.title) and not tech_ruled_out(job.title):  # the nightly AI review called this title IT
             job.it_role = "edge"
         elif job.it_role == "edge" and _board_setting(session, "store", job.company_id):
             job.it_role = "other"  # a vague title on a store/plant chain's board (pipeline/store_boards)
@@ -147,6 +147,10 @@ def apply_flags(session: Session, job: Job, prefs: UserPrefs) -> None:
         if found := stated_pay(job.description):
             job.pay_min, job.pay_max, job.pay_period = found
             job.pay_currency, job.pay_source = "USD", "text"
+    if job.pay_min is not None:
+        job.pay_min, job.pay_max, job.pay_period = sane_pay(job.pay_min, job.pay_max, job.pay_period)
+        if job.pay_min is None:
+            job.pay_currency = job.pay_source = None
     job.pay_year = per_year(job.pay_min, job.pay_max, job.pay_period, job.pay_currency)
     job.listed_at, job.listed_until = listed_window(job.posted_at, job.first_seen_at, job.baseline, job.listed_earliest)
 

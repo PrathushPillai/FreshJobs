@@ -561,7 +561,7 @@ export default function ApplyToday() {
               disabled={running || prepare.isPending || unprepared === 0 || data.preps_left === 0}
               className="ml-auto rounded-xl bg-gradient-to-r from-brand-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
             >
-              {running ? `Preparing… (${data.progress?.done ?? 0} done)` : unprepared ? `✨ Prepare ${unprepared}` : 'All prepared'}
+              {running ? `Preparing… (${data.progress?.done ?? 0} done)` : unprepared ? `✨ Prepare ${unprepared}` : open.length ? 'All prepared' : 'Nothing to prepare'}
             </button>
             <p className="w-full text-xs text-slate-500">
               Preparing takes about half a minute a job on the free AI service ({data.preps_left} left today). You can leave this page meanwhile.

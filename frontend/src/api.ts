@@ -1077,7 +1077,9 @@ export function postedText(listed: string, until: string | null): string {
   if (!until) return timeAgo(listed)
   const span = (iso: string) => timeAgo(iso).replace(/ ago$/, '')
   const untilMinutes = (Date.now() - new Date(until).getTime()) / 60_000
-  return untilMinutes < 5 ? `in the last ${span(listed)}` : `${span(until)}–${span(listed)} ago`
+  if (untilMinutes < 5) return `in the last ${span(listed)}`
+  // Both ends can round to the same text ("40 d–40 d ago"): then one figure says it.
+  return span(until) === span(listed) ? timeAgo(listed) : `${span(until)}–${span(listed)} ago`
 }
 
 export const WINDOW_HINT = 'The company gives no exact time and we found this after a gap in checking, so it went live somewhere in this window.'
@@ -1148,6 +1150,22 @@ export const SOURCE_LABELS: Record<string, string> = {
 /** After logging out or deleting the account: show the login screen at once.
  * `clear()` removed the watched ['me'] query, so the null set afterwards went into a new query nobody watched,
  * and the login screen appeared only 15-25 s later. Set ['me'] first, then drop every other query. */
+/** Saved searches, filters and prompts in this browser belong to one account: when another one signs in here, they're
+ *  cleared first, so it never inherits the last person's search (2026-12-20 checkup). Called while rendering, before
+ *  the Feed reads them. */
+export function claimBrowserFor(userId: number) {
+  try {
+    const owner = localStorage.getItem('freshjobs.owner')
+    if (owner === String(userId)) return
+    if (owner !== null) {
+      for (const k of Object.keys(localStorage)) if (k.startsWith('freshjobs.')) localStorage.removeItem(k)
+    }
+    localStorage.setItem('freshjobs.owner', String(userId))
+  } catch {
+    // storage blocked: nothing kept, nothing to clear
+  }
+}
+
 export function showLoginScreen(queryClient: QueryClient) {
   // Not ['me']: cancelling a refetch in flight would restore the logged-in user after the null below.
   queryClient.cancelQueries({ predicate: (q) => q.queryKey[0] !== 'me' })

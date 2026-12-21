@@ -315,3 +315,14 @@ def test_feed_read_places_abroad_of_2026_12_20():
     for loc in ["Charlotte, Mecklenburg County, NC", "Atlanta, , GA", "US-CA-Menlo Park", "Peru, IN",
                 "Remote - United States", "Berlin, NH", "US-Remote, Canada"]:
         assert is_us_location(loc, False), loc
+
+
+def test_checkup_of_2026_12_20_places():
+    from app.pipeline.filters import is_us_location
+    from app.pipeline.locations import parse_locations
+    for loc in ["UK Cambridge", "Essen, NW, DE, 45141 +1 weitere", "Greater Kitchener-Cambridge-Waterloo",
+                "Munich | Remote", "Remote | Munich", "Remote | EMEA"]:
+        assert not is_us_location(loc, "remote" in loc.lower()), loc
+    for loc in ["Charlestown-MA", "Remote", "Austin, TX | Remote", "Remote | Multiple Locations", "Boston, MA +2 more"]:
+        assert is_us_location(loc, "remote" in loc.lower()), loc
+    assert [(p.city, p.state) for p in parse_locations("Charlestown-MA")] == [("Charlestown", "MA")]

@@ -191,3 +191,10 @@ def test_search_terms_are_whole_words_in_every_spelling():
 
     assert set(query_variants("frontend developer")) >= {"front end developer", "frontend engineer"}
     assert "reactor" not in fts_all_words("react") and '"reacts"' in fts_all_words("react")
+
+
+def test_a_left_out_level_word_also_leaves_out_its_short_form():
+    from app.pipeline.filters import role_matches
+    for t in ["Sr. Data Engineer", "Sr Data Engineer - Assortment", "Data Engineer I-SR", "Senior Data Engineer"]:
+        assert not role_matches(t, ["data engineer"], ["senior"]), t
+    assert role_matches("Data Engineer II", ["data engineer"], ["senior"])

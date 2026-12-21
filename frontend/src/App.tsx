@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { api, BackendDown, showLoginScreen, timeAgo, type User } from './api'
+import { api, BackendDown, claimBrowserFor, showLoginScreen, timeAgo, type User } from './api'
 import { AccountCard, AlertsCard, PhoneNotificationsCard, RemovedJobsCard, VerifyEmailBanner } from './components/AccountSettings'
 import { Toaster } from './components/ui'
 import { ApplyPrompt } from './components/ApplyPrompt'
@@ -139,6 +139,7 @@ export default function App() {
     refetchInterval: (q) => (q.state.status === 'error' ? 10_000 : false),
   })
   const user = me.data ?? null
+  if (user && !user.viewing_as) claimBrowserFor(user.id)
 
   // Any request answered 401 (session expired, logged out elsewhere): back to the login screen.
   useEffect(() => {

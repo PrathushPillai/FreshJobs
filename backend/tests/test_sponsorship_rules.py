@@ -270,3 +270,14 @@ def test_eval_set_wordings(text, no, yes):
 
     assert (find_no_sponsor_phrase(text) is not None) is no
     assert says_sponsors(text) is yes
+
+
+def test_checkup_of_2026_12_20_wordings():
+    from app.pipeline.sponsorship import find_no_sponsor_phrase, says_sponsors
+    for t in ["This role is not available for visa sponsorship now or in the future.",
+              "Applicants must be authorized to work in the US on a permanent, indefinite basis.",
+              "Candidates must have work authorization that does not now, or in the future, require sponsorship.",
+              "Visa independent candidates only? Yes"]:
+        assert find_no_sponsor_phrase(t), t
+    assert says_sponsors("Density sponsors qualified candidates for H-1B, O-1, TN, E-3 visas.")
+    assert not find_no_sponsor_phrase("Visa independent candidates only? No")

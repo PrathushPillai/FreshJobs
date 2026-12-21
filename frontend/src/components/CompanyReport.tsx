@@ -119,14 +119,16 @@ function report(r: Report, copied: number | null, copy: (i: number, q: string) =
           <NotFound>No certified H-1B filings found under this name.</NotFound>
         ) : (
           <p>
-            <span className="font-semibold">{h1b.filings.toLocaleString()}</span> certified H-1B filings (LCAs)
+            <span className="font-semibold">{h1b.filings.toLocaleString()}</span> certified H-1B filing{h1b.filings === 1 ? '' : 's'} (LCAs)
             {h1b.employers.length > 0 && <span className="text-slate-500"> as {h1b.employers.slice(0, 3).join('; ')}</span>}
           </p>
         )}
         {h1b.role ? (
           <p>
-            For roles like this ({h1b.role.title}): <span className="font-semibold">{h1b.role.filings.toLocaleString()}</span> filings,
-            pay {money(h1b.role.low_wage)}–{money(h1b.role.high_wage)} (median {money(h1b.role.median_wage)})
+            For roles like this ({h1b.role.title}): <span className="font-semibold">{h1b.role.filings.toLocaleString()}</span> filing{h1b.role.filings === 1 ? '' : 's'},
+            {h1b.role.low_wage === h1b.role.high_wage
+              ? <>pay {money(h1b.role.median_wage)}</>
+              : <>pay {money(h1b.role.low_wage)}–{money(h1b.role.high_wage)} (median {money(h1b.role.median_wage)})</>}
           </p>
         ) : (
           h1b.filings > 0 && <NotFound>No filings found for roles like this one.</NotFound>

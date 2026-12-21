@@ -190,3 +190,17 @@ REMOTE
 if git diff --name-only "${DEPLOYED:-$HEAD}" "$HEAD" | grep -q '^deploy/Caddyfile$'; then
   echo "note: deploy/Caddyfile changed: install it by hand (replace {{DOMAIN}}, caddy validate, reload)"
 fi
+
+# Screen check: a headless browser logs in as the portal-check account and opens every screen,
+# desktop and phone width (backend/scripts/ui_check.py). Runs on this machine (it needs Chrome).
+if [ "${SKIP_UI_CHECK:-0}" != "1" ] && { [ "$scope" = "backend" ] || echo "$CHANGED" | grep -q '^frontend/'; }; then
+  SITE=$($SSH "$HOST" "grep -m1 '^PUBLIC_URL=' ~/freshjobs/.env | cut -d= -f2-" | tr -d '\r"')
+  CA=$($SSH "$HOST" 'cat ~/freshjobs-data/check_account.json')
+  PY=backend/.venv/Scripts/python.exe; [ -x "$PY" ] || PY=backend/.venv/bin/python
+  echo "== screen check (waits for the site to answer)"
+  for _ in $(seq 60); do curl -fsS -o /dev/null "$SITE/api/status" && break; sleep 5; done
+  FRESHJOBS_CHECK_EMAIL=$(printf '%s' "$CA" | "$PY" -c "import json,sys;print(json.load(sys.stdin)['email'])") \
+  FRESHJOBS_CHECK_PASSWORD=$(printf '%s' "$CA" | "$PY" -c "import json,sys;print(json.load(sys.stdin)['password'])") \
+    "$PY" backend/scripts/ui_check.py --base "$SITE" || echo "!! the screen check found problems (above): look before leaving it live"
+  unset CA
+fi

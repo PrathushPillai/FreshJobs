@@ -119,3 +119,15 @@ def test_yearly_pay_is_only_for_plausible_us_dollar_salaries():
     assert per_year(150_000, 1_111_111, "year") is None  # a test posting
     assert per_year(100, 200, "year") is None
     assert per_year(9_000, 12_000, "month") == 144_000
+
+
+def test_implausible_stated_pay_is_dropped_or_fixed():
+    from app.pipeline.pay import sane_pay
+    assert sane_pay(0.01, 0.02, "hour") == (None, None, None)
+    assert sane_pay(1, 1, "hour") == (None, None, None)
+    assert sane_pay(90, 110000, "year") == (90000, 110000, "year")
+    assert sane_pay(100000, None, "month") == (None, None, None)
+    assert sane_pay(130000, 1800000, "year") == (None, None, None)
+    assert sane_pay(120000, 150000, "year") == (120000, 150000, "year")
+    assert sane_pay(25, 40, "hour") == (25, 40, "hour")
+    assert sane_pay(150000, None, "year") == (150000, None, "year")

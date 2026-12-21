@@ -135,6 +135,13 @@ _NO_SPONSOR_PATTERNS = [
     r"sponsorship\b[^.;]{0,60}?\b(is|are)\s+not\s+(available|supported|offered|provided)",
     r"sponsorship\s+available\s*:?\s*no\b",  # "Sponsorship Available:No" (University of Arkansas)
     r"does\s+not\s+participate\s+in\s+the\s+h-?1-?b\s+lottery",  # Uline
+    # 2026-12-20 checkup: "not available for visa sponsorship now or in the future", "authorized to work ... on a
+    # permanent, indefinite basis", "work authorization that does not now, or in the future, require sponsorship",
+    # "Visa independent candidates only? Yes".
+    r"not\s+available\s+for\s+([\w-]+\s+){0,3}sponsorship",
+    r"on\s+a\s+permanent,?\s+indefinite\s+basis",
+    r"does\s+not\s+(now,?\s+)?or\s+in\s+the\s+future,?\s+require\s+([\w-]+\s+){0,3}sponsorship",
+    r"visa[\s-]+independent\s+(candidates?|applicants?)\s+only\W{0,4}\s*yes\b",
     # "without requiring a visa transfer or sponsorship" (Infor), "without employment-based immigration
     # sponsorship, now or in the future" (Charter).
     r"without\s+requiring\s+(an?\s+)?([\w-]+\s+){0,3}sponsorship",
@@ -231,7 +238,9 @@ _SPONSOR_YES = re.compile(
     r"employees|qualified)\b"
     r"|\bh-?1-?b\s+transfers?\s+(are\s+|is\s+)?(allowed|accepted|supported|welcome)"
     r"|\bsponsorship\s*:\s*(available|yes|will\s+sponsor)\b"
-    r"|\bwill\s+consider\s+sponsoring\b",
+    r"|\bwill\s+consider\s+sponsoring\b"
+    # "sponsors qualified candidates for H-1B, O-1, TN, E-3" (Density, 2026-12-20)
+    r"|\bsponsors\s+(qualified\s+)?(candidates?|applicants?|employees)\s+for\s+(h-?1-?b|o-?1|tn|e-?3|visas?)",
     re.I,
 )
 _SPONSOR_YES_NEGATED = re.compile(r"\b(not|no|unable|cannot|can ?not|can'?t|won'?t|never|neither|nor)\b", re.I)

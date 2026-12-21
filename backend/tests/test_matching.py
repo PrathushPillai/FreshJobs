@@ -290,3 +290,10 @@ def test_newest_it_jobs_get_embeddings_ahead_so_all_jobs_scores_are_quick(sessio
     have = {v.job_id for v in session.query(JobVector)}
     assert by["p1"].id in have and by["p2"].id not in have  # non-IT jobs are left out
     assert scoring.prepare_vectors(hours=wide) == 0  # done once
+
+
+def test_degree_written_with_dots_and_no_preposition():
+    from app.matching import resume_degree
+    assert resume_degree("M.S. Computer Science, May 2024") == "masters"
+    assert resume_degree("MSc Data Science") == "masters"
+    assert resume_degree("B.S. Computer Science, 2022") == "bachelors"

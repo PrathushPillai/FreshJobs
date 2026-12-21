@@ -404,6 +404,22 @@ _GEORGIA_COUNTRY = re.compile(r"\b(t'?bilisi|batumi|kutaisi|rustavi)\s*,\s*georg
 
 
 _EMPTY_PARTS = re.compile(r"(?:\s*,\s*,)+\s*")
+# 2026-12-20 checkup: "Essen, NW, DE, 45141 +1 weitere" (a count of more places), "UK Cambridge" (country first, no
+# comma), "Charlestown-MA" (a US state code after a hyphen).
+_MORE_PLACES = re.compile(r"\s*\+\s*\d+\s*(?:weitere|more|others?|autres|más|mas|altri|locations?)\b.*$", re.I)
+_COUNTRY_SPACE_CITY = re.compile(r"^\s*(UK|U\.K\.|England|Scotland|Ireland|Canada|India|Germany|Australia)\s+([A-Z][\w'.-]+(?:\s+[A-Z][\w'.-]+)*)\s*$")
+_CITY_HYPHEN_STATE = re.compile(r"^\s*([A-Z][A-Za-z .']+?)-([A-Z]{2})\s*$")
+
+
+def _part_forms(part: str) -> str:
+    part = _MORE_PLACES.sub("", part)
+    if m := _COUNTRY_SPACE_CITY.match(part):
+        return f"{m.group(2)}, {m.group(1)}"
+    if (m := _CITY_HYPHEN_STATE.match(part)) and m.group(2) in US_STATES:
+        from app.pipeline.filters import foreign_country
+        if not foreign_country(m.group(1), m.group(2)):
+            return f"{m.group(1)}, {m.group(2)}"
+    return part
 
 
 def bracket_codes(location: str) -> str:
@@ -411,6 +427,7 @@ def bracket_codes(location: str) -> str:
     also a US state code is abroad: filters.foreign_country). Several such places become separate parts: "Oslo (NO),
     Hamburg (DE)" -> "Oslo, NO | Hamburg, DE". Before, "Tel Aviv (IL)" was Illinois and "Munich (DE)" Delaware."""
     location = _EMPTY_PARTS.sub(", ", location or "")  # "Tbilisi, , Georgia" (SmartRecruiters' blank region)
+    location = " | ".join(_part_forms(p) for p in re.split(r"\s*\|\s*", location)) if location else location
     location = region_then_country(country_first(location))
     location = _GEORGIA_COUNTRY.sub(r"\1, GE", location)
     location = _LANGUAGE_TAG.sub(r"\1", location)

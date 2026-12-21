@@ -42,6 +42,7 @@ from app.pipeline.alerts import EASTERN, deliver_alerts
 from app.pipeline.reminders import ACTIVE_STATUSES, FOLLOW_UP_DAYS, deliver_reminders
 from app.pipeline.describe import fetch_description
 from app.pipeline.pay import per_year
+from app.pipeline.filters import exclude_terms
 from app.pipeline.scoring import ensure_scores, get_profile, stored_scores
 from app.activity import record
 from app.admin import router as admin_router
@@ -752,7 +753,7 @@ def _own_roles_match(session: Session, user: User) -> str | bool | None:
     if include is None:
         return False
     extra_exclude = [w for w in mine.exclude_keywords or [] if w not in set(everyone.exclude_keywords or [])]
-    exclude = fts_any_term(extra_exclude) if extra_exclude else None
+    exclude = fts_any_term(exclude_terms(extra_exclude)) if extra_exclude else None
     return f"({include}) NOT ({exclude})" if exclude else include
 
 

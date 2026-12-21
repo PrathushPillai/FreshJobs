@@ -657,6 +657,36 @@ def check_nightly_ai_boards(session, now: datetime) -> Check:
     return Check("board AI reviews", "ok", "; ".join(parts))
 
 
+FEED_AUDIT_MAX_HOURS = 48  # the nightly AI feed audit not run for two nights: the upkeep or Groq stopped it
+
+
+def check_feed_audit(session, now: datetime) -> Check:
+    """The nightly AI read of the newest feed jobs (pipeline/feed_audit): warns when more than its WARN_SHARE were
+    plainly not IT or not in the US, naming them, so the rule that let them in gets fixed within a day."""
+    import json as _json
+    from app.models import ProbeCache
+    from app.pipeline.feed_audit import LAST, WARN_SHARE
+
+    row = session.get(ProbeCache, LAST)
+    if row is None:
+        return Check("feed audit (AI)", "skip", "not run yet")
+    hours = (now - row.probed_at).total_seconds() / 3600
+    try:
+        r = _json.loads(row.found or "{}")
+    except ValueError:
+        return Check("feed audit (AI)", "skip", "no readable summary")
+    read, flagged = r.get("read", 0), r.get("flagged", 0)
+    detail = f"{hours:.0f} h ago: {flagged} of the newest {read} feed jobs look not IT ({r.get('not_it', 0)}) or " \
+             f"not in the US ({r.get('not_us', 0)})"
+    if read and flagged / read > WARN_SHARE:
+        ex = "; ".join(f"{e['why']}: {e['title']} | {e['company']} | {e['location']} (job {e['id']})"
+                       for e in r.get("examples", [])[:6])
+        return Check("feed audit (AI)", "warn", f"{detail}, e.g. {ex}", r)
+    if hours > FEED_AUDIT_MAX_HOURS:
+        return Check("feed audit (AI)", "warn", f"the nightly feed audit last ran {hours:.0f} h ago", r)
+    return Check("feed audit (AI)", "ok", detail, r)
+
+
 def check_board_review(session, now: datetime) -> Check:
     """New boards checked by rule after their first scan (pipeline/board_review): what it last switched off."""
     from app.models import ProbeCache
@@ -941,6 +971,7 @@ def run_checks(previous: dict | None = None, force_portal: bool = False) -> list
             checks.append(check_copy_board_step(session, now))
             checks.append(check_board_review(session, now))
             checks.append(check_nightly_ai_boards(session, now))
+            checks.append(check_feed_audit(session, now))
     except Exception as e:  # the database itself: locked for minutes, damaged, missing
         checks.append(Check("database", "fail", f"{type(e).__name__}: {str(e)[:200]}"))
     checks += check_disk(now)

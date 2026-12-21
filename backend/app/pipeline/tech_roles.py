@@ -29,7 +29,26 @@ def _words(*patterns: str) -> re.Pattern:
 
 # IT titles that contain a word _NOT_TECH would otherwise catch ("Information System Security Officer"): checked
 # before it.
+# Not IT whatever IT word follows: a business title before an Amazon team name ("Finance Manager, AWS
+# Infrastructure"), a medical-records coder, a creative agency's "Forward Deployed" designers (2026-12-20 checkup).
+# Checked before _TECH_FIRST.
+_NOT_TECH_FIRST = _words(
+    r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
+    r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
+    r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
+    r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))")
+
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
+                     # 2026-12-20 checkup: IT titles the rules hid.
+                     r"(?:silicon|system|post[- ]silicon|soc) validation", r"enterprise network", r"network manager",
+                     r"(?:ia|information assurance|digital|cyber ?space|cyber)\s*/?\s*(?:security )?(?:specialist|planner|operator|analyst)",
+                     r"(?:windows |linux |unix )?server administrator",
+                     r"(?:jira|confluence|datadog|qualys|splunk|okta|entra(?: id)?|intune|jamf|sccm|tanium|crowdstrike) (?:administrator|admin|specialist|engineer)",
+                     r"entra id", r"performance tester", r"(?:qa|test|qa/test|quality assurance) manager",
+                     r"technology risk", r"(?:iaas|paas|saas) engineer", r"cyberspace",
+                     r"production engineer,?\s*-?\s*(?:iaas|paas|saas|infrastructure|platform|sre)",
+                     r"(?:principal|senior|sr\.?|staff|lead) tpm", r"tpm,? (?:ai|ml|infrastructure|platform|software|cloud)",
+                     r"is technician", r"systems administration", r"clinical systems engineer",
                      # 2026-12-17, IT titles kept only by their descriptions (read by hand)
                      r"red team", r"server technician", r"end user computing", r"mobile device (?:support|management)",
                      r"application development", r"cryptograph\w*", r"aiml", r"distinguished technologist",
@@ -60,6 +79,14 @@ _EDGE_FIRST = _words(r"operations research", r"production support", r"hardware t
 
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
+    # 2026-12-20 checkup: apparel and plumbing designers, food safety, fire-alarm and fuel systems trades, a
+    # phlebotomist, marine-mammal care, an I&E (instrumentation & electrical) designer, store design studios.
+    r"designer\s*[\[(]?\s*(?:dresses|swim\w*|knits?|wovens?|denim|footwear|apparel|handbags?|accessories|sleepwear|outerwear|menswear|womenswear|kids)",
+    r"(?:dresses|swim\w*|knits?|wovens?|denim|footwear|apparel|handbags?|accessories|sleepwear|outerwear|menswear|womenswear) designer",
+    r"plumbing designer", r"food (?:systems? )?(?:&\s*|and )?safety", r"fire (?:alarm |sprinkler |protection )?systems? (?:technician|tech|inspector|installer)",
+    r"(?:customer service|ev|electric vehicle|production|construction|facilities|quality|qa|qc|manufacturing|assembly) technicians?",
+    r"warehouse (?:associates?|workers?|operators?|leads?|supervisors?|managers?|clerks?|pickers?|packers?|handlers?|team members?|coordinators?)",
+    r"phlebotom\w*", r"marine mammal", r"fuel systems?", r"i\s*&\s*e designer", r"design studio",
     # 2026-12-19 feed audit: a recruiter who hires for IT ("IT Recruiter", "Recruiter - Sales, IT & Support"), banking
     # associates covering "Healthcare Services & IT", Amazon's warehouse mechatronics techs, sales and event roles.
     r"(?:it|technical|tech) recruiters?", r"recruiters?\s*[-–,:].{0,40}\bit\b",
@@ -280,6 +307,8 @@ def classify(title: str) -> str:
     t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", t))).strip()
     if not t:
         return "other"
+    if _NOT_TECH_FIRST.search(t):
+        return "other"
     if _TECH_FIRST.search(t):
         return "tech"
     if _EDGE_FIRST.search(t):
@@ -299,6 +328,18 @@ def classify(title: str) -> str:
     return "other"
 
 
+def ruled_out(title: str) -> bool:
+    """Whether a rule says this title is not IT (_NOT_TECH_FIRST, or _NOT_TECH unless an IT rule comes first): an AI
+    review that called the title IT never overrides it (2026-12-20: "CNC Programmer", "Customer Service Technician",
+    "Senior Technical Recruiter" had been rescued that way)."""
+    t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", (title or "").strip()))).strip()
+    if _NOT_TECH_FIRST.search(t):
+        return True
+    if _TECH_FIRST.search(t) or _EDGE_FIRST.search(t):
+        return False
+    return bool(_NOT_TECH.search(t)) or bool(_MACHINING.search(t) and not _MACHINING_IT.search(t))
+
+
 def keep(title: str) -> bool:
     """Whether an IT-only FreshJobs keeps this job: everything but clearly non-IT titles."""
     return classify(title) != "other"
@@ -314,7 +355,7 @@ _DESC_SIGNALS = {
     r"angular|vue\.?js|"
     r"node\.?js|django|flask|spring boot|\.net|graphql|rest(?:ful)? apis?|api (?:design|development|integrations?)",
     "cloud": r"aws|azure|gcp|google cloud|cloud (?:platform|infrastructure|computing|services)",
-    "containers": r"kubernetes|docker|terraform|ansible|helm", "ci": r"ci/cd|continuous integration|jenkins|github actions", "git": r"github|gitlab|bitbucket|git (?:workflows?|repositor\w*)|version control", "linux": r"linux|unix|bash|shell scripting",
+    "containers": r"kubernetes|docker|terraform|ansible|helm charts?", "ci": r"ci/cd|continuous integration|jenkins|github actions", "git": r"github|gitlab|bitbucket|git (?:workflows?|repositor\w*)|version control", "linux": r"linux|unix|bash|shell scripting",
     "software": r"software (?:development|engineering|design|architecture|lifecycle)|sdlc|code reviews?|"
     r"writing code|source code|codebase", "ml": r"machine learning|deep learning|pytorch|tensorflow|llms?|"
     r"large language models?|neural networks?|nlp|data science", "data": r"data (?:pipelines?|engineering|"
@@ -328,7 +369,7 @@ _DESC_PATTERNS = {k: re.compile(f"(?<![a-z0-9])(?:{p})(?![a-z0-9])", re.I) for k
 DESC_SIGNALS_NEEDED = 2
 # Signals that alone are enough: code in these is written for an IT job ("Automotive Infotainment", whose
 # description named only Python, was dropped in the second hand-labelled sample, 2026-11-19).
-_STRONG = {"python", "java", "javascript", "c-family", "web", "containers", "software"}
+_STRONG = {"python", "java", "javascript", "c-family", "web", "containers"}
 
 
 # A business job's description often names the company's tools (Salesforce, Tableau, "cloud", "security"): a
@@ -343,6 +384,10 @@ _BUSINESS_TITLE = _words(
     r"subcontracts?", r"contracts? administrator", r"distribution", r"inventory", r"logistics", r"wholesale",
     r"pricing", r"fincrime", r"go-to-market", r"gtm", r"account (?:executive|manager|director)", r"customer success",
     r"market manager", r"workforce planning", r"merchandis\w*",
+    # 2026-12-20 checkup: kept by fundraising CRMs (Salesforce, Tableau), audit tools or a lone "Python".
+    r"(?:manager|director|officer),? development", r"development (?:officer|director|associate)", r"fundrais\w*",
+    r"donor", r"philanthrop\w*", r"navigator", r"(?:internal )?audit(?:or|ors|ing)?", r"category", r"investment",
+    r"graphic design\w*", r"psychometric\w*",
 )
 _DATA_WORK = ({"python", "sql"}, {"ml", "data"})
 # ...unless the title also names IT work: "Senior Security Risk & Compliance Analyst" is cybersecurity.

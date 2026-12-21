@@ -339,7 +339,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
         </div>
       )}
 
-      <div role="tablist" className="flex gap-1 overflow-x-auto rounded-2xl bg-slate-100/80 p-1 [scrollbar-width:none]">
+      <div role="tablist" className="grid grid-cols-3 gap-1 rounded-2xl bg-slate-100/80 p-1 sm:flex">
         {tabs.map((t) => (
           <button
             key={t.key}
@@ -347,7 +347,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             type="button"
             aria-selected={tab === t.key}
             onClick={() => setTab(t.key)}
-            className={`flex-1 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-semibold transition ${
+            className={`flex-1 whitespace-nowrap rounded-xl px-2 py-2 text-sm font-semibold transition sm:px-3 ${
               tab === t.key ? 'bg-white text-brand-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
