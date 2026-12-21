@@ -97,7 +97,7 @@ _NOT_TECH = _words(
     r"(?:ed|er|emergency department|central (?:support|supply|sterile)|mental health|behavioral health) techs?",
     r"(?:lab|laboratory|asbestos|materials|chemistry|chemical|environmental|spectroscopy|microbiology|qc) (?:analysts?|scientists?)",
     r"(?:organic|inorganic|analytical) (?:spectroscopy|chemistry)", r"environmental (?:staff )?scientists?",
-    r"estimators?", r"procurement engineers?", r"lead generation",
+    r"estimators?", r"procurement engineers?", r"lead generation", r"(?<!systems )(?<!digital )(?<!technical )librarians?",
     r"(?:customer service|ev|electric vehicle|production|construction|facilities|quality|qa|qc|manufacturing|assembly) technicians?",
     r"warehouse (?:associates?|workers?|operators?|leads?|supervisors?|managers?|clerks?|pickers?|packers?|handlers?|team members?|coordinators?)",
     r"phlebotom\w*", r"marine mammal", r"fuel systems?", r"i\s*&\s*e designer", r"design studio",

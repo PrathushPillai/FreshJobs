@@ -442,3 +442,9 @@ def test_placeholder_rule_holds_after_the_description_look_and_spares_template_a
     assert classify_job("Software Engineer, Java (Future Opportunities)", d) == "other"
     assert classify_job("Data Science Analyst III - DSC103 - TEMPLATE (Gabby)", d) == "other"
     assert classify("EPIC Software Developer & Template Admin") == "tech"
+
+
+def test_librarians_are_not_it_but_systems_librarians_are_kept():
+    from app.pipeline.tech_roles import classify
+    assert classify("Research Librarian") == "other"
+    assert classify("Systems Librarian") != "other"

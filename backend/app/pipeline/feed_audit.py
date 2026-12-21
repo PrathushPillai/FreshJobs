@@ -52,7 +52,7 @@ def newest_feed_jobs(session: Session, limit: int = SAMPLE) -> list[tuple]:
     """(id, title, employer, location) of the newest jobs the US IT feed shows; ids index-only, rows by id."""
     ids = [r[0] for r in session.execute(text(
         "SELECT id FROM jobs INDEXED BY ix_jobs_by_found_v2 WHERE closed_at IS NULL AND is_repost = 0 "
-        "ORDER BY first_seen_at DESC LIMIT :n"), {"n": limit * 4})]
+        "ORDER BY first_seen_at DESC LIMIT :n"), {"n": limit * 30})]  # ~5% of new jobs are US IT ones (59 of 1,200)
     out = []
     for start in range(0, len(ids), 500):
         part = ids[start:start + 500]
