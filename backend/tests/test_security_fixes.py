@@ -39,8 +39,8 @@ def test_a_docx_that_unpacks_to_gigabytes_is_refused_before_reading(monkeypatch)
 def test_made_up_cookies_are_still_limited_by_address(session, monkeypatch):
     monkeypatch.setattr(settings, "api_requests_per_minute", 2)
     with TestClient(app) as client:
-        codes = [client.get("/api/prefs", cookies={"fj_session": f"fake{i}"}).status_code for i in range(8)]
-    assert codes[:6] == [401] * 6 and codes[6:] == [429, 429]  # 3x the per-visitor limit per address
+        codes = [client.get("/api/prefs", cookies={"fj_session": f"fake{i}"}).status_code for i in range(22)]
+    assert codes[:20] == [401] * 20 and codes[20:] == [429, 429]  # 10x the per-visitor limit per address
 
 
 def test_the_limiter_forgets_keys_with_no_recent_hit(monkeypatch):
@@ -159,3 +159,15 @@ def test_support_name_with_a_line_break_is_flattened(session, sent):  # noqa: F8
         r = client.post("/api/support", json={"topic": "question", "message": "Hello there, a question.",
                                               "email": "x@example.test", "name": "Eve\r\nBcc: all@example.test"})
     assert r.status_code == 200
+
+
+def test_typos_by_several_people_on_one_network_lock_out_nobody_else(session):
+    from app import auth
+
+    with TestClient(app) as c:
+        sign_up(c, "classmate@example.test")
+    auth._failures.clear()
+    with TestClient(app) as campus:  # every TestClient is the same address, like a campus Wi-Fi
+        for i in range(8):
+            assert campus.post("/api/auth/login", json={"email": f"other{i}@example.test", "password": "typo typo"}).status_code == 401
+        assert campus.post("/api/auth/login", json={"email": "classmate@example.test", "password": "correct horse battery"}).status_code == 200

@@ -333,10 +333,10 @@ async def _rate_limit(request: Request, call_next):
         ip_key = "api:ip:" + (request.client.host if request.client else "?")
         if cookie:
             # The cookie isn't checked here, so a script sending a new made-up cookie each time would never hit the
-            # per-visitor limit: the address is counted too, at 3x (several people behind one network address).
+            # per-visitor limit: the address is counted too, at 10x (a campus or office network puts many people behind one address).
             key = "api:s:" + hashlib.sha256(cookie.encode()).hexdigest()[:24]
             ok = limits.allow(key, settings.api_requests_per_minute, 60)
-            if ok and not limits.allow(ip_key + ":cookies", settings.api_requests_per_minute * 3, 60):
+            if ok and not limits.allow(ip_key + ":cookies", settings.api_requests_per_minute * 10, 60):
                 ok, key = False, ip_key + ":cookies"
         else:
             key = ip_key

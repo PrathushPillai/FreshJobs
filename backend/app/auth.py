@@ -211,6 +211,7 @@ def _too_many_failures(*keys: str, limit: int = FAIL_LIMIT) -> bool:
     return False
 
 
+ADDRESS_FAIL_LIMIT = 40  # failed logins from one network address, any emails
 EMAIL_FAIL_LIMIT = 30  # failed logins for one email from any number of addresses (a guessing script spread wide)
 # Checked for unknown emails too, so a login answers in the same time whether or not the account exists.
 _DUMMY_HASH = "scrypt$16384$8$1$" + "00" * 16 + "$" + "00" * 32
@@ -439,7 +440,10 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     # alone let anyone lock a known user out by typing 5 wrong passwords for them.
     keys = ("email:" + email + "|" + _client(request), _client(request))
     user = db.scalar(select(User).where(User.email == email))
-    if _too_many_failures(*keys) or _too_many_failures("email:" + email, limit=EMAIL_FAIL_LIMIT):
+    # One address is many people on a campus or office network: 5 typos there must not lock everyone out, so the
+    # address alone allows ADDRESS_FAIL_LIMIT (2026-12-21, before a group of new users).
+    if _too_many_failures(keys[0]) or _too_many_failures(keys[1], limit=ADDRESS_FAIL_LIMIT) \
+            or _too_many_failures("email:" + email, limit=EMAIL_FAIL_LIMIT):
         record("login_locked", user.id if user else None, email, request)
         raise HTTPException(429, "Too many attempts. Wait 15 minutes, or reset your password.")
     good = verify_password(body.password, user.password_hash if user else _DUMMY_HASH)
@@ -602,7 +606,7 @@ def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_s
     from app.notify.email import send_reset
 
     email = body.email.strip().lower()
-    if not _too_many_failures("reset:" + email, "reset:" + _client(request)):
+    if not _too_many_failures("reset:" + email) and not _too_many_failures("reset:" + _client(request), limit=ADDRESS_FAIL_LIMIT):
         # at most a few reset emails per email address, and per client, per 15 minutes: one client asking for
         # every account's reset in turn would use up the daily email cap that alerts and confirmations need
         _record_failure("reset:" + email, "reset:" + _client(request))
@@ -666,7 +670,7 @@ class TwoFactorOffIn(BaseModel):
 
 def _two_factor_guard(user: User, request: Request) -> tuple[str, ...]:
     keys = ("2fa:" + str(user.id), _client(request))
-    if _too_many_failures(*keys):
+    if _too_many_failures(keys[0]) or _too_many_failures(keys[1], limit=ADDRESS_FAIL_LIMIT):
         raise HTTPException(429, "Too many attempts. Wait 15 minutes.")
     return keys
 

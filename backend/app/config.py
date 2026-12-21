@@ -116,8 +116,8 @@ class Settings(BaseSettings):
     health_api_url: str = "http://127.0.0.1:8000"  # where the health monitor (app/health.py) finds the backend
     # Limits for a shared site (app/ratelimit.py); 0 turns one off (the tests do).
     api_requests_per_minute: int = 300  # per visitor (login cookie, else client address); /api/status is exempt
-    signups_per_hour_per_client: int = 5
-    signups_per_hour: int = 50  # all sign-ups together: each one sends a welcome email from the site's account
+    signups_per_hour_per_client: int = 25  # a class or office signing up together shares one address (2026-12-21)
+    signups_per_hour: int = 100  # all sign-ups together: each one sends a welcome email from the site's account
     verification_emails_per_hour: int = 3  # "Resend confirmation", per account
     require_confirmed_email: bool = True  # a new account must confirm its email before using the portal
     email_daily_limit: int = 450  # emails sent in 24 h; Gmail allows 500 a day for a personal account
