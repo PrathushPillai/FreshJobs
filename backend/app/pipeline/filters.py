@@ -201,10 +201,23 @@ def is_us_location(location: str, remote: bool) -> bool:
     return remote_only and not abroad
 
 
+# US territories are the US ("San Juan, PR"), and remote work open worldwide includes it ("India | Remote, Worldwide"):
+# a list naming them is not "only abroad" (2026-12-20 places re-check).
+_US_TERRITORY = re.compile(r"\b(?:puerto rico|guam|u\.?s\.? virgin islands)\b|,\s*PR\b", re.I)
+_OPEN_WORLDWIDE = re.compile(r"\b(?:worldwide|anywhere|global(?:ly)?|world ?wide)\b", re.I)
+
+
 def _part_is_us(part: str):
     """True (a US place), "remote" (only remote, no country), "abroad", or False (nothing recognised)."""
     from app.pipeline.locations import parse_locations
 
+    if re.search(r"\b(?:exclud\w*|except|outside(?: of)?|not in)\s+(?:the\s+)?(?:us|u\.s\.?|usa|united states)\b", part, re.I):
+        return "abroad"  # "Remote, Global (excluding US)"
+    if _US_TERRITORY.search(part):
+        return True
+    if "remote" in part.lower() and _OPEN_WORLDWIDE.search(part) and not _NON_US.search(part) \
+            and not re.search(r"exclud|except|outside|non[- ]us", part, re.I):
+        return True
     # The parsed places first: a country found there settles it. Codes alone misled the checks below:
     # "Madrid, MD, Spain" (Maryland), "Cork, CO, Ireland", "Lagos, LA, Nigeria", "Bangalore, KA, IN".
     if (_UK_COUNTIES.search(part) or _FOREIGN_SCRIPT.search(part) or _FOREIGN_STATES.search(part)) \

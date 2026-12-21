@@ -326,3 +326,11 @@ def test_checkup_of_2026_12_20_places():
     for loc in ["Charlestown-MA", "Remote", "Austin, TX | Remote", "Remote | Multiple Locations", "Boston, MA +2 more"]:
         assert is_us_location(loc, "remote" in loc.lower()), loc
     assert [(p.city, p.state) for p in parse_locations("Charlestown-MA")] == [("Charlestown", "MA")]
+
+
+def test_us_territories_and_worldwide_remote_stay_in_the_us_feed():
+    from app.pipeline.filters import is_us_location
+    for loc in ["San Juan, PR", "Argentina (Remote) | Puerto Rico (Remote) | Mexico (Remote)", "India | Remote, Worldwide"]:
+        assert is_us_location(loc, True), loc
+    for loc in ["Remote, Global (excluding US)", "Remote - Europe", "Munich | Remote"]:
+        assert not is_us_location(loc, True), loc
