@@ -524,11 +524,12 @@ export default function JobDetail({ id, onClose }: { id: number; onClose: () => 
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-ink/40 backdrop-blur-sm" onClick={onClose}>
-      <aside className="relative h-full w-full max-w-2xl animate-rise overflow-y-auto overscroll-contain bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <aside role="dialog" aria-modal="true" aria-label="Job details" className="relative h-full w-full max-w-2xl animate-rise overflow-y-auto overscroll-contain bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         {/* Sticky, zero height: Close stays at the top right however far the job is scrolled. */}
         <div className="sticky top-2 z-10 flex h-0 items-start justify-end">
           <button
             onClick={onClose}
+            autoFocus
             className="-mr-2 -mt-2 rounded-full bg-white/95 px-3 py-1 text-sm font-semibold text-slate-600 shadow ring-1 ring-slate-200 hover:text-slate-900"
           >
             Close ✕

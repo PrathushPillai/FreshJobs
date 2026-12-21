@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { api, type SupportTopic } from '../api'
 
 const TOPICS: { value: SupportTopic; label: string; icon: string }[] = [
@@ -17,10 +17,20 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     document.addEventListener('keydown', esc)
     return () => document.removeEventListener('keydown', esc)
   }, [onClose])
+  // Keyboard focus moves into the pop-up (it stayed on the page behind, 2026-12-20 checkup) and back when it closes.
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    box.current?.focus()
+    return () => before?.focus?.()
+  }, [])
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/60 p-0 backdrop-blur-sm sm:items-center sm:p-4" onMouseDown={onClose}>
       <div
+        ref={box}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={title}
         onMouseDown={(e) => e.stopPropagation()}
         className="max-h-[92vh] w-full max-w-lg animate-rise overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl"

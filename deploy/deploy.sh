@@ -199,6 +199,7 @@ if [ "${SKIP_UI_CHECK:-0}" != "1" ] && { [ "$scope" = "backend" ] || echo "$CHAN
   PY=backend/.venv/Scripts/python.exe; [ -x "$PY" ] || PY=backend/.venv/bin/python
   echo "== screen check (waits for the site to answer)"
   for _ in $(seq 60); do curl -fsS -o /dev/null "$SITE/api/status" && break; sleep 5; done
+  sleep 60  # let the first polls' catch-up and the first-page warm-up settle: a cold first minute is not what users see
   FRESHJOBS_CHECK_EMAIL=$(printf '%s' "$CA" | "$PY" -c "import json,sys;print(json.load(sys.stdin)['email'])") \
   FRESHJOBS_CHECK_PASSWORD=$(printf '%s' "$CA" | "$PY" -c "import json,sys;print(json.load(sys.stdin)['password'])") \
     "$PY" backend/scripts/ui_check.py --base "$SITE" || echo "!! the screen check found problems (above): look before leaving it live"

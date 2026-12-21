@@ -55,6 +55,7 @@ function PasswordInput({ value, onChange, placeholder, autoComplete, showMeter }
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           autoComplete={autoComplete}
+          aria-label={autoComplete === 'new-password' ? 'New password' : 'Password'}  // the wrapping label also holds the Show and Forgot buttons
           className={`${INPUT} pr-16`}
         />
         <button

@@ -380,7 +380,7 @@ export function RemoveJobButton({ job, compact = false, siblings = [] }: { job: 
       </button>
       {open && at && createPortal(
         // On the page itself: a card's animation (a transform) would make "fixed" relative to the card.
-        <div ref={menu} onClick={(e) => e.stopPropagation()} style={{ bottom: at.bottom, top: at.top, left: at.left }} className="fixed z-50 max-h-[80vh] w-64 overflow-y-auto rounded-2xl bg-white p-1.5 text-sm shadow-2xl ring-1 ring-slate-200">
+        <div ref={menu} role="menu" aria-label="Remove from my feed" onClick={(e) => e.stopPropagation()} style={{ bottom: at.bottom, top: at.top, left: at.left }} className="fixed z-50 max-h-[80vh] w-64 overflow-y-auto rounded-2xl bg-white p-1.5 text-sm shadow-2xl ring-1 ring-slate-200">
           <p className="px-2.5 py-1.5 text-xs font-semibold text-slate-500">Remove from my feed because…</p>
           {REMOVE_REASONS.map(([k, label]) => (
             <button
