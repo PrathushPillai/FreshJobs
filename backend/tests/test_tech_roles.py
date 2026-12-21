@@ -434,3 +434,11 @@ def test_first_live_ai_feed_audit_titles():
         assert classify(t) == "other", t
     for t in ["Data Scientist", "Cost Estimator Software Developer", "Laboratory Information Systems Analyst"]:
         assert classify(t) != "other", t
+
+
+def test_placeholder_rule_holds_after_the_description_look_and_spares_template_admins():
+    from app.pipeline.tech_roles import classify, classify_job
+    d = "Build services in Python and Java on AWS with Kubernetes."
+    assert classify_job("Software Engineer, Java (Future Opportunities)", d) == "other"
+    assert classify_job("Data Science Analyst III - DSC103 - TEMPLATE (Gabby)", d) == "other"
+    assert classify("EPIC Software Developer & Template Admin") == "tech"

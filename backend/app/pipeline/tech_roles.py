@@ -32,12 +32,14 @@ def _words(*patterns: str) -> re.Pattern:
 # Not IT whatever IT word follows: a business title before an Amazon team name ("Finance Manager, AWS
 # Infrastructure"), a medical-records coder, a creative agency's "Forward Deployed" designers (2026-12-20 checkup).
 # Checked before _TECH_FIRST.
-_NOT_TECH_FIRST = _words(
+_PLACEHOLDER = _words(
     # Not a job at all: talent-community sign-ups, general applications, ATS templates and test postings (their
     # placeholder pay, "$1/hr" or "$17-$500,000", showed in the feed; 2026-12-20 pay re-check).
     r"talent (?:community|network|pool)", r"future opportunit\w*", r"general (?:application|interest)",
-    r"template(?! (?:engineer|developer|designer|architect))", r"test (?:job|posting|requisition)", r"create your own",
+    r"(?:primary )?template(?=\s*(?:\(|$))", r"test (?:job|posting|requisition)", r"create your own",
     r"employee referrals?", r"expression of interest",
+)
+_NOT_TECH_FIRST = _words(
     r"recruit(?:er|ers|ing (?:coordinator|partner|manager|specialist|lead))", r"talent (?:acquisition|specialist|partner)",
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
@@ -319,7 +321,7 @@ def classify(title: str) -> str:
     t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", t))).strip()
     if not t:
         return "other"
-    if _NOT_TECH_FIRST.search(t):
+    if _NOT_TECH_FIRST.search(t) or _PLACEHOLDER.search(t):
         return "other"
     if _TECH_FIRST.search(t) or _CODE_TITLE.search(t):
         return "tech"
@@ -352,7 +354,7 @@ def ruled_out(title: str) -> bool:
     review that called the title IT never overrides it (2026-12-20: "CNC Programmer", "Customer Service Technician",
     "Senior Technical Recruiter" had been rescued that way)."""
     t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", (title or "").strip()))).strip()
-    if _NOT_TECH_FIRST.search(t):
+    if _NOT_TECH_FIRST.search(t) or _PLACEHOLDER.search(t):
         return True
     if _TECH_FIRST.search(t) or _CODE_TITLE.search(t) or _EDGE_FIRST.search(t):
         return False
@@ -453,7 +455,7 @@ def classify_job(title: str, description: str = "") -> str:
             len(set(m.lower() for m in _FACTORY.findall((description or "")[:3000]))) >= 2 and \
             not description_signals(description):
         return "other"
-    if label == "other" and not _NOT_TECH.search((title or "").strip()):
+    if label == "other" and not _NOT_TECH.search((title or "").strip()) and not _PLACEHOLDER.search(title or ""):
         found = description_signals(description)
         if _BUSINESS_TITLE.search(title or "") and not _BUSINESS_BUT_IT.search(title or "") and \
                 not all(found & group for group in _DATA_WORK):
