@@ -33,6 +33,11 @@ def _words(*patterns: str) -> re.Pattern:
 # Infrastructure"), a medical-records coder, a creative agency's "Forward Deployed" designers (2026-12-20 checkup).
 # Checked before _TECH_FIRST.
 _NOT_TECH_FIRST = _words(
+    # Not a job at all: talent-community sign-ups, general applications, ATS templates and test postings (their
+    # placeholder pay, "$1/hr" or "$17-$500,000", showed in the feed; 2026-12-20 pay re-check).
+    r"talent (?:community|network|pool)", r"future opportunit\w*", r"general (?:application|interest)",
+    r"template(?! (?:engineer|developer|designer|architect))", r"test (?:job|posting|requisition)", r"create your own",
+    r"employee referrals?", r"expression of interest",
     r"recruit(?:er|ers|ing (?:coordinator|partner|manager|specialist|lead))", r"talent (?:acquisition|specialist|partner)",
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"

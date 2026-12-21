@@ -414,3 +414,12 @@ def test_a_title_naming_code_work_beats_a_business_word_but_not_recruiting():
     assert classify("Food Safety Data Intelligence Data Governance Specialist") == "tech"
     for t in ["Python Recruiter", "Technical IT Recruiter", "Barista - Java House"]:
         assert classify(t) == "other", t
+
+
+def test_placeholder_postings_are_not_it_jobs():
+    from app.pipeline.tech_roles import classify
+    for t in ["Join our growing talent community by providing us your information", "Employee Referral - Future Opportunities",
+              "AMERICAS - Primary Template", "Flo's Global Application Question Test Job", "Create Your Own",
+              "General Application - Software Engineering"]:
+        assert classify(t) == "other", t
+    assert classify("Template Engineer") != "other"
