@@ -90,6 +90,12 @@ _NOT_TECH = _words(
     r"designer\s*[\[(]?\s*(?:dresses|swim\w*|knits?|wovens?|denim|footwear|apparel|handbags?|accessories|sleepwear|outerwear|menswear|womenswear|kids)",
     r"(?:dresses|swim\w*|knits?|wovens?|denim|footwear|apparel|handbags?|accessories|sleepwear|outerwear|menswear|womenswear) designer",
     r"plumbing designer", r"food (?:systems? )?(?:&\s*|and )?safety", r"fire (?:alarm |sprinkler |protection )?systems? (?:technician|tech|inspector|installer)",
+    # 2026-12-20, the first live AI feed audit: hospital ED and central-support techs, lab and environmental analysts
+    # and scientists, a collision-repair estimator, procurement engineers, lead generation.
+    r"(?:ed|er|emergency department|central (?:support|supply|sterile)|mental health|behavioral health) techs?",
+    r"(?:lab|laboratory|asbestos|materials|chemistry|chemical|environmental|spectroscopy|microbiology|qc) (?:analysts?|scientists?)",
+    r"(?:organic|inorganic|analytical) (?:spectroscopy|chemistry)", r"environmental (?:staff )?scientists?",
+    r"estimators?", r"procurement engineers?", r"lead generation",
     r"(?:customer service|ev|electric vehicle|production|construction|facilities|quality|qa|qc|manufacturing|assembly) technicians?",
     r"warehouse (?:associates?|workers?|operators?|leads?|supervisors?|managers?|clerks?|pickers?|packers?|handlers?|team members?|coordinators?)",
     r"phlebotom\w*", r"marine mammal", r"fuel systems?", r"i\s*&\s*e designer", r"design studio",

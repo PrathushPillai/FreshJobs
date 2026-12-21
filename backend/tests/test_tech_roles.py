@@ -423,3 +423,14 @@ def test_placeholder_postings_are_not_it_jobs():
               "General Application - Software Engineering"]:
         assert classify(t) == "other", t
     assert classify("Template Engineer") != "other"
+
+
+def test_first_live_ai_feed_audit_titles():
+    from app.pipeline.tech_roles import classify
+    for t in ["ED Tech - Days", "Central Support Tech- ED Mental Heath (FT Nights)", "Experienced Lab Analyst",
+              "Scientist 1 - Asbestos Analyst", "Materials Analyst", "Associate Scientist I - Organic Spectroscopy",
+              "Environmental Staff Scientist", "Senior Collision Repair Planner / Back-End Estimator (OEM Research)",
+              "Procurement Engineer Sr Stf - E5", "Lead Generation Specialist - Customer Development"]:
+        assert classify(t) == "other", t
+    for t in ["Data Scientist", "Cost Estimator Software Developer", "Laboratory Information Systems Analyst"]:
+        assert classify(t) != "other", t
