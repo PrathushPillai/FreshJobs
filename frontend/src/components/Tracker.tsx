@@ -163,6 +163,55 @@ export default function Tracker() {
   const shown = statusFilter === 'all' ? all : statusFilter === 'due' ? all.filter(isDue) : all.filter((a) => a.status === statusFilter)
   const active = all.filter((a) => ['applied', 'assessment', 'interviewing', 'offer'].includes(a.status)).length
 
+  const jobCell = (a: Application) => (
+    <>
+      <div className="font-medium">
+        {a.url ? (
+          <a href={a.url} target="_blank" rel="noreferrer" className="hover:underline">
+            {a.title}
+          </a>
+        ) : (
+          a.title
+        )}
+      </div>
+      <div className="text-xs text-slate-500">
+        {a.company}
+        {a.location && ` · ${a.location}`}
+        {a.job_closed && (
+          <span className="ml-1 text-amber-700">
+            · posting closed
+            {a.job_closed_at && ` ${new Date(a.job_closed_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}
+            {a.job_closed_at && a.applied_at && a.job_closed_at > a.applied_at && ', after you applied'}
+          </span>
+        )}
+      </div>
+    </>
+  )
+  const statusSelect = (a: Application) => (
+    <select
+      value={a.status}
+      onChange={(e) => update.mutate({ id: a.id, status: e.target.value as AppStatus })}
+      aria-label="Status"
+      className={`rounded-md border-0 py-1 pl-2 pr-6 text-xs font-medium capitalize ${STATUS_STYLES[a.status]}`}
+    >
+      {APP_STATUSES.map((s) => (
+        <option key={s} value={s}>
+          {s}
+        </option>
+      ))}
+    </select>
+  )
+  const removeButton = (a: Application) => (
+    <button
+      onClick={() => confirm(`Remove "${a.title}" at ${a.company} from your tracker?`) && remove.mutate(a.id)}
+      className="text-xs text-slate-400 hover:text-red-600"
+      title="Remove from tracker"
+      aria-label="Remove from tracker"
+    >
+      ✕
+    </button>
+  )
+
   return (
     <div className="space-y-4">
       <PageHeader icon="📋" title="Your applications">
@@ -253,7 +302,39 @@ export default function Tracker() {
       )}
 
       {shown.length > 0 && (
-        <div className="overflow-x-auto rounded-3xl bg-white shadow-sm ring-1 ring-slate-200/70">
+        // Phones: one card per application (the 7-column table was 1,057 px wide in a 343 px screen, 2026-12-20).
+        <ul className="space-y-3 sm:hidden">
+          {shown.map((a) => (
+            <li key={a.id} className="rounded-2xl bg-white p-4 text-sm shadow-sm ring-1 ring-slate-200/70">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 break-words">{jobCell(a)}</div>
+                {removeButton(a)}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+                {statusSelect(a)}
+                <span className="text-xs text-slate-600">Applied {a.applied_at ? formatDateTime(a.applied_at) : '—'}</span>
+              </div>
+              <dl className="mt-3 space-y-2">
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Follow up</dt>
+                  <dd><FollowUpCell app={a} /></dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Contact</dt>
+                  <dd><ContactCell app={a} /></dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Notes</dt>
+                  <dd><NotesCell app={a} /></dd>
+                </div>
+              </dl>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {shown.length > 0 && (
+        <div className="hidden overflow-x-auto rounded-3xl bg-white shadow-sm ring-1 ring-slate-200/70 sm:block">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>
@@ -269,41 +350,8 @@ export default function Tracker() {
             <tbody className="divide-y divide-slate-100 align-top">
               {shown.map((a) => (
                 <tr key={a.id}>
-                  <td className="px-3 py-2">
-                    <div className="font-medium">
-                      {a.url ? (
-                        <a href={a.url} target="_blank" rel="noreferrer" className="hover:underline">
-                          {a.title}
-                        </a>
-                      ) : (
-                        a.title
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      {a.company}
-                      {a.location && ` · ${a.location}`}
-                      {a.job_closed && (
-                        <span className="ml-1 text-amber-700">
-                          · posting closed
-                          {a.job_closed_at && ` ${new Date(a.job_closed_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}
-                          {a.job_closed_at && a.applied_at && a.job_closed_at > a.applied_at && ', after you applied'}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">
-                    <select
-                      value={a.status}
-                      onChange={(e) => update.mutate({ id: a.id, status: e.target.value as AppStatus })}
-                      className={`rounded-md border-0 py-1 pl-2 pr-6 text-xs font-medium capitalize ${STATUS_STYLES[a.status]}`}
-                    >
-                      {APP_STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
+                  <td className="px-3 py-2">{jobCell(a)}</td>
+                  <td className="px-3 py-2">{statusSelect(a)}</td>
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-600">{a.applied_at ? formatDateTime(a.applied_at) : '—'}</td>
                   <td className="px-3 py-2">
                     <FollowUpCell app={a} />
@@ -314,15 +362,7 @@ export default function Tracker() {
                   <td className="w-full px-3 py-2">
                     <NotesCell app={a} />
                   </td>
-                  <td className="px-3 py-2">
-                    <button
-                      onClick={() => confirm(`Remove "${a.title}" at ${a.company} from your tracker?`) && remove.mutate(a.id)}
-                      className="text-xs text-slate-400 hover:text-red-600"
-                      title="Remove from tracker"
-                    >
-                      ✕
-                    </button>
-                  </td>
+                  <td className="px-3 py-2">{removeButton(a)}</td>
                 </tr>
               ))}
             </tbody>

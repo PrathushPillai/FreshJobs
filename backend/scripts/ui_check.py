@@ -77,7 +77,7 @@ class Page:
     async def click_text(self, text, scope="body"):
         return await self.js(f"""(() => {{ const t = {json.dumps(text)};
           const roots = [...document.querySelectorAll({json.dumps(scope)})]; const el = roots.flatMap(r => [...r.querySelectorAll('button, a, [role=tab]')])
-            .find(e => {{ const x = (e.innerText || '').trim(); return (x.startsWith(t) || x.endsWith(t)) && e.offsetParent !== null }});
+            .find(e => {{ const x = (e.innerText || '').trim(); return (x.startsWith(t) || x.endsWith(t) || x.split(String.fromCharCode(10)).map(y => y.trim()).includes(t)) && e.offsetParent !== null }});
           if (el) {{ el.click(); return true }} return false }})()""")
 
 
