@@ -65,3 +65,17 @@ def test_peopleadmin_sites_are_detected():
     assert detect("https://utah.peopleadmin.com/postings/213084") == "utah.peopleadmin.com"
     assert detect_board("https://jobs-ua.peopleadmin.com/postings/1") == ("peopleadmin", "jobs-ua.peopleadmin.com")
     assert detect("https://example.com/postings/1") is None
+
+
+@respx.mock
+def test_a_board_check_counts_campus_postings_as_us(monkeypatch):
+    from app.pipeline.board_lists import vet
+    monkeypatch.setattr(peopleadmin, "_PACE", peopleadmin.http_util.Spacer(0))
+    feed = FEED.replace("<pa:location>Salt Lake City, UT</pa:location>", "<pa:location>Campus</pa:location>")
+    respx.get("https://utah.peopleadmin.com/postings/search.atom").mock(return_value=httpx.Response(200, text=feed))
+
+    async def go():
+        async with httpx.AsyncClient() as client:
+            return await vet(client, "peopleadmin", "utah.peopleadmin.com")
+    seen, us, it = asyncio.run(go())
+    assert (seen, us) == (3, 3) and it >= 2

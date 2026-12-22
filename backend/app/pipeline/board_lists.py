@@ -205,7 +205,12 @@ async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int,
             places = [(" | ".join(j.locations), j.remote, j.title) for j in jobs]
     except Exception:  # noqa: BLE001 - any failure means "not a board we can use"
         return None
-    if places and not any(text for text, _remote, _title in places):
+    if ats == "peopleadmin":
+        # US colleges' sites, whose feeds often place a job only on "Campus" (2026-12-21): a job counts as US
+        # unless its place is a real place abroad.
+        us = [title for text, remote, title in places
+              if "," not in text or is_us_location(text, remote)]
+    elif places and not any(text for text, _remote, _title in places):
         # A list with no places at all can't say which jobs are in the US. Only Avature's search pages are judged
         # by their titles alone (places are on the job pages, which a check never reads: St. Jude's 219 read
         # "0 US"); elsewhere a place-less list is no evidence (2026-12-13: Bull's French SuccessFactors site,
