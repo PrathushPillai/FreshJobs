@@ -1099,6 +1099,13 @@ export const STATUS_STYLES: Record<AppStatus, string> = {
   ghosted: 'bg-slate-200 text-slate-600',
 }
 
+// Job boards whose terms ask for a link back to them (2026-12-21): the job panel links the source name.
+export const SOURCE_LINKS: Record<string, string> = {
+  himalayas: 'https://himalayas.app',
+  jobicy: 'https://jobicy.com',
+  remotive: 'https://remotive.com',
+}
+
 export const SOURCE_LABELS: Record<string, string> = {
   greenhouse: 'Greenhouse',
   lever: 'Lever',
@@ -1127,6 +1134,10 @@ export const SOURCE_LABELS: Record<string, string> = {
   workable_search: 'Workable job search',
   remotive: 'Remotive',
   remoteok: 'RemoteOK',
+  himalayas: 'Himalayas',
+  jobicy: 'Jobicy',
+  ukg: 'UKG Pro Recruiting',
+  peopleadmin: 'PeopleAdmin (university jobs)',
   adzuna: 'Adzuna',
   jsearch: 'Google Jobs',
   adp: 'ADP',

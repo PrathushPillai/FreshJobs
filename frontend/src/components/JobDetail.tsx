@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
-import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, type PayLevels, LEVEL_NAMES, postedText, payVsH1b, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
+import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, type PayLevels, LEVEL_NAMES, postedText, payVsH1b, SOURCE_LABELS, SOURCE_LINKS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
 import { CompanyReport } from './CompanyReport'
 import { noteApplyClick } from '../applyWatch'
@@ -482,7 +482,15 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
               </>
             )}
             <dt className="text-slate-500">Source</dt>
-            <dd>{SOURCE_LABELS[j.source] ?? j.source}</dd>
+            <dd>
+              {SOURCE_LINKS[j.source] ? (
+                <a href={SOURCE_LINKS[j.source]} target="_blank" rel="noreferrer" className="text-brand-700 underline">
+                  {SOURCE_LABELS[j.source] ?? j.source}
+                </a>
+              ) : (
+                SOURCE_LABELS[j.source] ?? j.source
+              )}
+            </dd>
             <dt className="text-slate-500">History</dt>
             <dd>{j.events.map((e) => `${e.kind} ${timeAgo(e.at)}`).join(' → ')}</dd>
           </dl>

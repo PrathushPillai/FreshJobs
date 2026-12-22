@@ -560,6 +560,12 @@
 - name: Remote OK
   ats: remoteok
   slug: all
+- name: Himalayas
+  ats: himalayas
+  slug: country=US
+- name: Jobicy
+  ats: jobicy
+  slug: geo=usa
 - name: Adzuna
   ats: adzuna
   slug: category=it-jobs
