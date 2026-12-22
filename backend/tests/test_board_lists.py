@@ -268,6 +268,7 @@ def test_test_and_sandbox_boards_are_never_added():
     assert not is_test_board("greenhouse", "testrail")
     assert not is_test_board("rippling", "latentai-careers")
     assert not is_test_board("paylocity", "c1f736ba-2df6-4f47-95f4-117e45c82e0d")
+    assert not is_test_board("ukg", "recruiting.ultipro.com/ACA1001/41d54527-f11d-4be9-8896-86dc27e2f71c")
 
 
 @pytest.mark.asyncio

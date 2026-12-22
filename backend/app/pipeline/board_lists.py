@@ -255,10 +255,10 @@ _GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 def is_test_board(ats: str, slug: str, name: str = "") -> bool:
     """A sandbox, test or demo board, or a slug with a GUID glued on (a copy an ATS made for testing). Paylocity and
-    ADP boards are GUIDs by design."""
+    ADP boards are GUIDs by design, and so are UKG's (`{host}/{tenant}/{board guid}`)."""
     if _TEST_BOARD.search(slug.replace("_", "-")) or _TEST_BOARD.search(name or ""):
         return True
-    return ats not in ("paylocity", "adp") and bool(_GUID.search(slug))
+    return ats not in ("paylocity", "adp", "ukg") and bool(_GUID.search(slug))
 
 
 async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = None, dry_run: bool = False,
