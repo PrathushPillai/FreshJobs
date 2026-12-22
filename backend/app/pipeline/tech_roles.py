@@ -44,7 +44,11 @@ _NOT_TECH_FIRST = _words(
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
-    r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))",
+    r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))")
+
+# Never rescued by a description either: medical coders, teaching posts and student jobs name the tools they use.
+_NEVER_RESCUED = _words(
+    r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?",
     # 2026-12-21, university job sites (PeopleAdmin): teaching posts and student work-study jobs are not IT jobs
     # for a job seeker, whatever subject they name ("Adjunct Faculty, Cybersecurity", "NFWS - OIT Service Desk").
     r"(?:assistant |associate |visiting |clinical |research )?professors?(?: of practice)?", r"adjunct",
@@ -327,7 +331,7 @@ def classify(title: str) -> str:
     t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", t))).strip()
     if not t:
         return "other"
-    if _NOT_TECH_FIRST.search(t) or _PLACEHOLDER.search(t):
+    if _NOT_TECH_FIRST.search(t) or _NEVER_RESCUED.search(t) or _PLACEHOLDER.search(t):
         return "other"
     if _TECH_FIRST.search(t) or _CODE_TITLE.search(t):
         return "tech"
@@ -360,7 +364,7 @@ def ruled_out(title: str) -> bool:
     review that called the title IT never overrides it (2026-12-20: "CNC Programmer", "Customer Service Technician",
     "Senior Technical Recruiter" had been rescued that way)."""
     t = _CYPRESS_PLACE.sub("Place-City", _CLOUD_CITY.sub("Saint-City", _STORE_TAIL.sub("", (title or "").strip()))).strip()
-    if _NOT_TECH_FIRST.search(t) or _PLACEHOLDER.search(t):
+    if _NOT_TECH_FIRST.search(t) or _NEVER_RESCUED.search(t) or _PLACEHOLDER.search(t):
         return True
     if _TECH_FIRST.search(t) or _CODE_TITLE.search(t) or _EDGE_FIRST.search(t):
         return False
@@ -461,7 +465,8 @@ def classify_job(title: str, description: str = "") -> str:
             len(set(m.lower() for m in _FACTORY.findall((description or "")[:3000]))) >= 2 and \
             not description_signals(description):
         return "other"
-    if label == "other" and not _NOT_TECH.search((title or "").strip()) and not _PLACEHOLDER.search(title or ""):
+    if label == "other" and not _NOT_TECH.search((title or "").strip()) and not _PLACEHOLDER.search(title or "") \
+            and not _NEVER_RESCUED.search(title or ""):  # recruiters, coders, teaching posts
         found = description_signals(description)
         if _BUSINESS_TITLE.search(title or "") and not _BUSINESS_BUT_IT.search(title or "") and \
                 not all(found & group for group in _DATA_WORK):

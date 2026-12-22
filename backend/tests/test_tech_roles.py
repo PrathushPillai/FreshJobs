@@ -458,3 +458,10 @@ def test_university_teaching_posts_and_work_study_jobs_are_not_it():
     for t in ("Student Information Systems Analyst", "Faculty Systems Administrator", "Registrar Senior Systems Analyst",
               "Computer Programming Instructor", "Student Intern - Data Scientist/Engineering"):
         assert classify(t) != "other", t
+
+
+def test_teaching_posts_are_not_rescued_by_a_technical_description():
+    from app.pipeline.tech_roles import classify_job
+    text = "Teach courses in Python, SQL, machine learning and cloud computing; supervise AWS and Kubernetes labs."
+    assert classify_job("Assistant Professor - AI in Agriculture", text) == "other"
+    assert classify_job("NFWS - OIT Service Desk", text) == "other"
