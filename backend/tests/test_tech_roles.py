@@ -80,7 +80,7 @@ def test_the_description_rescues_a_vague_title_but_not_a_lone_tool():
 
 
 @pytest.mark.parametrize("title", [
-    "Pharmacy Tech", "Pharmacy Technician / Pharm Tech Apprenticeship", "Surgical Tech", "Patient Care Tech", "CT/X-ray Tech Nights Willis ED", "PRN CT Tech Willis ED",
+    "Pharmacy Tech", "Pharmacy Technician / Pharm Tech Apprenticeship", "Event Programming Associate", "Surgical Tech", "Patient Care Tech", "CT/X-ray Tech Nights Willis ED", "PRN CT Tech Willis ED",
     "Mammography Tech - PRN, Woodlands & Spring CCC", "Respiratory Tech Graduate", "Nurse Tech Emergency Department",
     "Central Monitoring Tech", "Lab Tech", "Sterile Processing Tech", "EKG Tech", "Ultrasound Tech", "HVAC Tech",
     "OR Tech", "Dialysis Tech II",
