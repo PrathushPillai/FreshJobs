@@ -60,6 +60,8 @@ def test_brassring_detects_a_site_from_its_links():
         "krb-sjobs.brassring.com|25678|5275"
     assert detect("https://example.com/careers") is None
     assert site_name(_home(3)) == "Walgreens"
+    blank = _home(3).replace('Walgreens', '')
+    assert site_name("<title>Search Jobs at | GardaWorld</title>" + blank) == "GardaWorld"
 
 
 def test_a_jobs_place_comes_from_a_field_with_a_comma_not_the_clients_name():

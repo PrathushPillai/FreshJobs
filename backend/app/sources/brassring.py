@@ -97,10 +97,14 @@ def site_settings(page: str) -> dict:
 def site_name(page: str) -> str:
     """The client's own name, for naming a new board."""
     try:
-        data = site_settings(page)["data"]
+        name = (site_settings(page)["data"].get("TalentSuiteClientName") or "").strip()
     except ValueError:
-        return ""
-    return (data.get("TalentSuiteClientName") or "").strip()
+        name = ""
+    if not name:  # the page title: "Search Jobs at | GardaWorld"
+        m = re.search(r"<title[^>]*>([^<]*)</title>", page or "")
+        if m and "|" in m.group(1):
+            name = htmllib.unescape(m.group(1).rsplit("|", 1)[1]).strip()
+    return name
 
 
 def _place(value: str) -> str:
