@@ -123,25 +123,65 @@ def _date(value: str) -> datetime | None:
     return datetime(d.year, d.month, d.day, 12, tzinfo=timezone.utc)
 
 
-def job_from(raw: dict, place_fields: list[str]) -> NormalizedJob | None:
+def _text(value: str) -> str:
+    return re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", value or ""))).strip()
+
+
+def _join_place(values: list[str]) -> str:
+    """A client's separate place fields as one "City, Region" place: ["California", "Adelanto"] ->
+    "Adelanto, California" (a value that names only a state or country goes last)."""
+    cities, regions = [], []
+    for v in values:
+        places = parse_locations(v)
+        (regions if places and all(p.city is None for p in places) else cities).append(v)
+    return ", ".join(cities + regions)
+
+
+def job_from(raw: dict, layout: dict | list) -> NormalizedJob | None:
+    """One listed job. `layout` (from `_layout`) names the client's own fields: the title it shows (Deltek's
+    formtext4 "Partner Support Services Specialist", not the internal jobtitle "Mgr, Support Services"), its
+    description and its place fields."""
+    if isinstance(layout, list):
+        layout = {"place_fields": layout}
     fields = {(q.get("QuestionName") or "").lower(): (q.get("Value") or "") for q in raw.get("Questions") or []}
-    rid, title = fields.get("reqid", "").strip(), htmllib.unescape(fields.get("jobtitle", "")).strip()
+    rid = fields.get("reqid", "").strip()
+    title = _text(fields.get(layout.get("title") or "", "")) or _text(fields.get("jobtitle", ""))
     if not rid or not title:
         return None
     places = []
-    for name in place_fields + sorted(k for k in fields if k.startswith("formtext") and k not in place_fields):
-        value = _place(htmllib.unescape(re.sub(r"<[^>]+>", " ", fields.get(name, ""))))
-        # a comma: "City, ST"; a bare word is more often the client's name ("Walgreens" parses as a city)
-        if value and "," in value and len(value) < 200 and parse_locations(value):
-            places.append(value)
-            break
+    location_fields = [f for f in layout.get("location_fields") or [] if _text(fields.get(f, ""))]
+    if location_fields:
+        joined = _place(_join_place([_text(fields[f]) for f in location_fields]))
+        if joined and len(joined) < 200 and parse_locations(joined):
+            places.append(joined)
+    if not places:
+        place_fields = layout.get("place_fields") or []
+        for name in place_fields + sorted(k for k in fields if k.startswith("formtext") and k not in place_fields):
+            if name in (layout.get("title"), layout.get("summary")):
+                continue
+            value = _place(_text(fields.get(name, "")))
+            # a comma: "City, ST"; a bare word is more often the client's name ("Walgreens" parses as a city)
+            if value and "," in value and len(value) < 200 and parse_locations(value):
+                places.append(value)
+                break
     text = " ".join([title] + places).lower()
+    summary = fields.get(layout.get("summary") or "", "") or fields.get("jobdescription") or ""
     return NormalizedJob(
         external_id=rid, title=title, url=raw.get("Link") or "",
         locations=places, remote="remote" in text,
-        description=html_to_text(fields.get("jobdescription") or ""),
+        description=html_to_text(summary),
         posted_at=_date(fields.get("lastupdated", "")),
     )
+
+
+def _layout(data: dict) -> dict:
+    shown = data.get("JobFieldsToDisplay") or {}
+    title = shown.get("JobTitle")
+    summary = shown.get("Summary")
+    locs = [f.strip().lower() for f in (data.get("LocationCustomSolrFields") or "").split(",") if f.strip()]
+    return {"title": title.lower() if isinstance(title, str) else "",
+            "summary": summary.lower() if isinstance(summary, str) else "",
+            "location_fields": locs, "place_fields": _place_fields(data)}
 
 
 def _place_fields(data: dict) -> list[str]:
@@ -182,7 +222,10 @@ class BrassRingAdapter(Adapter):
         resp.raise_for_status()
         s = site_settings(resp.text)
         data = s["data"]
-        place_fields = _place_fields(data)
+        layout = _layout(data)
+        # The site's default country: 223 is the United States (Walgreens', Boston Children's). Boston Children's
+        # list carries no place at all, so its jobs would never reach the US feed.
+        us_site = str((data.get("ClientSettings") or {}).get("DefCountryId") or "") == "223"
         base = {"partnerId": partner, "siteId": site, "keyword": "", "location": "",
                 "keywordCustomSolrFields": data.get("KeywordCustomSolrFields") or "",
                 "locationCustomSolrFields": data.get("LocationCustomSolrFields") or "",
@@ -224,7 +267,7 @@ class BrassRingAdapter(Adapter):
             rows = ((answer.get("Jobs") or {}).get("Job")) or []
             new_here = False
             for raw in rows:
-                job = job_from(raw, place_fields)
+                job = job_from(raw, layout)
                 if not job:
                     continue
                 if job.external_id not in ids:
@@ -232,6 +275,8 @@ class BrassRingAdapter(Adapter):
                     if seen_before is None or job.external_id not in seen_before:
                         new_here = True
                 if classify(job.title) != "other":
+                    if not job.locations and us_site:
+                        job.locations = ["United States"]
                     jobs.setdefault(job.external_id, job)
             if not rows or len(ids) >= total or page * PAGE_SIZE >= total:
                 finished = True

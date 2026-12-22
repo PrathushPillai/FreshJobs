@@ -125,3 +125,35 @@ def test_a_page_without_the_search_settings_is_not_a_board(monkeypatch):
         assert "not a BrassRing" in str(e)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_a_clients_own_title_description_and_place_fields_are_used():
+    raw = {"Questions": [{"QuestionName": k, "Value": v} for k, v in {
+        "reqid": "9", "jobtitle": "Mgr, Support Services", "formtext4": "Partner Support Services Specialist",
+        "formtext5": "<p>Help partners with Deltek software every day.</p>", "formtext1": "US (Remote) "}.items()],
+        "Link": "https://sjobs.brassring.com/x"}
+    layout = brassring._layout({"JobFieldsToDisplay": {"JobTitle": "formtext4", "Summary": "formtext5",
+                                                       "Position3": ["formtext1", "autoreq"]},
+                                "LocationCustomSolrFields": "Location,FORMTEXT1"})
+    job = job_from(raw, layout)
+    assert job.title == "Partner Support Services Specialist"
+    assert "Deltek software" in job.description
+    assert job.locations == ["US (Remote)"] and job.remote
+    # a state field and a city field: the city first
+    raw2 = {"Questions": [{"QuestionName": k, "Value": v} for k, v in {
+        "reqid": "10", "jobtitle": "Technician III", "formtext8": "Database Administrator",
+        "formtext4": "California ", "formtext5": "Poway "}.items()]}
+    layout2 = brassring._layout({"JobFieldsToDisplay": {"JobTitle": "formtext8"},
+                                 "LocationCustomSolrFields": "FORMTEXT4,FORMTEXT5"})
+    assert job_from(raw2, layout2).locations == ["Poway, California"]
+
+
+@respx.mock
+def test_a_job_with_no_place_on_a_us_site_is_in_the_united_states(monkeypatch):
+    _reset(monkeypatch)
+    home = _home(1).replace(html.escape('"TalentSuiteClientName"'),
+                            html.escape('"ClientSettings": {"DefCountryId": "223"}, "TalentSuiteClientName"'))
+    respx.get(HOME).respond(200, text=home)
+    respx.post(FIRST).respond(200, json=_page([_job("1", "Data Engineer", place="")], 1))
+    jobs = _run(full=True)
+    assert jobs[0].locations == ["United States"]
