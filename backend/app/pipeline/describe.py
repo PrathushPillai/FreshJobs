@@ -72,6 +72,10 @@ async def fetch_description(client: httpx.AsyncClient, url: str, pay: dict | Non
             from app.sources.base import NormalizedJob
             from app.sources.jazzhr import page_details
             return page_details(NormalizedJob(external_id="", title="", url=url), r.text).description or None
+        if "OpportunityDetail" in url:  # UKG Pro Recruiting job pages (2026-12-21)
+            from app.sources.ukg import detail_data
+            if data := detail_data(r.text):
+                return html_to_text(data.get("Description") or "") or None
         if phenom.PAGE_MARKER.search(r.text):
             job = ((phenom.ddo(r.text).get("jobDetail") or {}).get("data") or {}).get("job") or {}
             return html_to_text(job.get("description") or "") or None
