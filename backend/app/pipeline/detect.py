@@ -23,7 +23,7 @@ _NOT_A_BOARD = {"www", "app", "api", "help", "support", "status", "blog", "marke
 # Adapters for careers-site platforms that carry their own detection: `detect(url) -> slug | None` for their
 # URLs, and `PAGE_MARKER` + `slug_from_page(url, html)` for a careers page built on them. The ATS name is the
 # module name. Imported lazily (adapters may import this module).
-PLUGIN_SOURCES = ("phenom", "jibe", "radancy", "avature", "taleo", "ukg", "paycom", "dayforce", "adp", "paylocity",
+PLUGIN_SOURCES = ("phenom", "jibe", "radancy", "avature", "taleo", "ukg", "brassring", "paycom", "dayforce", "adp", "paylocity",
                   "jobdiva", "jobvite", "zoho", "manatal", "bullhorn", "comeet", "jobscore", "teamtailor",
                   "applicantpro", "peopleadmin")
 _plugin_modules: list | None = None

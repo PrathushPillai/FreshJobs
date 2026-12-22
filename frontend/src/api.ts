@@ -1137,6 +1137,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   himalayas: 'Himalayas',
   jobicy: 'Jobicy',
   ukg: 'UKG Pro Recruiting',
+  brassring: 'BrassRing',
   peopleadmin: 'PeopleAdmin (university jobs)',
   adzuna: 'Adzuna',
   jsearch: 'Google Jobs',

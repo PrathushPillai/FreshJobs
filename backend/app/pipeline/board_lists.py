@@ -58,7 +58,7 @@ SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", 
              "teamtailor",
              # 2026-12-20: one JSON list per ApplicantPro site (plus its /jobs/ page once for the domain id)
              "applicantpro",
-             "ukg",
+             "ukg", "brassring",
              "peopleadmin",
              # 2026-12-12: Comeet answers every position in one list request (details only for unknown ids)
              "comeet")

@@ -15,6 +15,7 @@ from app.sources.teamtailor import TeamtailorAdapter
 from app.sources.applicantpro import ApplicantProAdapter
 from app.sources.jobscore import JobScoreAdapter
 from app.sources.ukg import UKGAdapter
+from app.sources.brassring import BrassRingAdapter
 from app.sources.peopleadmin import PeopleAdminAdapter
 from app.sources.himalayas import HimalayasAdapter
 from app.sources.jobicy import JobicyAdapter
@@ -95,6 +96,7 @@ ADAPTERS: dict[str, Adapter] = {
         ComeetAdapter(),  # Comeet careers widgets (Nimble...), via the public careers API and the page's token
         JobScoreAdapter(),  # careers.jobscore.com boards, one JSON feed each (2026-12-19)
         UKGAdapter(),  # UKG Pro Recruiting (UltiPro) boards; robots.txt disallows the list, read at the user's choice (2026-12-21)
+        BrassRingAdapter(),  # Kenexa BrassRing Talent Gateway sites (2026-12-22): 50 jobs with descriptions a request
         PeopleAdminAdapter(),  # universities' PeopleAdmin sites, one Atom feed each; robots.txt disallows, read at the user's choice (2026-12-21)
         HimalayasAdapter(),  # himalayas.app remote jobs open to the US (aggregator; terms allow the public API, credit it) (2026-12-21)
         JobicyAdapter(),  # jobicy.com remote jobs open to the US (aggregator; terms allow storing with credit) (2026-12-21)
