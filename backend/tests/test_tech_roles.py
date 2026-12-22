@@ -456,7 +456,7 @@ def test_university_teaching_posts_and_work_study_jobs_are_not_it():
               "OIT Student Desktop Technician Assistant", "Lecturer in Data Science", "Work Study - Tech Psychology"):
         assert classify(t) == "other", t
     for t in ("Student Information Systems Analyst", "Faculty Systems Administrator", "Registrar Senior Systems Analyst",
-              "Computer Programming Instructor", "Student Intern - Data Scientist/Engineering"):
+              "Computer Programming Instructor", "Student Intern - Data Scientist/Engineering", "Student Signal and Power Integrity Engineer"):
         assert classify(t) != "other", t
 
 
@@ -465,3 +465,4 @@ def test_teaching_posts_are_not_rescued_by_a_technical_description():
     text = "Teach courses in Python, SQL, machine learning and cloud computing; supervise AWS and Kubernetes labs."
     assert classify_job("Assistant Professor - AI in Agriculture", text) == "other"
     assert classify_job("NFWS - OIT Service Desk", text) == "other"
+    assert classify_job("Student Researcher, BS/MS, Winter-Summer 2027", text) != "other"  # open to any student

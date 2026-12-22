@@ -53,8 +53,10 @@ _NEVER_RESCUED = _words(
     # for a job seeker, whatever subject they name ("Adjunct Faculty, Cybersecurity", "NFWS - OIT Service Desk").
     r"(?:assistant |associate |visiting |clinical |research )?professors?(?: of practice)?", r"adjunct",
     r"faculty(?! (?:systems?|it|technology|technologies|support|computing|services|affairs systems))", r"lecturers?", r"n?fws", r"work[- ]?study",
+    # on-campus jobs for the university's own students; "Student Researcher" or "Student ... Engineer" roles
+    # open to any student stay (the dry run of 2026-12-21 would have hidden them)
     r"student (?:assistant|worker|employee|tech|technician|help|desktop|classroom|lab|staff)s?",
-    r"^student\b(?! (?:information|success|financial|records?|systems?|interns?|internship|co-?op))")
+    r"federal work[- ]study", r"(?:undergraduate|graduate) student (?:staff|assistant|worker|employee)s?")
 
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      # 2026-12-20 checkup: IT titles the rules hid.
