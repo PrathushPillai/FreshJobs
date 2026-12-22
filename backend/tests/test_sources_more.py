@@ -219,7 +219,14 @@ async def test_workday_keeps_the_pages_it_read_when_rate_limited_part_way(monkey
     async def no_wait(seconds):
         waits.append(seconds)
 
-    monkeypatch.setattr(http_util.asyncio, "sleep", no_wait)
+    clock = [1_000_000.0]  # the Spacer's clock moves with each skipped sleep, so it never spins
+    monkeypatch.setattr(http_util, "_now", lambda: clock[0])
+
+    async def _tick(seconds, _inner=no_wait):
+        clock[0] += max(seconds, 0)
+        await _inner(seconds)
+
+    monkeypatch.setattr(http_util.asyncio, "sleep", _tick)
     monkeypatch.setattr(workday, "_PAUSE", http_util.Spacer(0.0))
     postings = [wd_posting(i) for i in range(60)]
     handler, calls = wd_pages(postings)
@@ -581,7 +588,14 @@ async def test_workday_429_pauses_every_workday_board(monkeypatch):
     async def no_wait(seconds):
         waits.append(seconds)
 
-    monkeypatch.setattr(http_util.asyncio, "sleep", no_wait)
+    clock = [1_000_000.0]  # the Spacer's clock moves with each skipped sleep, so it never spins
+    monkeypatch.setattr(http_util, "_now", lambda: clock[0])
+
+    async def _tick(seconds, _inner=no_wait):
+        clock[0] += max(seconds, 0)
+        await _inner(seconds)
+
+    monkeypatch.setattr(http_util.asyncio, "sleep", _tick)
     monkeypatch.setattr(workday, "_PAUSE", http_util.Spacer(0.0))
     respx.post(f"{WD_API}/jobs").mock(return_value=httpx.Response(429, text="slow down"))
     async with httpx.AsyncClient() as client:
@@ -602,7 +616,14 @@ async def test_workday_comes_back_gently_after_a_429(monkeypatch):
     async def no_wait(seconds):
         pass
 
-    monkeypatch.setattr(http_util.asyncio, "sleep", no_wait)
+    clock = [1_000_000.0]  # the Spacer's clock moves with each skipped sleep, so it never spins
+    monkeypatch.setattr(http_util, "_now", lambda: clock[0])
+
+    async def _tick(seconds, _inner=no_wait):
+        clock[0] += max(seconds, 0)
+        await _inner(seconds)
+
+    monkeypatch.setattr(http_util.asyncio, "sleep", _tick)
     monkeypatch.setattr(workday, "_PAUSE", http_util.Spacer(0.0))
     monkeypatch.setattr(workday, "_gentle", {"left": 0})
     monkeypatch.setattr(workday, "GENTLE_SUCCESSES", 3)

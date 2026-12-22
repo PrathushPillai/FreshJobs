@@ -105,3 +105,4 @@ def _no_mail_domain_lookup(request, monkeypatch):
     from app import auth
 
     monkeypatch.setattr(auth, "domain_takes_mail", lambda email: True)
+

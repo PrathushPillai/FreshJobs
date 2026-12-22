@@ -23,3 +23,4 @@ cloudflare-verified-bot-application.md
 
 # web-push signing key (private; made by app/webpush.py next to the database)
 vapid.json
+scripts/.test_times.json

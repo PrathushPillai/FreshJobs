@@ -117,6 +117,11 @@ async def post(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
     return await request(client, "POST", url, **kwargs)
 
 
+def _now() -> float:
+    """The Spacer's clock; tests that skip its sleeps move it forward instead of waiting out a pause."""
+    return time.monotonic()
+
+
 class Spacer:
     """Spaces one platform's requests at least `seconds` apart, and holds them all during a pause (after a 429).
 
@@ -133,7 +138,7 @@ class Spacer:
 
     def pause(self, seconds: float) -> None:
         """Send nothing for `seconds` (a 429 from a platform that blocks a whole address for a while)."""
-        self._paused_until = max(self._paused_until, time.monotonic() + seconds)
+        self._paused_until = max(self._paused_until, _now() + seconds)
 
     async def wait(self) -> None:
         loop = id(asyncio.get_running_loop())
@@ -144,9 +149,9 @@ class Spacer:
         async with lock:
             # Checked again after each sleep: a pause (or a slower pace) set meanwhile, by a 429 to the request
             # before, holds this one too. Before 2026-12-02 it went out anyway, so Workable's refusals came in pairs.
-            while (wait := max(self._last + self.seconds, self._paused_until) - time.monotonic()) > 0:
+            while (wait := max(self._last + self.seconds, self._paused_until) - _now()) > 0:
                 await asyncio.sleep(wait)
-            self._last = time.monotonic()
+            self._last = _now()
 
 
 def bot_user_agent() -> str:

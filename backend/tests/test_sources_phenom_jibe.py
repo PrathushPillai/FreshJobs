@@ -22,7 +22,14 @@ def no_sleep(monkeypatch):
     async def instant(_seconds):
         return None
 
-    monkeypatch.setattr(http_util.asyncio, "sleep", instant)
+    clock = [1_000_000.0]  # the Spacer's clock moves with each skipped sleep, so it never spins
+    monkeypatch.setattr(http_util, "_now", lambda: clock[0])
+
+    async def _tick(seconds, _inner=instant):
+        clock[0] += max(seconds, 0)
+        await _inner(seconds)
+
+    monkeypatch.setattr(http_util.asyncio, "sleep", _tick)
 
 
 @pytest.fixture(autouse=True)
