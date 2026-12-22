@@ -466,3 +466,14 @@ def test_teaching_posts_are_not_rescued_by_a_technical_description():
     assert classify_job("Assistant Professor - AI in Agriculture", text) == "other"
     assert classify_job("NFWS - OIT Service Desk", text) == "other"
     assert classify_job("Student Researcher, BS/MS, Winter-Summer 2027", text) != "other"  # open to any student
+
+
+def test_a_discipline_in_brackets_after_engineer_is_not_it():
+    # 2026-12-22, NY State Jobs writes the discipline after the title.
+    for t in ("Professional Engineer 1 (Civil/Transportation) - (NY HELPS) - Region 8",
+              "Assistant Engineer (Mechanical) (NY HELPS) - VID 230647", "Assistant Engineer (Civil/Structural)",
+              "Plant Utilities Engineer 1 (NY HELPS)", "Health Systems Specialist 1 (Funeral Directing)"):
+        assert classify(t) == "other", t
+    for t in ("Software Engineer (Backend)", "Engineer (Software)", "Senior Software Engineer II (Mechanical Simulation)",
+              "Professional Engineer 1 (Electrical) (NY HELPS)"):
+        assert classify(t) != "other", t

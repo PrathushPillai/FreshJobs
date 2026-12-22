@@ -1136,6 +1136,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   remoteok: 'RemoteOK',
   himalayas: 'Himalayas',
   jobicy: 'Jobicy',
+  nystatejobs: 'NY State Jobs',
   ukg: 'UKG Pro Recruiting',
   brassring: 'BrassRing',
   peopleadmin: 'PeopleAdmin (university jobs)',

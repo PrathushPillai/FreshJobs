@@ -109,7 +109,7 @@ _NOT_TECH = _words(
     r"(?:ed|er|emergency department|central (?:support|supply|sterile)|mental health|behavioral health) techs?",
     r"(?:lab|laboratory|asbestos|materials|chemistry|chemical|environmental|spectroscopy|microbiology|qc) (?:analysts?|scientists?)",
     r"(?:organic|inorganic|analytical) (?:spectroscopy|chemistry)", r"environmental (?:staff )?scientists?",
-    r"estimators?", r"procurement engineers?", r"lead generation", r"(?<!systems )(?<!digital )(?<!technical )librarians?",
+    r"estimators?", r"procurement engineers?", r"lead generation", r"funeral", r"(?<!systems )(?<!digital )(?<!technical )librarians?",
     r"(?:customer service|ev|electric vehicle|production|construction|facilities|quality|qa|qc|manufacturing|assembly) technicians?",
     r"warehouse (?:associates?|workers?|operators?|leads?|supervisors?|managers?|clerks?|pickers?|packers?|handlers?|team members?|coordinators?)",
     r"phlebotom\w*", r"marine mammal", r"fuel systems?", r"i\s*&\s*e designer", r"design studio",
@@ -295,6 +295,12 @@ _NON_IT_KIND = _words(
     r"(?:project|landscape|licensed|registered|design) architect", r"technical (?:recruiter|sales|trainer)",
     r"engineering (?:technician|intern|aide|assistant|operations technician)", r"(?:mechanical|civil|"
     r"electrical|chemical|industrial) engineering", r"quantity surveyor",
+    # 2026-12-22, NY State Jobs: the discipline written in brackets after the title ("Professional Engineer 1
+    # (Civil/Transportation)", "Assistant Engineer (Mechanical)"), and plant utilities engineers (boiler plants).
+    r"(?:engineer\w*|architect|designer)(?:\s+(?:\d|[ivx]+|trainee|senior|junior|assistant))*\s*\(\s*(?:civil|structural|"
+    r"mechanical|construction|transportation|environmental|geotechnical|sanitary|highway|bridge|traffic|hydraulic|"
+    r"materials|hvac|plumbing)\b",
+    r"utilities engineer\w*",
 )
 
 # Could be IT, and dropping a real IT job is the worse mistake: kept as "edge".

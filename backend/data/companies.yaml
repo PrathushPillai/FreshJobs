@@ -566,6 +566,9 @@
 - name: Jobicy
   ats: jobicy
   slug: geo=usa
+- name: NY State Jobs
+  ats: nystatejobs
+  slug: statejobs.ny.gov
 - name: Adzuna
   ats: adzuna
   slug: category=it-jobs
