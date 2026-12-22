@@ -15,6 +15,7 @@ IT only: titles `tech_roles.classify` calls "other" are left out. Some employers
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from typing import Set
 
@@ -64,7 +65,7 @@ def from_api(j: dict) -> NormalizedJob | None:
         department=", ".join(c for c in (j.get("parentCategories") or []) if isinstance(c, str)),
         posted_at=_when(j.get("pubDate")),
         valid_through=_when(j.get("expiryDate")),
-        company_name=(j.get("companyName") or "").strip(),
+        company_name=re.sub(r"\s*-\s*Internal$", "", (j.get("companyName") or "").strip()),  # "Walmart - Internal"
     )
     low, high = _money(j.get("minSalary")), _money(j.get("maxSalary"))
     period = _PERIODS.get(str(j.get("salaryPeriod") or "").lower())

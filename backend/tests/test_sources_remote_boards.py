@@ -43,6 +43,7 @@ def test_himalayas_keeps_us_it_jobs_and_stops_once_caught_up(monkeypatch):
     assert (first.pay_min, first.pay_max, first.pay_period) == (150000, 190000, "year")
     assert first.posted_at.year == 2026 and first.valid_through and "Postgres" in first.description
     assert route.call_count == 2  # page 2 had nothing new
+    assert himalayas.from_api({**_h("w", "Data Engineer"), "companyName": "Walmart - Internal"}).company_name == "Walmart"
 
 
 @respx.mock
