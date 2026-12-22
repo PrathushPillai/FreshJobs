@@ -63,6 +63,9 @@ def names_match(tokens: tuple[str, ...], cand: tuple[str, ...]) -> bool:
     return len(tokens) > 1 or all(t in _GENERIC for t in cand[len(tokens):])
 
 
+JOINED_MIN_FILINGS = 10  # a one-word name read as two DOL words counts only for a sizable sponsor
+
+
 class SponsorIndex:
     """Matches an employer name from a job to DOL employer names by token prefix.
 
@@ -73,17 +76,35 @@ class SponsorIndex:
 
     def __init__(self, rows: list[tuple]):
         """rows: (name_key, filings) or (name_key, filings, kind)."""
+        self.by_joined: dict[str, list] = defaultdict(list)
         self.by_first: dict[str, list[tuple[tuple[str, ...], int, str]]] = defaultdict(list)
         for key, filings, *rest in rows:
             tokens = tuple(key.split())
             if tokens:
                 self.by_first[tokens[0]].append((tokens, filings, (rest[0] if rest else "") or ""))
+            if len(tokens) >= 2 and min(len(tokens[0]), len(tokens[1])) >= 2:
+                # "WAL-MART ASSOCIATES" is also found as "walmart" (2026-12-22); not one-letter pieces ("e e",
+                # "jerry s"), which glue into other names
+                self.by_joined[tokens[0] + tokens[1]].append((tokens, filings, (rest[0] if rest else "") or ""))
 
     def _matching(self, company_name: str) -> list[tuple[tuple[str, ...], int, str]]:
         tokens = name_tokens(company_name)
         if not tokens:
             return []
-        return [c for c in self.by_first.get(tokens[0], []) if names_match(tokens, c[0])]
+        found = [c for c in self.by_first.get(tokens[0], []) if names_match(tokens, c[0])]
+        if not found:  # a job writes as one word what DOL writes as two ("Walmart" / "WAL-MART")
+            found = [c for c in self.by_joined.get(tokens[0], [])
+                     if names_match(c[0][:2] + tokens[1:], c[0])]  # read "walmart" as "wal mart"
+            # Only one employer (or a parent and its own units: "general motors", "general motors financial"):
+            # a glued generic word ("Worldwide", "Northeast", "Stjohns") reads as several unrelated ones.
+            names = {c[0] for c in found}
+            if len(names) > 1 and not any(all(n[:len(p)] == p for n in names) for p in names):
+                found = []
+            # and a sizable sponsor: small glued matches were mostly other firms with an ordinary name
+            # ("HealthPartners" -> "Health Partners of Western Ohio", "Schoolhouse", "Seesaw")
+            if sum(c[1] for c in found) < JOINED_MIN_FILINGS:
+                found = []
+        return found
 
     def matches(self, company_name: str) -> list[tuple[str, int]]:
         """(normalized DOL employer name, filings) for every employer entity that matches."""

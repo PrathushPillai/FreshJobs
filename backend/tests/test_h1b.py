@@ -117,3 +117,26 @@ def test_wage_levels_give_the_usual_level_and_its_lottery_entries(session, tmp_p
     session.expire_all()
     assert role_history(session, "Acme", "Data Engineer")["match"]["wage_level"]["usual"] == "III"
     h1b._index = None
+
+
+def test_a_one_word_name_matches_a_two_word_dol_name():
+    from app.h1b import SponsorIndex
+    idx = SponsorIndex([("wal mart associates", 2935), ("walton family foundation", 3)])
+    assert idx.filings("Walmart") == 2935
+    assert idx.filings("Wal-Mart") == 2935
+    assert idx.filings("Walton Family Foundation") == 3  # unchanged when the first word matches
+    assert idx.filings("Walton") == 0  # a one-word name still needs a generic suffix
+
+
+def test_a_glued_generic_word_matching_unrelated_employers_matches_none():
+    from app.h1b import SponsorIndex
+    idx = SponsorIndex([("world wide technology holding", 53), ("world wide professional solutions", 2),
+                        ("general motors", 789), ("general motors financial", 91)])
+    assert idx.filings("Worldwide") == 0
+    assert idx.filings("Generalmotors") == 880
+
+
+def test_a_small_glued_match_is_not_trusted():
+    from app.h1b import SponsorIndex
+    idx = SponsorIndex([("health partners of western ohio", 2)])
+    assert idx.filings("HealthPartners") == 0
