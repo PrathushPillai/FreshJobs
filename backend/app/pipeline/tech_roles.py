@@ -44,7 +44,13 @@ _NOT_TECH_FIRST = _words(
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
-    r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))")
+    r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))",
+    # 2026-12-21, university job sites (PeopleAdmin): teaching posts and student work-study jobs are not IT jobs
+    # for a job seeker, whatever subject they name ("Adjunct Faculty, Cybersecurity", "NFWS - OIT Service Desk").
+    r"(?:assistant |associate |visiting |clinical |research )?professors?(?: of practice)?", r"adjunct",
+    r"faculty(?! (?:systems?|it|technology|technologies|support|computing|services|affairs systems))", r"lecturers?", r"n?fws", r"work[- ]?study",
+    r"student (?:assistant|worker|employee|tech|technician|help|desktop|classroom|lab|staff)s?",
+    r"^student\b(?! (?:information|success|financial|records?|systems?))")
 
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      # 2026-12-20 checkup: IT titles the rules hid.

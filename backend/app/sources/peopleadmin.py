@@ -140,6 +140,7 @@ class PeopleAdminAdapter(Adapter):
                 add_page(job, page.text)
         home = site_city(every + jobs)  # pages just read count too: most feeds say only "Campus"
         for job in jobs:  # "Campus", "Main Campus", "Hybrid": the site's own city
-            if home and not any("," in p for p in job.locations) and not job.remote:
-                job.locations = [home]
+            if not any("," in p for p in job.locations) and not job.remote:
+                # PeopleAdmin hosts US colleges: with no city anywhere on the site, the job is in the US
+                job.locations = [home or "United States"]
         return jobs

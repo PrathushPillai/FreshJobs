@@ -448,3 +448,13 @@ def test_librarians_are_not_it_but_systems_librarians_are_kept():
     from app.pipeline.tech_roles import classify
     assert classify("Research Librarian") == "other"
     assert classify("Systems Librarian") != "other"
+
+
+def test_university_teaching_posts_and_work_study_jobs_are_not_it():
+    for t in ("Assistant Professor of Computer Science", "Adjunct Faculty, Cybersecurity & Digital Forensics",
+              "Computer Science AI Adjunct Faculty", "NFWS - OIT Service Desk (26/27)", "Student Tech - Link",
+              "OIT Student Desktop Technician Assistant", "Lecturer in Data Science", "Work Study - Tech Psychology"):
+        assert classify(t) == "other", t
+    for t in ("Student Information Systems Analyst", "Faculty Systems Administrator", "Registrar Senior Systems Analyst",
+              "Computer Programming Instructor"):
+        assert classify(t) != "other", t
