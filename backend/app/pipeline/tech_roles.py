@@ -50,7 +50,7 @@ _NOT_TECH_FIRST = _words(
     r"(?:assistant |associate |visiting |clinical |research )?professors?(?: of practice)?", r"adjunct",
     r"faculty(?! (?:systems?|it|technology|technologies|support|computing|services|affairs systems))", r"lecturers?", r"n?fws", r"work[- ]?study",
     r"student (?:assistant|worker|employee|tech|technician|help|desktop|classroom|lab|staff)s?",
-    r"^student\b(?! (?:information|success|financial|records?|systems?))")
+    r"^student\b(?! (?:information|success|financial|records?|systems?|interns?|internship|co-?op))")
 
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      # 2026-12-20 checkup: IT titles the rules hid.

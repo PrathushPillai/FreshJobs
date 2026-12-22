@@ -456,5 +456,5 @@ def test_university_teaching_posts_and_work_study_jobs_are_not_it():
               "OIT Student Desktop Technician Assistant", "Lecturer in Data Science", "Work Study - Tech Psychology"):
         assert classify(t) == "other", t
     for t in ("Student Information Systems Analyst", "Faculty Systems Administrator", "Registrar Senior Systems Analyst",
-              "Computer Programming Instructor"):
+              "Computer Programming Instructor", "Student Intern - Data Scientist/Engineering"):
         assert classify(t) != "other", t
