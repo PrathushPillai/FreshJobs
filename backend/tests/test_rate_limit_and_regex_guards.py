@@ -122,7 +122,26 @@ async def test_workable_pace_slows_with_each_refusal_and_relaxes_after_a_run_of_
         for _ in range(3):
             skip_waits()
             await W().fetch(client, "acme")
-    assert W._pace["seconds"] == 54.0 and W._spacer.seconds == 54.0  # three in a row: 10% faster
+    assert W._pace["seconds"] == 48.0 and W._spacer.seconds == 48.0  # three in a row: 20% faster
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_workable_pace_relaxes_after_fifteen_minutes_of_successes(monkeypatch):
+    from app.sources.workable import WorkableAdapter as W
+
+    monkeypatch.setattr(W, "_spacer", http_util.Spacer(0.0))
+    monkeypatch.setattr(W, "_pace", {"seconds": 60.0, "ok": 0})
+    respx.get("https://apply.workable.com/api/v1/widget/accounts/acme").mock(
+        return_value=httpx.Response(200, json={"jobs": []}))
+    async with httpx.AsyncClient() as client:
+        for _ in range(14):
+            W._spacer.seconds = 0.0
+            await W().fetch(client, "acme")
+        assert W._pace["seconds"] == 60.0  # 14 minutes of successes at one a minute
+        W._spacer.seconds = 0.0
+        await W().fetch(client, "acme")
+    assert W._pace["seconds"] == 48.0  # the 15th: a step faster, not after 100
 
 
 @pytest.mark.asyncio

@@ -57,15 +57,15 @@ def newest_feed_jobs(session: Session, limit: int = SAMPLE) -> list[tuple]:
     for start in range(0, len(ids), 500):
         part = ids[start:start + 500]
         out += session.execute(text(
-            "SELECT id, title, coalesce(company_name, ''), coalesce(location, '') FROM jobs WHERE id IN (%s) "
-            "AND us_eligible = 1 AND coalesce(it_role, '') != 'other'" % ",".join(map(str, part)))).all()
+            "SELECT id, title, coalesce(company_name, ''), coalesce(location, ''), coalesce(it_role, '') FROM jobs "
+            "WHERE id IN (%s) AND us_eligible = 1 AND coalesce(it_role, '') != 'other'" % ",".join(map(str, part)))).all()
     out.sort(key=lambda r: -r[0])
-    return [tuple(r) for r in out[:limit]]
+    return [tuple(r) for r in out[:limit]]  # (id, title, employer, place, it_role)
 
 
 def ask(jobs: list[tuple], http=None, sleep=time.sleep) -> dict[int, dict]:
     """{index: {"not_it": bool, "not_us": bool}} for the jobs; {} when the model can't be reached."""
-    lines = [f"{t} | {c} | {loc}"[:240] for _, t, c, loc in jobs]
+    lines = [f"{j[1]} | {j[2]} | {j[3]}"[:240] for j in jobs]
     items = ai_titles._guarded(lines, PROMPT, SCHEMA, http, {"not_it": False, "not_us": False}, sleep)
     return {x["i"]: {"not_it": bool(x.get("not_it")), "not_us": bool(x.get("not_us"))} for x in items}
 
@@ -82,9 +82,13 @@ def audit(session: Session, sample: int = SAMPLE, http=None, sleep=time.sleep) -
             if not 0 <= i < len(chunk):
                 continue
             read += 1
-            jid, title, company, loc = chunk[i]
+            jid, title, company, loc = chunk[i][:4]
+            role = chunk[i][4] if len(chunk[i]) > 4 else "tech"
             why = []
-            if a["not_it"] and not ai_titles.never_hide(title):
+            # "Could be IT" (edge) titles are kept on purpose (project managers, electrical and reliability
+            # engineers): only a job labelled clearly IT counts as a wrong label (2026-12-22: 28 of 29 flagged
+            # were edge titles).
+            if a["not_it"] and role in ("tech", "kept") and not ai_titles.never_hide(title):
                 why.append("not IT")
             if a["not_us"]:
                 why.append("not US")

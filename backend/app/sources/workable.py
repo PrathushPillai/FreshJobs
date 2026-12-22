@@ -48,7 +48,11 @@ class WorkableAdapter(Adapter):
     SLOWER_FACTOR = 1.5
     MAX_SPACING = 60.0
     RELAX_AFTER = 100
-    RELAX_FACTOR = 0.9
+    RELAX_FACTOR = 0.8
+    # Relax after RELAX_AFTER successes or RELAX_AFTER_SECONDS of them, whichever comes first (2026-12-22): at the
+    # 60 s floor, 100 successes took 100 minutes a step and a return to 3 s about 16 hours (one night's refusals
+    # left ~2,300 boards with jobs 11 h unchecked, ~80 checks an hour). Now 60 s -> 3 s takes about 3 hours.
+    RELAX_AFTER_SECONDS = 900
     _pace = {"seconds": REQUEST_SPACING, "ok": 0}
     # Workable's own job search (workable_search.py) finds a new US job at any Workable employer within minutes,
     # so a board with no open jobs needs only an occasional check, and the hourly budget goes to boards whose
@@ -70,7 +74,8 @@ class WorkableAdapter(Adapter):
                 cls._spacer.pause(cls.PAUSE_AFTER_429)
             raise
         pace["ok"] += 1
-        if pace["ok"] >= cls.RELAX_AFTER and pace["seconds"] > cls.REQUEST_SPACING:
+        if (pace["ok"] >= cls.RELAX_AFTER or pace["ok"] * pace["seconds"] >= cls.RELAX_AFTER_SECONDS) \
+                and pace["seconds"] > cls.REQUEST_SPACING:
             pace["seconds"] = max(cls.REQUEST_SPACING, pace["seconds"] * cls.RELAX_FACTOR)
             pace["ok"] = 0
             cls._spacer.seconds = pace["seconds"]

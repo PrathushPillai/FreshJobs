@@ -43,15 +43,17 @@ def _add(session, rows):
 
 def test_feed_audit_names_jobs_plainly_not_it_or_abroad_and_changes_nothing(session, monkeypatch):
     monkeypatch.setattr(settings, "groq_api_key", "test-key")
-    _add(session, [("Software Engineer", "Austin, TX", True, "tech"), ("Line Cook", "Austin, TX", True, "edge"),
+    _add(session, [("Software Engineer", "Austin, TX", True, "tech"), ("Line Cook", "Austin, TX", True, "tech"),
+                   ("Project Cook Manager", "Austin, TX", True, "edge"),
                    ("Data Engineer", "Toronto, ON", True, "tech"), ("Electrical Engineer", "Dallas, TX", True, "edge"),
                    ("Barista", "Austin, TX", True, "other"), ("Chef", "London", False, "edge")])
     fake = FakeGroq()
     out = feed_audit.step(session, NIGHT, http=fake, sleep=lambda s: None)
-    # Hidden ("other") and non-US jobs aren't read; an electrical engineer is kept on purpose, never counted.
-    assert out["read"] == 4 and out["flagged"] == 2 and out["not_it"] == 1 and out["not_us"] == 1
+    # Hidden ("other") and non-US jobs aren't read; an electrical engineer is kept on purpose, never counted, and a
+    # "could be IT" (edge) title isn't a wrong label either.
+    assert out["read"] == 5 and out["flagged"] == 2 and out["not_it"] == 1 and out["not_us"] == 1
     assert {e["title"] for e in out["examples"]} == {"Line Cook", "Data Engineer"}
-    assert session.query(Job).filter(Job.title == "Line Cook").one().it_role == "edge"  # nothing changed
+    assert session.query(Job).filter(Job.title == "Line Cook").one().it_role == "tech"  # nothing changed
     assert feed_audit.step(session, NIGHT, http=fake, sleep=lambda s: None) == "done today"
     check = health.check_feed_audit(session, NIGHT + timedelta(hours=1))
     assert check.level == "warn" and "Line Cook" in check.detail

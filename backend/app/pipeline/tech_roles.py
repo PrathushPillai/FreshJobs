@@ -168,7 +168,7 @@ _NOT_TECH = _words(
     r"monitor|telemetry|cardiac|cardiovascular|cath lab|dialysis|ophthalmic|optical|optometric|dental|"
     r"veterinary|vet|anesthesia|emergency|orthopedic|ortho|psych|psychiatric|behavioral health|mental health|"
     r"rehab|rehabilitation|physical therapy|occupational therapy|histology|phlebotomy|neuro|endoscopy|"
-    r"radiologic|imaging|nuclear medicine|interventional|mental|or|hvac|automotive|auto|diesel|lube|tire|"
+    r"radiologic|radiology|cardiology|electrophysiology|ep|imaging|nuclear medicine|interventional|mental|or|hvac|automotive|auto|diesel|lube|tire|"
     r"maintenance|pest|pool|appliance|plumbing|electrical|install|installation|fiber|solar|wind|elevator|"
     r"engineering|"
     # 2026-12-11: hospital cleaning and care jobs from the E-Verify pass ("Floor Tech", "Trash Tech", "Med-Tech")
