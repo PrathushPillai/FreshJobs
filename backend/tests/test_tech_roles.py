@@ -477,3 +477,11 @@ def test_a_discipline_in_brackets_after_engineer_is_not_it():
     for t in ("Software Engineer (Backend)", "Engineer (Software)", "Senior Software Engineer II (Mechanical Simulation)",
               "Professional Engineer 1 (Electrical) (NY HELPS)"):
         assert classify(t) != "other", t
+
+
+def test_lawyers_are_not_it_whatever_field_they_cover():
+    # 2026-12-23 AI feed audit: Harvey's "Senior Cybersecurity Counsel" was labelled IT
+    for t in ["Senior Cybersecurity Counsel", "AI Counsel", "Paralegal, IT Contracts", "Privacy Attorney, Cloud"]:
+        assert classify(t) == "other", t
+    assert classify("Legal Engineer") != "other"
+    assert classify("Counseling Software Engineer") != "other"

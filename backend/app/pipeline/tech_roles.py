@@ -42,6 +42,9 @@ _PLACEHOLDER = _words(
 _NOT_TECH_FIRST = _words(
     r"recruit(?:er|ers|ing (?:coordinator|partner|manager|specialist|lead))", r"talent (?:acquisition|specialist|partner)",
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?", r"forward deployed creatives?",
+    # 2026-12-23 feed audit: lawyers whatever field they cover ("Senior Cybersecurity Counsel", "AI Counsel")
+    r"(?:general |deputy general |associate general |senior |sr\.? |product |privacy |commercial |corporate )?counsel",
+    r"attorneys?", r"lawyers?", r"paralegals?",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
     r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))")
