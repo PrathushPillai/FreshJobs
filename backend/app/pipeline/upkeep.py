@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, applicantpro_sites, feed_audit, blasting, board_lists, board_review, copy_boards, coverage, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
+    from app.pipeline import ai_titles, applicantpro_sites, feed_audit, blasting, board_lists, board_review, copy_boards, coverage, employer_sponsorship, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
     from app import warn
 
@@ -61,6 +61,7 @@ def run() -> dict:
                     # once a night: store/plant chains' vague titles hidden (their IT jobs stay), then the AI's
                     # staffing/consulting review of the boards with the most IT jobs (switch off, badge or clear)
                     ("store_boards", lambda s: store_boards.step(s)),
+                    ("employer_sponsorship", lambda s: employer_sponsorship.step(s)),
                     ("staffing_review", lambda s: staffing_review.step(s)),
                     # once a night: jobs no source listed for 45 days closed (Workday refuses us; pipeline/unseen_close)
                     ("closed_long_unseen", lambda s: unseen_close.step(s)),

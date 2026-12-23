@@ -6,7 +6,7 @@ import { noteApplyClick } from '../applyWatch'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
-import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, EmployerNoSponsorBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
 
 const PAGE = 50
 // "Date posted" uses the company's own posting date; "Found" uses when we first saw the job.
@@ -313,6 +313,7 @@ function JobCard({ job: first, others = [], selectedId, onPick, index }: {
             {isNew(job) && <Badge tone="green" dot>Found {timeAgo(job.first_seen_at)}</Badge>}
             <RepeatBadge job={job} />
             {job.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}
+            <EmployerNoSponsorBadge s={job.employer_no_sponsor} company={job.company} />
             {job.closed_at && <Badge tone="slate">Closed</Badge>}
           </div>
           {job.match && <MatchLine match={job.match} />}

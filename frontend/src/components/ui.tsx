@@ -174,6 +174,14 @@ export function UnseenBadge({ days }: { days?: number | null }) {
   return <Badge tone="amber" dot title={`We haven't seen this job on the employer's own job board for ${days} days: the board isn't answering our checks, or doesn't list it any more. It may have closed; the Apply link will tell you.`}>May be closed · unseen {days} days</Badge>
 }
 
+/** This job's description isn't available, but most of the employer's postings we could read rule sponsorship out.
+ * A hint from the employer's own wording, shown amber; never hides the job. */
+export function EmployerNoSponsorBadge({ s, company }: { s?: { rules_out: number; described: number; share: number } | null; company?: string }) {
+  if (!s) return null
+  const pct = Math.round(s.share * 100)
+  return <Badge tone="amber" dot title={`We can't read this posting's description, but ${s.rules_out} of ${s.described} postings from ${company || 'this employer'} that we could read in the last 6 months rule out visa sponsorship. Check the posting before applying.`}>Employer rules out sponsorship in {pct}% of postings</Badge>
+}
+
 /** The posting's own apply-by date. Within a week it's amber; once passed, the job is still listed by its board
  * (jobs whose date passed close unless a working board still lists them), so it says so instead of hiding it. */
 export function ApplyByBadge({ date, closed = false }: { date?: string | null; closed?: boolean }) {

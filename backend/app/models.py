@@ -720,6 +720,18 @@ class EmployerActivity(Base):
     new_it: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class EmployerSponsorStat(Base):
+    """How many of an employer's described IT postings of the last 180 days rule out sponsorship
+    (pipeline/employer_sponsorship.py, rebuilt nightly; only employers at MIN_SHARE+ of MIN_DESCRIBED+ postings):
+    jobs we hold no description for (Workday's refusal) get a badge from it."""
+
+    __tablename__ = "employer_sponsor_stats"
+
+    company_key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    described: Mapped[int] = mapped_column(Integer, default=0)
+    rules_out: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class H1BRole(Base):
     """One employer's certified H-1B LCAs for one occupation (SOC code), from the same DOL file."""
 

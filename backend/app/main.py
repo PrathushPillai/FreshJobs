@@ -34,6 +34,7 @@ from app.models import APPLICATION_STATUSES, Application, Company, H1BSponsor, H
 from app.notify.email import email_configured, email_mode, send_test
 from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
+from app.pipeline import employer_sponsorship
 from app import matching
 from app import warm_pages
 from app import api_timings
@@ -437,6 +438,9 @@ class JobOut(BaseModel):
     # Days since the job was last listed on its own board, when that is UNSEEN_DAYS or more (else None): the board
     # has been failing (Workday's block) or no longer lists it in the scans we can do, so it may have closed. A badge.
     unseen_days: int | None = None
+    # For a job with no description and no flag: how often the employer's described IT postings rule sponsorship
+    # out ({rules_out, described, share}; pipeline/employer_sponsorship.py, 50%+ of 10+ postings). A badge only.
+    employer_no_sponsor: dict | None = None
     # The pay the posting states (Job.pay_*): in pay_period units; pay_source "ats" (the ATS's own field) or "text"
     pay_min: float | None = None
     pay_max: float | None = None
@@ -716,7 +720,7 @@ def unseen_days(job: Job, now: datetime | None = None) -> int | None:
 
 def _job_out(job: Job, repeat_kind: str | None = None, application: Application | None = None) -> dict:
     skip = ("company", "source", "places", "application", "repost_kind", "logo_domain", "match", "sponsor_likely",
-            "cap_exempt", "momentum", "stale", "wage_level", "pay_level", "unseen_days")
+            "cap_exempt", "momentum", "stale", "wage_level", "pay_level", "unseen_days", "employer_no_sponsor")
     data = {k: getattr(job, k) for k in JobOut.model_fields if k not in skip}
     data["unseen_days"] = unseen_days(job)
     if job.is_repost:  # jobs flagged before kinds were recorded: no original means resurfaced
@@ -979,6 +983,7 @@ def _page_signals(session: Session, jobs: list[Job]) -> dict[int, dict]:
         log.warning("Employer signals failed for a page", exc_info=True)
     for j in jobs:
         try:
+            out[j.id]["employer_no_sponsor"] = employer_sponsorship.signal(session, j)
             out[j.id]["wage_level"] = _usual_level(session, j)
             out[j.id]["pay_level"] = _pay_level(session, j, education=bool(out[j.id].get("cap_exempt")))
             # Stale needs the employer's history; only jobs open a while are worth the two index-only lookups.

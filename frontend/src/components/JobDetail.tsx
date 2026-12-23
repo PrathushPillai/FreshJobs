@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, formatDateTime, type Freshness, type H1BHistory, type JobDetail as JobDetailType, type MatchDetail, money, type PayLevels, LEVEL_NAMES, postedText, payVsH1b, SOURCE_LABELS, SOURCE_LINKS, statedPay, timeAgo, WINDOW_HINT } from '../api'
-import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
+import { ApplyByBadge, Badge, CapExemptBadge, CompanyAvatar, EmployerKindBadge, EmployerNoSponsorBadge, ListingFlagBadge, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
 import { CompanyReport } from './CompanyReport'
 import { noteApplyClick } from '../applyWatch'
 import { OutreachPanel } from './Outreach'
@@ -244,6 +244,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
     <>
       <ListingFlagBadge flag={j.listing_flag} />
       <EmployerKindBadge kind={j.employer_kind} />
+      <EmployerNoSponsorBadge s={j.employer_no_sponsor} company={j.company} />
       <StaleBadge on={j.freshness?.verdict === 'stale'} />
       <OpenLongBadge job={j} stale={j.freshness?.verdict === 'stale'} />
       {/* Not beside "Apply page is up": the page answering beats the board's listing (walkthrough 2026-12-13). */}
@@ -323,7 +324,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
           sub={j.match ? 'from your resume' : 'upload a resume'} />
       </div>
 
-      {(j.no_sponsor || j.listing_flag || j.employer_kind || j.repost_kind || j.freshness?.verdict === 'stale' || (j.unseen_days && !(check.data?.open || recentlyChecked)) || j.valid_through || j.it_role === 'other') && (
+      {(j.no_sponsor || j.employer_no_sponsor || j.listing_flag || j.employer_kind || j.repost_kind || j.freshness?.verdict === 'stale' || (j.unseen_days && !(check.data?.open || recentlyChecked)) || j.valid_through || j.it_role === 'other') && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {j.no_sponsor && <Badge tone="red" dot>No sponsorship</Badge>}

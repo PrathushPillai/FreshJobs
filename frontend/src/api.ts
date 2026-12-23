@@ -69,6 +69,8 @@ export interface Job {
   pay_level?: PayLevel | null
   /** Days since its own board last listed it, when 14 or more (backend main.unseen_days): it may have closed. */
   unseen_days?: number | null
+  /** No description here, but this many of the employer's postings we could read rule sponsorship out (backend employer_sponsorship). */
+  employer_no_sponsor?: { rules_out: number; described: number; share: number } | null
   /** Pay the posting states (backend: the ATS's own pay field, else a figure read from the description). */
   pay_min?: number | null
   pay_max?: number | null

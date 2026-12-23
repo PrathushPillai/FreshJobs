@@ -11,25 +11,6 @@ const NOT_FIT_REASONS: [string, string][] = [
   ['not_interested', 'Not interested'],
 ]
 
-type Hidden = Awaited<ReturnType<typeof api.hideJob>>
-
-/** "Removed", plus the rule its repeats suggest ("Leave “qa engineer” out of For you"), as the Remove menu offers. */
-function removedToast(r: Hidden, refresh: () => void) {
-  const s = r?.suggest
-  if (!s) {
-    toast('Removed from your feed. Undo it in My profile \u2192 Removed jobs.')
-    return
-  }
-  toast(`Removed. ${s.text}`, undefined, {
-    label: s.label,
-    run: () =>
-      api.addFeedRule(s.kind, s.value).then(() => {
-        refresh()
-        toast(s.kind === 'title' ? 'Done. Change it any time in Settings (excluded words).' : 'Done. Undo it in My profile \u2192 Removed jobs.')
-      }),
-  })
-}
-
 /** Tracker status for one job: applied (or saved), unless it's already further along. */
 async function trackAs(id: number, status: 'applied' | 'saved') {
   const job = await api.job(id)
@@ -96,19 +77,14 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
     setReasons(false)
     refresh()
   }
-  const act = async (
-    event: 'applied' | 'not_yet' | 'not_fit' | 'dismissed',
-    run: () => Promise<unknown>,
-    done: string | ((r: unknown) => void),
-  ) => {
+  const act = async (event: 'applied' | 'not_yet' | 'not_fit' | 'dismissed', run: () => Promise<unknown>, done: string) => {
     setBusy(true)
     try {
-      const r = await run()
+      await run()
       void api.applyEvent(job.id, event).catch(() => {})
       if (event === 'dismissed') noteDismissed()
       else noteAnswered()
-      if (typeof done === 'function') done(r)
-      else if (done) toast(done)
+      if (done) toast(done)
       finish()
     } catch (e) {
       toast(`Couldn't save that: ${(e as Error).message}`)
@@ -185,10 +161,7 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
                 <button
                   key={k}
                   disabled={busy}
-                  onClick={() => act('not_fit', () => api.hideJob(job.id, k), (r) => removedToast(r as Hidden, () => {
-                    refresh()
-                    void queryClient.invalidateQueries({ queryKey: ['prefs'] })
-                  }))}
+                  onClick={() => act('not_fit', () => api.hideJob(job.id, k), 'Removed from your feed. Undo it in My profile \u2192 Removed jobs.')}
                   className={`${btn} text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100`}
                 >
                   {label}
