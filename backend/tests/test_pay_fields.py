@@ -131,3 +131,16 @@ def test_implausible_stated_pay_is_dropped_or_fixed():
     assert sane_pay(120000, 150000, "year") == (120000, 150000, "year")
     assert sane_pay(25, 40, "hour") == (25, 40, "hour")
     assert sane_pay(150000, None, "year") == (150000, None, "year")
+
+
+def test_pay_wordings_from_the_health_check_of_2026_12_23():
+    from app.pipeline.pay import pay_ranges, stated_pay
+    t = ("The annual base pay for this position ranges from $142,171.20 - $213,256.80 USD. Hourly and salaried "
+         "non-exempt employees will also be paid overtime pay.")
+    assert stated_pay(t) == (142171, 213256, "year")  # cents are not kept
+    assert pay_ranges("Primary Level Salary Range: $0.00 - $0.00") == []
+    assert pay_ranges("Salary Range $1—$100 USD") == []
+    assert pay_ranges("Benefits: base salary is competitive. $1.5K monthly meal stipend, $200 monthly wellness") == []
+    assert pay_ranges("You'll receive a $300 annual allowance to subscribe to news, on top of your base pay") == []
+    assert stated_pay("Salary Range: Engineer 2 – $130,000 to $149.000/year") == (130000, 149000, "year")
+    assert stated_pay("Pay: $45.50 per hour")[2] == "hour"

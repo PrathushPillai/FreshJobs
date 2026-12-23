@@ -12,14 +12,17 @@ import re
 from dataclasses import dataclass
 
 # A dollar figure: "$120,000", "$120000.00", "$120K", "$ 45.50". Millions and billions are never pay here.
-_AMOUNT = r"\$\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s?([kKmMbB](?![a-zA-Z]))?"
+# "$149.000" is a thousands dot (2026-12-23: "$130,000 to $149.000/year" read as low above high).
+_AMOUNT = r"\$\s?(\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3})+(?![\d,])|\d+)(?:\.\d{1,2})?\s?([kKmMbB](?![a-zA-Z]))?"
 _RANGE = re.compile(_AMOUNT + r"(?:\s*(?:USD|usd))?\s*(?:-|–|—|to|and)\s*(?:USD\s*)?" + _AMOUNT)
 _SINGLE = re.compile(_AMOUNT)
 _PAY_WORD = re.compile(r"\b(?:pay|paid|salary|salaries|compensation|wage|wages|rate|earn|earning|ote|base|hourly|"
                        r"annual|annually|yearly)\b", re.I)
 # The unit right after the figure ("per hour", "/hr", "an hour", "annually", "USD per year") or right before it
 # ("hourly rate:", "annual salary of").
-_UNIT_AFTER = re.compile(r"^\W{0,3}(?:usd\W*|us dollars\W*)?(?:per|/|an|a|each)?\s*"
+# Never across a sentence end: "$142,171.20 - $213,256.80 USD. Hourly and salaried non-exempt employees ..."
+# was read as hourly (2026-12-23).
+_UNIT_AFTER = re.compile(r"^[^\w.]{0,3}(?:usd[^\w.]*|us dollars[^\w.]*)?(?:per|/|an|a|each)?\s*"
                          r"(hour|hr|hourly|year|yr|annual|annually|annum|month|mo|monthly|week|wk|weekly|day|daily)\b",
                          re.I)
 _UNIT_BEFORE = re.compile(r"\b(hourly|annual|annually|yearly|monthly|weekly|daily)\b[^$.;]{0,30}$", re.I)
@@ -29,6 +32,8 @@ _NOT_PAY_BEFORE = re.compile(r"\b(?:reimburse\w*|tuition|bonus|stipend|allowance
                              r"location pay|relocation|referral|insurance|premium|deductible|revenue|sales|funding|"
                              r"raised|budget|valuation|benefits? of|up to)\b[^$]{0,60}$", re.I)
 _NOT_PAY_AFTER = re.compile(r"\s*(?:per|/|a|an)\s*(?:family|ee|employee|person|member|dependent|participant)\b", re.I)
+# A perk named right after the figure: "$1.5K monthly meal stipend", "a $300 annual allowance" (2026-12-23).
+_PERK_AFTER = re.compile(r"[^.;$]{0,30}?\b(?:stipend|allowance|reimburse\w*|credit|budget|bonus|perk|gift)", re.I)
 _BIG_WORD = re.compile(r"\s*(?:million|billion|trillion|mm|bn)\b", re.I)
 _UNIT = {"hour": "hour", "hr": "hour", "hourly": "hour", "year": "year", "yr": "year", "annual": "year",
          "annually": "year", "annum": "year", "yearly": "year", "month": "month", "mo": "month", "monthly": "month",
@@ -77,7 +82,7 @@ class Pay:
 def _value(number: str, suffix: str | None) -> float | None:
     if suffix and suffix.lower() in "mb":
         return None
-    v = float(number.replace(",", ""))
+    v = float(number.replace(",", "").replace(".", ""))
     return v * 1000 if suffix else v
 
 
@@ -103,6 +108,8 @@ def pay_ranges(text: str | None) -> list[Pay]:
         lo, hi = _value(m.group(1), m.group(2)), _value(m.group(3), m.group(4))
         if lo is None or hi is None or _BIG_WORD.match(text, m.end()) or not _is_pay(text, m.start(), m.end()):
             continue
+        if lo <= 1:  # a placeholder: "$0.00 - $0.00", "$1—$100" (2026-12-23)
+            continue
         if m.group(4) and not m.group(2) and lo < 1000:
             lo *= 1000  # "$120 - $150K": the K covers both ("$120,000 - $150K" has its own zeros)
         out.append(Pay(lo, hi, _unit(text, m.start(), m.end()), m.group(0)))
@@ -113,7 +120,8 @@ def pay_ranges(text: str | None) -> list[Pay]:
         v = _value(m.group(1), m.group(2))
         unit = _unit(text, m.start(), m.end())
         if (v is None or unit is None or _BIG_WORD.match(text, m.end()) or not _is_pay(text, m.start(), m.end())
-                or _NOT_PAY_AFTER.match(text, m.end()) or _NOT_PAY_BEFORE.search(text[max(0, m.start() - 80):m.start()])):
+                or _NOT_PAY_AFTER.match(text, m.end()) or _PERK_AFTER.match(text, m.end()) or v <= 1
+                or _NOT_PAY_BEFORE.search(text[max(0, m.start() - 80):m.start()])):
             continue
         out.append(Pay(v, v, unit, m.group(0)))
     return out

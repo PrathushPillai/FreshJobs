@@ -43,6 +43,8 @@ def run() -> dict:
                     ("named", lambda s: source_names.name_some(s, limit=100)),
                     # boards whose own page gave no name: the spelling from their postings or CamelCase slug
                     ("named_from_own_jobs", lambda s: source_names.name_from_own_jobs(s, limit=300)),
+                    # glued slug names ("Redlobster") get their words back from the H-1B and E-Verify lists
+                    ("named_from_registries", lambda s: source_names.name_from_registries(s)),
                     # every hour: new ApplicantPro sites from the platform's own sitemap index (one request)
                     ("applicantpro_sites", lambda s: applicantpro_sites.step(s)),
                     # once a day at night: new boards on the community lists (board_lists.refresh_step)

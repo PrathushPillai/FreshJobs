@@ -422,6 +422,92 @@ def name_from_own_jobs(session: Session, limit: int = 300, dry_run: bool = False
     return {"tried": len(todo), "renamed": renamed, "jobs": jobs, "examples": examples[:20]}
 
 
+_STARTUP_ATS = {"ashby", "gem", "greenhouse", "lever", "rippling", "workable", "breezy", "recruitee", "pinpoint",
+                "teamtailor"}
+
+
+def _glued(name: str) -> bool:
+    """One lowercase word of 8+ letters after a capital ("Redlobster"): a slug name the words were never put back in."""
+    n = (name or "").strip()
+    return len(n) >= 8 and " " not in n and n[1:].islower()
+
+
+def registry_names(session: Session, wanted: set[str]) -> dict[str, set[str]]:
+    """For each glued name in `wanted`, the DOL H-1B and E-Verify employer names whose first words glue to it."""
+    found: dict[str, set[str]] = {}
+
+    def add(name: str) -> None:
+        words = re.findall(r"[A-Za-z0-9&']+", name or "")
+        glue = ""
+        for k, w in enumerate(words):
+            glue += re.sub(r"[^a-z0-9]", "", w.lower())
+            if len(glue) > 40:
+                break
+            if glue in wanted:
+                found.setdefault(glue, set()).add(" ".join(words[: k + 1]))
+
+    for (n,) in session.execute(text("SELECT name FROM h1b_sponsors")):
+        add(n)
+    for (n,) in session.execute(text("SELECT DISTINCT name FROM everify_accounts")):
+        add(n)
+    return found
+
+
+def split_glued(old: str, forms: set[str], texts: list[str]) -> str | None:
+    """The spaced spelling of a glued name, from the government lists' forms, or None. Every form must have words
+    (a list also writing it as one word: "Salesforce", none); the board's own postings must not write it glued more
+    often than spaced ("Rockwool", "Pennylane", "Everlywell" are brands)."""
+    forms = {f for f in forms if not f.endswith("&")}
+    plain = {re.sub(r"[^a-z0-9 ]", "", f.lower()) for f in forms}
+    if not forms or len(plain) != 1 or any(" " not in f for f in plain):
+        return None
+    mixed = sorted(f for f in forms if not f.isupper() and not f.islower())
+    pick = mixed[0] if mixed else " ".join(
+        w if w.upper() in ("LLC", "INC", "USA", "IT", "AI") else w.capitalize() for w in sorted(forms)[0].split())
+    words = re.findall(r"[A-Za-z0-9]+", pick)
+    body = " ".join(texts)
+    glued = len(re.findall(r"(?<![a-z0-9])" + re.escape("".join(words)) + r"(?![a-z0-9])", body, re.I))
+    spaced = len(re.findall(r"(?<![a-z0-9])" + r"[\s\-&']*".join(map(re.escape, words)) + r"(?![a-z0-9])", body, re.I))
+    return None if glued > spaced - glued else pick
+
+
+def name_from_registries(session: Session, limit: int = 2000, dry_run: bool = False) -> dict:
+    """Glued slug names ("Redlobster", "Tranetechnologies") get their words back from the DOL H-1B and E-Verify
+    employer lists when exactly one spelling there glues to the name (2026-12-23: 957 boards, 29,000 jobs).
+    A board on a startup ATS whose postings give no evidence is left alone (brands are often one word there).
+    Each board is tried once (probe_cache `name3:<id>`). No requests."""
+    from app.models import ProbeCache
+    from app.sources import ADAPTERS
+
+    tried = {k for (k,) in session.execute(select(ProbeCache.company_key).where(ProbeCache.company_key.like("name3:%")))}
+    todo = [c for c in session.scalars(select(Company).where(Company.enabled.is_(True)))
+            if f"name3:{c.id}" not in tried and _glued(c.name)
+            and not getattr(ADAPTERS.get(c.ats), "aggregator", False)][:limit]
+    if not todo:
+        return {"tried": 0, "renamed": 0}
+    found = registry_names(session, {_compact(c.name) for c in todo})
+    renamed, jobs, examples = 0, 0, []
+    for c in todo:
+        new = None
+        forms = found.get(_compact(c.name))
+        if forms:
+            ids = [i for (i,) in session.execute(text(
+                "SELECT id FROM jobs INDEXED BY ix_jobs_company_sync WHERE company_id = :c LIMIT 15"), {"c": c.id})]
+            texts = [d for (d,) in session.execute(select(JobText.description).where(JobText.job_id.in_(ids)))] if ids else []
+            new = split_glued(c.name, forms, texts)
+            if new and not texts and c.ats in _STARTUP_ATS:
+                new = None
+        if new and new != c.name:
+            examples.append(f"{c.name} -> {new}")
+            renamed += 1
+            if not dry_run:
+                jobs += rename(session, c, new)
+        if not dry_run:
+            session.merge(ProbeCache(company_key=f"name3:{c.id}", found=(new or "")[:200]))
+            session.commit()
+    return {"tried": len(todo), "renamed": renamed, "jobs": jobs, "examples": examples[:20]}
+
+
 AGGREGATOR_NAME_DAYS = 120
 _AGG_MARK = "aggnames:last_job_id"
 

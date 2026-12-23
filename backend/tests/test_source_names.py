@@ -240,3 +240,34 @@ def test_slug_names_drop_a_glued_careers_or_jobs_ending():
     assert name_from_slug("aalyria-careers") == "Aalyria"
     assert name_from_slug("careers") == "Careers"
     assert name_from_slug("koothjobs", keep_portal_words=True) == "Koothjobs"
+
+
+def test_glued_slug_names_get_their_words_back_from_the_government_lists(session):
+    from app.models import Company, EVerifyAccount, H1BSponsor, Job, JobText, ProbeCache
+    from app.pipeline import source_names
+
+    session.add_all([H1BSponsor(name="RED LOBSTER HOSPITALITY LLC", name_key="red lobster hospitality", filings=3),
+                     EVerifyAccount(name="Trane Technologies Company LLC", name_key="trane technologies", first_token="trane", open=True),
+                     H1BSponsor(name="ROCK WOOL INDUSTRIES", name_key="rock wool industries", filings=2),
+                     H1BSponsor(name="Salesforce Inc", name_key="salesforce", filings=9),
+                     H1BSponsor(name="Sales Force Partners", name_key="sales force partners", filings=1),
+                     H1BSponsor(name="Penny Lane LLC", name_key="penny lane", filings=1)])
+    red = Company(name="Redlobster", ats="icims", slug="redlobster")
+    trane = Company(name="Tranetechnologies", ats="phenom", slug="careers.tranetechnologies.com/us/en")
+    wool = Company(name="Rockwool", ats="workday", slug="rockwool|wd3|x")
+    sf = Company(name="Salesforce", ats="workday", slug="salesforce|wd12|x")
+    penny = Company(name="Pennylane", ats="ashby", slug="pennylane")  # a startup board with no postings: left alone
+    session.add_all([red, trane, wool, sf, penny])
+    session.flush()
+    job = Job(company_id=wool.id, external_id="1", title="Data Engineer", url="https://x/1", company_name="Rockwool", company_key="rockwool", fingerprint="fp-rockwool")
+    session.add(job)
+    session.flush()
+    session.add(JobText(job_id=job.id, description="At Rockwool we make stone wool. Rockwool is a brand."))
+    session.commit()
+
+    out = source_names.name_from_registries(session)
+    assert out["renamed"] == 2
+    assert (red.name, trane.name) == ("Red Lobster", "Trane Technologies")
+    assert (wool.name, sf.name, penny.name) == ("Rockwool", "Salesforce", "Pennylane")
+    assert session.get(ProbeCache, f"name3:{wool.id}") is not None
+    assert source_names.name_from_registries(session)["tried"] == 0  # each board once

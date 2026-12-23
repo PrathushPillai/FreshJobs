@@ -39,7 +39,7 @@ def test_money_that_is_not_the_jobs_pay_is_left_out(text):
 
 
 @pytest.mark.parametrize("text, problem", [
-    ("Pay range: $0.00 - $0.00", "under $10,000 a year"),
+    ("Pay range: $5,000 - $6,000 per year", "under $10,000 a year"),
     ("Salary: $150,000 - $120,000 per year", "low above high"),
     ("Salary: $120,000 - $150,000 per hour", "a salary-sized figure per hour"),
     ("Annual salary: $45 - $55 per year", "an hourly-sized figure per year"),
@@ -95,7 +95,7 @@ def test_a_platform_whose_pay_is_mostly_implausible_is_named(session):
 
 
 def test_many_implausible_salaries_across_platforms_warn(session):
-    bad, good = ["Pay range: $0.00 - $0.00"], ["Salary: $120,000 - $150,000 per year."]
+    bad, good = ["Salary: $150,000 - $120,000 per year."], ["Salary: $120,000 - $150,000 per year."]
     rows = _feed(session, {"greenhouse": good * 90 + bad * 9, "lever": good * 90 + bad * 9})
     check = health.check_salaries(session, rows)
     assert check.level == "warn" and "18 of them implausible" in check.detail and "(9%" in check.detail
