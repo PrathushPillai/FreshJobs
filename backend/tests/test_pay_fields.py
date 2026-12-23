@@ -144,3 +144,10 @@ def test_pay_wordings_from_the_health_check_of_2026_12_23():
     assert pay_ranges("You'll receive a $300 annual allowance to subscribe to news, on top of your base pay") == []
     assert stated_pay("Salary Range: Engineer 2 – $130,000 to $149.000/year") == (130000, 149000, "year")
     assert stated_pay("Pay: $45.50 per hour")[2] == "hour"
+
+
+def test_a_perk_word_on_the_next_line_does_not_cancel_the_pay():
+    from app.pipeline.pay import stated_pay
+
+    assert stated_pay("Compensation: $24.00 per hour\n\nSelf-Help Credit Union's internship program offers...")[:3] == (24, 24, "hour")
+    assert stated_pay("Base salary for this role is $180,000 annually\n\nAnnual bonus potential $20,000")[:3] == (180000, 180000, "year")

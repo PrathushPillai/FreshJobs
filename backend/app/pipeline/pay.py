@@ -33,7 +33,7 @@ _NOT_PAY_BEFORE = re.compile(r"\b(?:reimburse\w*|tuition|bonus|stipend|allowance
                              r"raised|budget|valuation|benefits? of|up to)\b[^$]{0,60}$", re.I)
 _NOT_PAY_AFTER = re.compile(r"\s*(?:per|/|a|an)\s*(?:family|ee|employee|person|member|dependent|participant)\b", re.I)
 # A perk named right after the figure: "$1.5K monthly meal stipend", "a $300 annual allowance" (2026-12-23).
-_PERK_AFTER = re.compile(r"[^.;$]{0,30}?\b(?:stipend|allowance|reimburse\w*|credit|budget|bonus|perk|gift)", re.I)
+_PERK_AFTER = re.compile(r"[^.;$\n]{0,30}?\b(?:stipend|allowance|reimburse\w*|credit|budget|bonus|perk|gift)", re.I)
 _BIG_WORD = re.compile(r"\s*(?:million|billion|trillion|mm|bn)\b", re.I)
 _UNIT = {"hour": "hour", "hr": "hour", "hourly": "hour", "year": "year", "yr": "year", "annual": "year",
          "annually": "year", "annum": "year", "yearly": "year", "month": "month", "mo": "month", "monthly": "month",
