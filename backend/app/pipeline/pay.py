@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 # A dollar figure: "$120,000", "$120000.00", "$120K", "$ 45.50". Millions and billions are never pay here.
 # "$149.000" is a thousands dot (2026-12-23: "$130,000 to $149.000/year" read as low above high).
-_AMOUNT = r"\$\s?(\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3})+(?![\d,])|\d+)(?:\.\d{1,2})?\s?([kKmMbB](?![a-zA-Z]))?"
+_AMOUNT = r"\$\s?(\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.000)+(?![\d,])|\d+)(?:\.\d{1,3})?\s?([kKmMbB](?![a-zA-Z]))?"
 _RANGE = re.compile(_AMOUNT + r"(?:\s*(?:USD|usd))?\s*(?:-|–|—|to|and)\s*(?:USD\s*)?" + _AMOUNT)
 _SINGLE = re.compile(_AMOUNT)
 _PAY_WORD = re.compile(r"\b(?:pay|paid|salary|salaries|compensation|wage|wages|rate|earn|earning|ote|base|hourly|"
@@ -22,7 +22,7 @@ _PAY_WORD = re.compile(r"\b(?:pay|paid|salary|salaries|compensation|wage|wages|r
 # ("hourly rate:", "annual salary of").
 # Never across a sentence end: "$142,171.20 - $213,256.80 USD. Hourly and salaried non-exempt employees ..."
 # was read as hourly (2026-12-23).
-_UNIT_AFTER = re.compile(r"^[^\w.]{0,3}(?:usd[^\w.]*|us dollars[^\w.]*)?(?:per|/|an|a|each)?\s*"
+_UNIT_AFTER = re.compile(r"^(?:\.(?=hr\b|hour\b|year\b|yr\b))?[^\w.]{0,3}(?:usd[^\w.]*|us dollars[^\w.]*)?(?:per|/|an|a|each)?\s*"
                          r"(hour|hr|hourly|year|yr|annual|annually|annum|month|mo|monthly|week|wk|weekly|day|daily)\b",
                          re.I)
 _UNIT_BEFORE = re.compile(r"\b(hourly|annual|annually|yearly|monthly|weekly|daily)\b[^$.;]{0,30}$", re.I)
@@ -33,7 +33,38 @@ _NOT_PAY_BEFORE = re.compile(r"\b(?:reimburse\w*|tuition|bonus|stipend|allowance
                              r"raised|budget|valuation|benefits? of|up to)\b[^$]{0,60}$", re.I)
 _NOT_PAY_AFTER = re.compile(r"\s*(?:per|/|a|an)\s*(?:family|ee|employee|person|member|dependent|participant)\b", re.I)
 # A perk named right after the figure: "$1.5K monthly meal stipend", "a $300 annual allowance" (2026-12-23).
-_PERK_AFTER = re.compile(r"[^.;$\n]{0,30}?\b(?:stipend|allowance|reimburse\w*|credit|budget|bonus|perk|gift)", re.I)
+_PERK_WORDS = {"stipend", "stipends", "allowance", "allowances", "reimbursement", "reimbursed", "credit", "credits",
+               "budget", "bonus", "bonuses", "perk", "perks", "gift", "gifts"}
+# words that may sit between a figure and its perk word ("$1.5K monthly meal stipend", "$80/day budget"); anything
+# else ("+", "plus", "uncapped") means the perk is something added to the pay, not the figure itself (2026-12-23)
+_PERK_FILLER = {"per", "a", "an", "each", "hr", "hour", "day", "week", "month", "year", "yr", "annual", "annually",
+                "monthly", "weekly", "quarterly", "yearly", "one-time", "meal", "meals", "wellness", "learning", "home",
+                "office", "remote", "work", "phone", "internet", "cell", "education", "educational", "tuition", "travel",
+                "fitness", "gym", "professional", "development", "signing", "sign-on", "relocation", "referral",
+                "employee", "usd", "lifestyle", "commuter", "commuting", "technology", "tech", "equipment", "book",
+                "books", "conference", "health", "food", "lunch", "setup", "set-up", "spending", "flex"}
+_PERK_TOKEN = re.compile(r"[A-Za-z][A-Za-z-]*|[^\sA-Za-z/]")
+# a range or figure labelled as a bonus or perk on its own line ("Target Bonus Range: $0.00 - $10,500.00")
+_PERK_LABEL = re.compile(r"(?:bonus|commission|allowance|sign[- ]?on|signing|relocation)[^\n$]{0,30}$", re.I)  # not stipend: an intern's stipend is pay
+_PAY_LABEL = re.compile(r"\b(?:salary|base|pay|wage|compensation|rate)\b", re.I)
+
+
+def _perk_after(text: str, end: int) -> bool:
+    """The figure is a perk: a perk word follows it on its line with only unit or kind words between."""
+    tail = text[end:end + 40].split("\n", 1)[0]
+    for k, tok in enumerate(_PERK_TOKEN.findall(tail)):
+        word = tok.lower()
+        if word in _PERK_WORDS:
+            return True
+        if word not in _PERK_FILLER or k >= 4:
+            return False
+    return False
+
+
+def _perk_label(text: str, start: int) -> bool:
+    """The figure's own line names a bonus or perk before it, and no salary word ("Target Bonus Range: $0 - $10,500")."""
+    line = text[max(0, start - 200):start].rsplit("\n", 1)[-1]  # the whole line: "Pay Range Including ... Bonus:"
+    return bool(_PERK_LABEL.search(line[-60:])) and not _PAY_LABEL.search(line)
 _BIG_WORD = re.compile(r"\s*(?:million|billion|trillion|mm|bn)\b", re.I)
 _UNIT = {"hour": "hour", "hr": "hour", "hourly": "hour", "year": "year", "yr": "year", "annual": "year",
          "annually": "year", "annum": "year", "yearly": "year", "month": "month", "mo": "month", "monthly": "month",
@@ -108,7 +139,8 @@ def pay_ranges(text: str | None) -> list[Pay]:
         lo, hi = _value(m.group(1), m.group(2)), _value(m.group(3), m.group(4))
         if lo is None or hi is None or _BIG_WORD.match(text, m.end()) or not _is_pay(text, m.start(), m.end()):
             continue
-        if lo <= 1:  # a placeholder: "$0.00 - $0.00", "$1—$100" (2026-12-23)
+        if lo <= 1 or _perk_label(text, m.start()):  # a placeholder ("$0.00 - $0.00", "$1—$100") or a bonus range
+            taken.append((m.start(), m.end()))  # its figures aren't single pay figures either (2026-12-23)
             continue
         if m.group(4) and not m.group(2) and lo < 1000:
             lo *= 1000  # "$120 - $150K": the K covers both ("$120,000 - $150K" has its own zeros)
@@ -120,7 +152,7 @@ def pay_ranges(text: str | None) -> list[Pay]:
         v = _value(m.group(1), m.group(2))
         unit = _unit(text, m.start(), m.end())
         if (v is None or unit is None or _BIG_WORD.match(text, m.end()) or not _is_pay(text, m.start(), m.end())
-                or _NOT_PAY_AFTER.match(text, m.end()) or _PERK_AFTER.match(text, m.end()) or v <= 1
+                or _NOT_PAY_AFTER.match(text, m.end()) or _perk_after(text, m.end()) or _perk_label(text, m.start()) or v <= 1
                 or _NOT_PAY_BEFORE.search(text[max(0, m.start() - 80):m.start()])):
             continue
         out.append(Pay(v, v, unit, m.group(0)))

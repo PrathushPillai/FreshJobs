@@ -151,3 +151,31 @@ def test_a_perk_word_on_the_next_line_does_not_cancel_the_pay():
 
     assert stated_pay("Compensation: $24.00 per hour\n\nSelf-Help Credit Union's internship program offers...")[:3] == (24, 24, "hour")
     assert stated_pay("Base salary for this role is $180,000 annually\n\nAnnual bonus potential $20,000")[:3] == (180000, 180000, "year")
+
+
+def test_pay_plus_a_bonus_keeps_its_range_and_a_bonus_range_is_not_pay():
+    from app.pipeline.pay import stated_pay
+
+    assert stated_pay("Get paid for leveling up your skills. Starts at $15/hr-$16.50 per hour + uncapped bonus commissions")[:3] == (15, 16, "hour")
+    assert stated_pay("The salary range for this position is $61,200/yr - $123,700/yr plus bonus.")[:3] == (61200, 123700, "year")
+    assert stated_pay("Annual Salary: $70,000.00 - $75,000.00\n\nBonus Range\nTarget Bonus Range: $0.00 - $10,500.00 Annually")[:3] == (70000, 75000, "year")
+    assert stated_pay("Daily Meals: MatX provides $80/day budget for food") is None
+    assert stated_pay("Perks: a $1.5K monthly meal stipend for every employee") is None
+
+
+def test_intern_stipends_total_pay_lines_and_dot_hr_are_pay():
+    from app.pipeline.pay import stated_pay
+
+    assert stated_pay("Get paid to learn: a competitive stipend of $800.00 to $900.00 per week")[:3] == (800, 900, "week")
+    assert stated_pay("Pay Range Including Potential Commissions, Incentive, Bonus, etc. Opportunities:$26.00 - $32.00")[:2] == (26, 32)
+    assert stated_pay("Pay Range\nThe expected salary for this position is $25.00.hr. Actual compensation will vary")[:3] == (25, 25, "hour")
+    assert stated_pay("Base Salary: $70,000 annual\nCommissions: $60,000 annual")[:3] == (70000, 70000, "year")
+
+
+def test_three_decimal_hourly_rates_and_dot_year():
+    from app.pipeline.pay import stated_pay
+
+    assert stated_pay("Starting hourly pay rate is $25.080. Perm hire rate is $26.334 after probation.")[:3] == (25, 25, "hour")
+    assert stated_pay("Salary Range: $24.036 - $27.90 per hour")[:3] == (24, 27, "hour")
+    assert stated_pay("The salary range for this position is $107,089.00/year- $159,027.00.year for California.")[:2] == (107089, 159027)
+    assert stated_pay("Salary: $149.000/year")[:2] == (149000, 149000)
