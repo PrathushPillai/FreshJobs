@@ -48,7 +48,7 @@ _NOT_TECH_FIRST = _words(
     # 2026-12-23, university sites: office and fundraising titles naming an IT-looking program ("Executive
     # Assistant-Analytics, Strategy, and Research", "Development Director for Talbot Embedded" (a seminary's
     # embedded program), "Coordinator, Programming and Marketing")
-    r"executive assistants?", r"(?<!software )(?<!product )(?<!application )development director(?=\s*(?:for |of |,|$))", r"programming and marketing",
+    r"executive assistants?", r"(?<!sw )(?<!software )(?<!product )(?<!application )development director(?=\s*(?:for |of |,|$))", r"programming and marketing",
     r"administrative coordinator",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
