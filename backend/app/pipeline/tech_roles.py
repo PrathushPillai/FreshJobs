@@ -124,7 +124,7 @@ _NOT_TECH = _words(
     r"partial hospitalization", r"oasis coder", r"behavioral health (?:tech\w*|specialist|counselor|worker|aide)",
     r"(?:support|family integration) specialist \(?(?:css\)?\s*)?[-–]?\s*behavioral", r"family integration specialist",
     r"(?:computer science|cs|stem|coding) teacher", r"(?:computer science|information technology) instructor",
-    r"low voltage tech\w*", r"warranty", r"\(hunter\s*\+\s*closer\)",
+    r"(?<!it )(?<!it / )low voltage tech\w*", r"warranty", r"\(hunter\s*\+\s*closer\)",
     # 2026-12-20 checkup: apparel and plumbing designers, food safety, fire-alarm and fuel systems trades, a
     # phlebotomist, marine-mammal care, an I&E (instrumentation & electrical) designer, store design studios.
     r"designer\s*[\[(]?\s*(?:dresses|swim\w*|knits?|wovens?|denim|footwear|apparel|handbags?|accessories|sleepwear|outerwear|menswear|womenswear|kids)",

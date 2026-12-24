@@ -522,5 +522,5 @@ def test_isolved_site_titles_of_2026_12_24_that_are_not_it():
               "AI Content Solutions Executive (Hunter + Closer)"):
         assert classify(t) == "other", t
     for t in ("PHP Developer", "Cypress Automation Engineer", "Behavioral Health Data Analyst", "CAM Software Engineer",
-              "Senior Software Engineer, Day Trading Platform", "Content Programming Engineer"):
+              "Senior Software Engineer, Day Trading Platform", "Content Programming Engineer", "IT / Low Voltage Technician / Supervisor", "IT Low Voltage Technician"):
         assert classify(t) != "other", t
