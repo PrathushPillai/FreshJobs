@@ -12,12 +12,20 @@ the freeze, with the stacks as they were then (the frozen work is usually still 
 was done. So the heartbeat also keeps Python's C-level watchdog armed (`faulthandler.dump_traceback_later`, re-armed
 every FAULT_REARM seconds, firing after FAULT_AFTER): it runs without the GIL and writes every thread's stack to
 `stall_dumps.log` next to the database while the freeze is still going, naming the thread that holds the GIL.
+
+Its first dump (22:35 UTC, 9.0 s) showed the GIL held by a tiny primary-key read (an auth session row) in a thread:
+an allocation there set off Python's full garbage collection, which walks every object the API keeps (place counts,
+role suggestions, the H-1B and wage caches) while nothing else runs. So every collection over GC_LOG_SECONDS is
+logged with its generation and length ("garbage collection took"), and GC_FREEZE_AFTER seconds after startup, once
+the caches are built, `gc.freeze()` moves the objects alive then out of the collector's reach: later full collections
+walk only what was made since.
 """
 
 from __future__ import annotations
 
 import asyncio
 import faulthandler
+import gc
 import logging
 import sys
 import threading
@@ -33,7 +41,12 @@ MAX_FRAMES = 12  # per thread, innermost last
 FAULT_REARM = 1.0
 FAULT_AFTER = 4.0
 
+GC_LOG_SECONDS = 0.5
+GC_FREEZE_AFTER = 600.0
+
 _last_beat = time.monotonic()
+_gc_started = 0.0
+last_gc: dict = {}
 _dump_file = None
 
 
@@ -74,6 +87,27 @@ def stacks(skip: int | None = None) -> str:
     return "\n".join(p for _, p in sorted(parts, key=lambda p: p[0]))
 
 
+def _gc_timer(phase: str, info: dict) -> None:
+    """gc.callbacks hook: time each collection; log the slow ones."""
+    global _gc_started
+    if phase == "start":
+        _gc_started = time.perf_counter()
+        return
+    took = time.perf_counter() - _gc_started
+    if took >= GC_LOG_SECONDS:
+        last_gc.update(at=time.time(), seconds=round(took, 2), generation=info.get("generation"),
+                       collected=info.get("collected"))
+        log.warning("garbage collection took %.1fs (generation %s, %s collected, %s frozen objects)", took,
+                    info.get("generation"), info.get("collected"), gc.get_freeze_count())
+
+
+def _freeze_later(delay: float) -> None:
+    time.sleep(delay)
+    gc.collect()
+    gc.freeze()
+    log.info("gc.freeze(): %s objects are no longer walked by full collections", gc.get_freeze_count())
+
+
 def _watch() -> None:
     me = threading.get_ident()
     reported_for = 0.0
@@ -94,5 +128,9 @@ def start(loop: asyncio.AbstractEventLoop | None = None) -> None:
             _dump_file = open(path, "a", buffering=1)  # noqa: SIM115 - kept open for the C watchdog
     except OSError:
         _dump_file = None
+    if _gc_timer not in gc.callbacks:
+        gc.callbacks.append(_gc_timer)
+    if _dump_file is not None:  # the live server, not tests
+        threading.Thread(target=_freeze_later, args=(GC_FREEZE_AFTER,), name="gc-freeze", daemon=True).start()
     (loop or asyncio.get_running_loop()).create_task(heartbeat())
     threading.Thread(target=_watch, name="stall-watch", daemon=True).start()

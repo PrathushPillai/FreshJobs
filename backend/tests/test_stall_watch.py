@@ -52,3 +52,20 @@ def test_a_freeze_that_holds_the_gil_is_dumped_by_the_c_watchdog(tmp_path, monke
     text = out.read()
     out.close()
     assert "Timeout" in text and "test_a_freeze_that_holds_the_gil" in text
+
+
+def test_a_slow_garbage_collection_is_logged(caplog, monkeypatch):
+    import gc
+    import logging
+
+    from app import stall_watch
+
+    monkeypatch.setattr(stall_watch, "GC_LOG_SECONDS", 0.0)
+    gc.callbacks.append(stall_watch._gc_timer)
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.stall_watch"):
+            gc.collect()
+    finally:
+        gc.callbacks.remove(stall_watch._gc_timer)
+    assert "garbage collection took" in caplog.text
+    assert stall_watch.last_gc["generation"] == 2
