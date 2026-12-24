@@ -969,3 +969,24 @@ def test_when_a_platform_answers_again_its_failing_boards_are_due_at_once(sessio
     assert not poller._due(b, now)
     poller.process_company(session, a, [], get_prefs(session), now)  # A answers again
     assert poller._due(b, now) and not poller._due(refused, now)
+
+
+def test_jobs_caught_up_after_an_outage_keep_their_own_dates(session, now):
+    """iCIMS was down six days (2026-12-17 to -24): when a board answers again, a job posted in the gap counts as
+    found at its posted date and one with no date at the gap's middle, so a week of postings doesn't top "newest
+    found" or alert as new; one posted today, or after a short gap, is found now."""
+    company, prefs = make_company(session), get_prefs(session)
+    process_company(session, company, [nj("0")], prefs, now - timedelta(days=6))  # the first scan, before the outage
+    company.poll_count, company.last_ok_at = 1, now - timedelta(days=6)
+    old, undated, today = nj("1"), nj("2"), nj("3")
+    old.posted_at = now - timedelta(days=4)
+    today.posted_at = now - timedelta(hours=3)
+    jobs = {j.external_id: j for j in process_company(session, company, [nj("0"), old, undated, today], prefs, now)}
+    assert jobs["1"].first_seen_at == now - timedelta(days=4)
+    assert jobs["2"].first_seen_at == now - timedelta(days=3)  # the gap's middle
+    assert jobs["2"].listed_until == now  # it may have gone live any time in the gap
+    assert jobs["3"].first_seen_at == now
+    company.last_ok_at = now - timedelta(hours=2)
+    later = now + timedelta(minutes=10)
+    [*_, fresh] = process_company(session, company, [nj("0"), old, undated, today, nj("4")], prefs, later)
+    assert fresh.first_seen_at == later

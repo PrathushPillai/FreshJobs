@@ -1515,6 +1515,10 @@ def _record_check(job_id: int, is_open: bool | None, why: str) -> dict:
         return {"open": is_open, "detail": why, "checked_at": now, "closed_at": job.closed_at}
 
 
+# The job panel shows the apply-page check as it comes; a site slower than this answers "couldn't check" (12 s seen
+# live, 2026-12-23) and the background liveness check tries again later.
+VERIFY_TIMEOUT = 8
+
 @app.post("/api/jobs/{job_id}/verify")
 async def verify_job(job_id: int):
     """Open the job's apply page now and close the job if it's gone (pipeline/liveness.py).
@@ -1523,7 +1527,7 @@ async def verify_job(job_id: int):
     (up to the 120 s busy timeout while a poll saved) and froze every other request, the whole site with it.
     """
     url = await asyncio.to_thread(_job_url, job_id)
-    async with public_client(timeout=15, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with public_client(timeout=VERIFY_TIMEOUT, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         is_open, why = await liveness.check(client, url)
     return await asyncio.to_thread(_record_check, job_id, is_open, why)
 

@@ -54,6 +54,22 @@ LAST_SEEN_RESOLUTION = timedelta(hours=24)  # was 6 h: on the cloud server's slo
 
 
 UNDATED_BASELINE_AGE = timedelta(days=7)  # a first-scan job with no date: see process_company
+# A board back after a long outage (iCIMS, 2026-12-17 to -24) lists everything posted meanwhile at once. Such a job is
+# "found" at its best estimate of going live (its posted date in the gap, else the gap's middle), not "now", when
+# that is more than CATCH_UP_NEW old: else a week of postings tops "newest found" and alerts as new.
+CATCH_UP_GAP = timedelta(hours=6)
+CATCH_UP_NEW = timedelta(hours=24)
+
+
+def caught_up_found_at(posted_at, now, gap_start):
+    """When a job first seen after a gap of CATCH_UP_GAP+ in a board's checks should count as found (see above)."""
+    if gap_start is None or now - gap_start < CATCH_UP_GAP:
+        return now
+    if posted_at is not None and gap_start <= posted_at <= now:
+        est = posted_at
+    else:
+        est = gap_start + (now - gap_start) / 2
+    return est if now - est > CATCH_UP_NEW else now
 
 def _ai_rescued(session: Session, title: str) -> bool:
     """Whether pipeline/ai_titles' nightly review called this title IT (cached; never fails a save)."""
@@ -642,7 +658,7 @@ def process_company(
             # A date in the future isn't a posting date (Stony Brook's Taleo board, 2026-12-14: 20 first-scan jobs
             # "posted" Dec 24 topped "newest found"): such a job counts as undated.
             first_seen_at=((nj.posted_at if nj.posted_at and nj.posted_at <= now + timedelta(hours=1) else
-                            now - UNDATED_BASELINE_AGE) if first_poll else now),
+                            now - UNDATED_BASELINE_AGE) if first_poll else caught_up_found_at(nj.posted_at, now, gap_start)),
             last_seen_at=now,
             listed_earliest=None if first_poll else gap_start,
             baseline=first_poll,
@@ -656,6 +672,8 @@ def process_company(
             same_poll_ids.add(pending.popleft().id)
         with session.no_autoflush:  # the half-built job is already attached via job.company
             apply_flags(session, job, prefs)
+            if job.listed_until is not None and job.first_seen_at < now:  # caught up after an outage: live by now
+                job.listed_until = now
             original = find_original(
                 session, job.company_key, nj.title, nj.location, nj.description, now,
                 settings.repost_window_days, same_poll_ids, company.id, titles,
