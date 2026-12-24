@@ -496,7 +496,9 @@ def test_university_teaching_and_office_titles_of_cornerstone_and_pageup_sites_a
                   "Computer-Aided Transcriber (Continuous)", "Executive Assistant-Analytics, Strategy, and Research",
                   "Development Director for Talbot Embedded", "Open Rank Tenure Line Position in Computer Science",
                   "School of Medicine-Open Rank-Digital Pathology/Informatics", "Coordinator, Programming and Marketing (FT)",
-                  "Math and Computer Science Learning Specialist (Part-time)"):
+                  "Math and Computer Science Learning Specialist (Part-time)",
+                  "26-27 AY Teaching Associate (TA) - Computer Science", "2026-27 Graduate Assistant 12 month - Computer Science",
+                  "Computer Science 4410 Grader", "Computer Science RSCA - ISA", "Dean, College of Engineering and Computer Science"):
         assert classify(title) == "other", title
         if "Instructor" in title or "Tutor" in title or "TPT" in title or "Endowed" in title:  # never rescued
             assert classify_job(title, "Python, SQL, AWS, machine learning, CI/CD pipelines.") == "other", title
