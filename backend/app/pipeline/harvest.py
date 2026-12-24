@@ -24,6 +24,9 @@ _SINGLETONS = {"amazon", "microsoft", "google", "apple"}
 
 
 _OPAQUE = re.compile(r"[0-9a-fA-F]{12,}|\d+")
+# Boards whose slug is an id but whose API names the employer (Paycom's company-name): kept as candidates, named
+# when added (2026-12-24).
+NAMED_BY_API = ("paycom",)
 
 
 def board_key(ats: str, slug: str) -> tuple[str, str]:
@@ -91,7 +94,7 @@ def board_candidates(urls: Iterable[str]) -> list[tuple[str, str]]:
         if not hit or hit[0] in _SINGLETONS or not auto_addable(hit[0]):
             continue
         key = board_key(*hit)
-        if key in seen or _OPAQUE.fullmatch(name_from_slug(hit[1]).replace(" ", "")):
+        if key in seen or (hit[0] not in NAMED_BY_API and _OPAQUE.fullmatch(name_from_slug(hit[1]).replace(" ", ""))):
             continue
         seen.add(key)
         out.append(hit)

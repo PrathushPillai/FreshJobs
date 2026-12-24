@@ -126,3 +126,38 @@ def test_a_board_switched_off_during_the_poll_is_not_saved(session, now):
     session.add(other)
     session.flush()
     assert len(poller._save(session, other, [nj("9")], prefs, now, True)) == 1
+
+
+@pytest.mark.asyncio
+async def test_any_error_saving_one_source_leaves_the_rest_of_the_poll_running(session, monkeypatch, tmp_path):
+    """NEOGOV's None department (a TypeError in process_company) failed the whole bulk lane (2026-12-24)."""
+    from app.config import settings
+
+    monkeypatch.setitem(poller.ADAPTERS, "echo", Echo())
+    empty = tmp_path / "companies.yaml"
+    empty.write_text("[]")
+    monkeypatch.setattr(settings, "companies_file", empty)
+
+    async def nothing(*a, **k):
+        return []
+
+    monkeypatch.setattr(poller, "maybe_sync_yc", nothing)
+    monkeypatch.setattr(poller, "maybe_sync_lists", nothing)
+    monkeypatch.setattr(poller, "verify_due", lambda *a, **k: asyncio.sleep(0, 0))
+    real_save = poller._save
+
+    def odd_save(session_, company, *args):
+        if company.slug == "bad-board":
+            raise TypeError("'NoneType' object is not subscriptable")
+        return real_save(session_, company, *args)
+
+    monkeypatch.setattr(poller, "_save", odd_save)
+    session.add_all([Company(name="Bad", ats="echo", slug="bad-board"), Company(name="Good", ats="echo", slug="good")])
+    session.commit()
+
+    summary = await poller.poll_once("fast")
+    session.expire_all()
+    good = session.query(Company).filter_by(slug="good").one()
+    bad = session.query(Company).filter_by(slug="bad-board").one()
+    assert summary["errors"] == 1 and (good.last_status or "").startswith("ok")
+    assert (bad.last_status or "").startswith("error: save failed (TypeError)")

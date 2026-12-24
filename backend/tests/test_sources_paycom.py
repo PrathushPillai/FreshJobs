@@ -63,3 +63,9 @@ def test_paycom_portal_without_a_session_fails_instead_of_reading_no_jobs(monkey
             assert "session" in str(e)
         else:
             raise AssertionError("expected a failure")
+
+
+def test_paycom_portals_from_common_crawl_are_candidates_despite_their_id_slug():
+    from app.pipeline.harvest import board_candidates
+    url = f"https://www.paycomonline.net/v4/ats/web.php/portal/{KEY}/jobs/311905"
+    assert board_candidates([url]) == [("paycom", KEY)]

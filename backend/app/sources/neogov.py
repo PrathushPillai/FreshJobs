@@ -76,7 +76,7 @@ def list_jobs(host: str, text: str) -> tuple[list[NormalizedJob], int | None]:
         place = re.sub(r"^[^,]*\b(?:County|Parish)\s*[\u2013-]\s*", "", place)  # "Thurston County - Olympia, WA"
         job = NormalizedJob(external_id=jid, title=title, url=f"https://{host}{html.unescape(link.group(1))}",
                             locations=[place] if place else [], company_name=attrs.get("employer") or None)
-        job.department = attrs.get("department") or None
+        job.department = attrs.get("department") or ""
         text_only = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(block)))
         if pm := _PAY.search(text_only):
             low, high = (float(x.replace(",", "")) for x in pm.group(1, 2))

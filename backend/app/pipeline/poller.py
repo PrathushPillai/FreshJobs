@@ -664,7 +664,7 @@ def process_company(
             remote=nj.remote,
             url=nj.url,
             description=nj.description,
-            department=nj.department[:200],
+            department=(nj.department or "")[:200],  # an adapter may leave it None
             pay_min=nj.pay_min, pay_max=nj.pay_max, pay_period=nj.pay_period, pay_currency=nj.pay_currency,
             pay_source="ats" if nj.pay_min is not None else None,
             posted_at=nj.posted_at,
@@ -1178,8 +1178,9 @@ async def poll_once(lane: str | None = None) -> dict:
                         if new_jobs is None:  # switched off meanwhile: nothing saved, nothing to record
                             skipped_off += 1
                         break
-                    except SQLAlchemyError as e:
-                        # One source failing (e.g. the database stayed locked) mustn't break the rest of the poll.
+                    except Exception as e:  # noqa: BLE001
+                        # One source failing (e.g. the database stayed locked, or an adapter's odd field: NEOGOV's
+                        # None department, 2026-12-24, failed the whole bulk lane) mustn't break the rest of the poll.
                         company = await asyncio.to_thread(_recover_failed_save, session, company)
                         if company is not None and "database is locked" in str(e) and attempt + 1 < SAVE_TRIES:
                             log.warning("Saving %s: database locked, trying again", label)

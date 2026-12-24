@@ -92,3 +92,22 @@ def test_neogov_refusal_makes_the_scan_incomplete(monkeypatch):
         jobs = asyncio.run(go())
     assert [j.external_id for j in jobs] == ["1-0"]
     assert not NeogovAdapter().last_fetch_complete(HOST)
+
+
+def test_a_job_without_a_department_saves(session):
+    from app.models import Company
+    from app.pipeline.poller import process_company
+    from app.sources.base import NormalizedJob
+
+    company = Company(name="NEOGOV", ats="neogov", slug=HOST)
+    session.add(company)
+    session.commit()
+    job = NormalizedJob(external_id="1-0", title="Developer", url="https://x/1", locations=["Austin, TX"],
+                        company_name="City of Austin")
+    job.department = None
+    from datetime import datetime, timezone
+
+    from app.models import Job
+    from app.prefs import get_prefs
+    process_company(session, company, [job], get_prefs(session), datetime.now(timezone.utc))
+    assert session.query(Job).one().department == ""
