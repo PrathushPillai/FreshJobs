@@ -116,6 +116,15 @@ _EDGE_FIRST = _words(r"operations research", r"production support", r"hardware t
 
 # Look tech, aren't: checked next.
 _NOT_TECH = _words(
+    # 2026-12-24, isolved sites: machine and building-controls programmers, care and broadcast "programming",
+    # a partial-hospitalization (PHP) counselor, home-health OASIS coders, behavioral health support staff, K-12
+    # teachers, low-voltage trades, warranty desks, sales "hunters".
+    r"(?:plasma table|press brake|cam|alphacam|cabinet vision|bas|fire alarm(?: systems?)?|cad/) ?programm(?:er|ing)",
+    r"(?:day|meal|content distribution|broadcast)\b[^,]{0,20}programming", r"php (?:counselor|therapist|clinician)",
+    r"partial hospitalization", r"oasis coder", r"behavioral health (?:tech\w*|specialist|counselor|worker|aide)",
+    r"(?:support|family integration) specialist \(?(?:css\)?\s*)?[-–]?\s*behavioral", r"family integration specialist",
+    r"(?:computer science|cs|stem|coding) teacher", r"(?:computer science|information technology) instructor",
+    r"low voltage tech\w*", r"warranty", r"\(hunter\s*\+\s*closer\)",
     # 2026-12-20 checkup: apparel and plumbing designers, food safety, fire-alarm and fuel systems trades, a
     # phlebotomist, marine-mammal care, an I&E (instrumentation & electrical) designer, store design studios.
     r"designer\s*[\[(]?\s*(?:dresses|swim\w*|knits?|wovens?|denim|footwear|apparel|handbags?|accessories|sleepwear|outerwear|menswear|womenswear|kids)",
@@ -342,7 +351,7 @@ _STORE_TAIL = re.compile(r"\s*[-,]?\s*Store\s*#.*$", re.I)
 # Cloud Hospital" read as IT (2026-12-20).
 _CLOUD_CITY = re.compile(r"\b(?:St\.?|Saint)\s+Cloud\b", re.I)
 # Cypress the place (Cypress, TX; Cypress Creek), not the testing tool (2026-12-20: a nurse practitioner job was IT).
-_CYPRESS_PLACE = re.compile(r"\bCypress(?=,\s*[A-Z]{2}\b|\s+(?:Creek|Gardens|Point|Woods|Lake|Station|Bay|Hills|Ridge|Springs|Pkwy|Parkway|Rd|Road|Blvd)\b)")
+_CYPRESS_PLACE = re.compile(r"\b(?:Baker\s+|Barker\s+)?Cypress(?=$|,\s*[A-Z]{2}\b|\s+(?:Creek|Gardens|Point|Woods|Lake|Station|Bay|Hills|Ridge|Springs|Pkwy|Parkway|Rd|Road|Blvd)\b)")
 
 # "IT" only in capitals: a lowercase "it" is the pronoun ("Make it happen").
 _IT = re.compile(r"(?<![A-Za-z0-9])IT(?![A-Za-z0-9])")

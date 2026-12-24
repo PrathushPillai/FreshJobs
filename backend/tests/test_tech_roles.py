@@ -509,3 +509,18 @@ def test_university_teaching_and_office_titles_of_cornerstone_and_pageup_sites_a
                   "Regional Director of Technical Support", "DEAN | FLUOR System Administrator Officer"):
         assert classify(title) == "tech", title
     assert classify("Software Development Director") != "other"
+
+
+def test_isolved_site_titles_of_2026_12_24_that_are_not_it():
+    for t in ("Behavioral Health Technician (BHT) - Youth Day Programming (Glendale)", "Child Meal Programming Coordinator",
+              "PHP Counselor", "Oasis Coder and Quality Assurance - Home Health", "Beverage Mart Clerk - Baker Cypress",
+              "Plasma Table Programmer / Operator", "Press Brake Programmer + Operator", "CAM Programmer", "BAS Programmer",
+              "Fire Alarm Systems Programmer", "CABINET VISION AND ALPHACAM PROGRAMMER", "CAD/Programming Drafting Professional",
+              "Internship- Content Distribution & Programming", "Computer Science Teacher", "Computer Science Instructor",
+              "Low Voltage Technician III/IV - Data Center (Cat6 Terminations)", "Warranty & Technical Support Representative",
+              "Family Integration Specialist", "Community Support Specialist (CSS) - Behavioral Health",
+              "AI Content Solutions Executive (Hunter + Closer)"):
+        assert classify(t) == "other", t
+    for t in ("PHP Developer", "Cypress Automation Engineer", "Behavioral Health Data Analyst", "CAM Software Engineer",
+              "Senior Software Engineer, Day Trading Platform", "Content Programming Engineer"):
+        assert classify(t) != "other", t
