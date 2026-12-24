@@ -22,3 +22,33 @@ def test_a_blocked_event_loop_is_reported_with_the_blocking_stack(caplog, monkey
         asyncio.run(main())
     stalls = [r.getMessage() for r in caplog.records if "event loop stalled" in r.getMessage()]
     assert len(stalls) == 1 and "blocking_work" in stalls[0]
+
+
+def test_a_freeze_that_holds_the_gil_is_dumped_by_the_c_watchdog(tmp_path, monkeypatch):
+    """faulthandler writes every thread's stack while the freeze is still going (2026-12-24)."""
+    import asyncio
+    import faulthandler
+    import time
+
+    from app import stall_watch
+
+    out = open(tmp_path / "stall_dumps.log", "w+")
+    monkeypatch.setattr(stall_watch, "_dump_file", out)
+    monkeypatch.setattr(stall_watch, "FAULT_REARM", 0.05)
+    monkeypatch.setattr(stall_watch, "FAULT_AFTER", 0.3)
+
+    async def run():
+        beat = asyncio.create_task(stall_watch.heartbeat())
+        await asyncio.sleep(0.2)
+        time.sleep(0.8)  # the loop (and here the GIL) is held, as in a freeze
+        beat.cancel()
+
+    try:
+        asyncio.run(run())
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+    out.flush()
+    out.seek(0)
+    text = out.read()
+    out.close()
+    assert "Timeout" in text and "test_a_freeze_that_holds_the_gil" in text

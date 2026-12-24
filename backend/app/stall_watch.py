@@ -7,11 +7,17 @@ the next freeze name its cause: a task on the event loop stamps the time every B
 stamp and, when it is more than STALL_SECONDS old, logs every thread's stack once for that stall (app frames first).
 It costs one wake-up a second. A freeze of the GIL itself delays the watcher too, so its report then comes right after
 the freeze, with the stacks as they were then (the frozen work is usually still on top).
+
+2026-12-24: a 9.9 s freeze whose report showed no app code anywhere: by the time the watcher got the GIL the work
+was done. So the heartbeat also keeps Python's C-level watchdog armed (`faulthandler.dump_traceback_later`, re-armed
+every FAULT_REARM seconds, firing after FAULT_AFTER): it runs without the GIL and writes every thread's stack to
+`stall_dumps.log` next to the database while the freeze is still going, naming the thread that holds the GIL.
 """
 
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import logging
 import sys
 import threading
@@ -24,14 +30,33 @@ BEAT = 0.25
 STALL_SECONDS = 2.0
 CHECK_EVERY = 0.5
 MAX_FRAMES = 12  # per thread, innermost last
+FAULT_REARM = 1.0
+FAULT_AFTER = 4.0
 
 _last_beat = time.monotonic()
+_dump_file = None
+
+
+def _dump_path():
+    from pathlib import Path
+
+    from app.config import settings
+
+    if ":memory:" in settings.database_url or not settings.database_url.startswith("sqlite:///"):
+        return None
+    from app.matching import _models_dir
+
+    return Path(_models_dir()).parent / "stall_dumps.log"
 
 
 async def heartbeat() -> None:
     global _last_beat
+    armed = 0.0
     while True:
         _last_beat = time.monotonic()
+        if _dump_file is not None and _last_beat - armed >= FAULT_REARM:
+            armed = _last_beat
+            faulthandler.dump_traceback_later(FAULT_AFTER, repeat=False, file=_dump_file)
         await asyncio.sleep(BEAT)
 
 
@@ -62,5 +87,12 @@ def _watch() -> None:
 
 def start(loop: asyncio.AbstractEventLoop | None = None) -> None:
     """Start the heartbeat on the running loop and the watcher thread (once)."""
+    global _dump_file
+    try:
+        path = _dump_path()
+        if path is not None:
+            _dump_file = open(path, "a", buffering=1)  # noqa: SIM115 - kept open for the C watchdog
+    except OSError:
+        _dump_file = None
     (loop or asyncio.get_running_loop()).create_task(heartbeat())
     threading.Thread(target=_watch, name="stall-watch", daemon=True).start()
