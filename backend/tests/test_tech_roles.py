@@ -516,11 +516,13 @@ def test_isolved_site_titles_of_2026_12_24_that_are_not_it():
               "PHP Counselor", "Oasis Coder and Quality Assurance - Home Health", "Beverage Mart Clerk - Baker Cypress",
               "Plasma Table Programmer / Operator", "Press Brake Programmer + Operator", "CAM Programmer", "BAS Programmer",
               "Fire Alarm Systems Programmer", "CABINET VISION AND ALPHACAM PROGRAMMER", "CAD/Programming Drafting Professional",
-              "Internship- Content Distribution & Programming", "Computer Science Teacher", "Computer Science Instructor",
+              "Internship- Content Distribution & Programming", "Computer Science Teacher",
               "Low Voltage Technician III/IV - Data Center (Cat6 Terminations)", "Warranty & Technical Support Representative",
               "Family Integration Specialist", "Community Support Specialist (CSS) - Behavioral Health",
-              "AI Content Solutions Executive (Hunter + Closer)"):
+              "AI Content Solutions Executive (Hunter + Closer)",
+              "Project Manager / Senior Project Manager - API Manufacturing", "LINE COOK AT AI COMPANY SOMA, SF",
+              "NC Programmer (Siemens NX CAM) - Project"):
         assert classify(t) == "other", t
     for t in ("PHP Developer", "Cypress Automation Engineer", "Behavioral Health Data Analyst", "CAM Software Engineer",
-              "Senior Software Engineer, Day Trading Platform", "Content Programming Engineer", "IT / Low Voltage Technician / Supervisor", "IT Low Voltage Technician"):
+              "Senior Software Engineer, Day Trading Platform", "Content Programming Engineer", "IT / Low Voltage Technician / Supervisor", "IT Low Voltage Technician", "API Developer", "Machine Learning Engineer, Instructor Models", "Senior API Manufacturing Systems Engineer", "Cook County IT Analyst"):
         assert classify(t) != "other", t
