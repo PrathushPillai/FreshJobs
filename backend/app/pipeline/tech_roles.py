@@ -48,7 +48,7 @@ _NOT_TECH_FIRST = _words(
     # 2026-12-23, university sites: office and fundraising titles naming an IT-looking program ("Executive
     # Assistant-Analytics, Strategy, and Research", "Development Director for Talbot Embedded" (a seminary's
     # embedded program), "Coordinator, Programming and Marketing")
-    r"executive assistants?", r"development director", r"regional director", r"programming and marketing",
+    r"executive assistants?", r"(?<!software )(?<!product )(?<!application )development director", r"regional director", r"programming and marketing",
     r"administrative coordinator",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
@@ -69,7 +69,7 @@ _NEVER_RESCUED = _words(
     # Technology", "Clinical Instructor, Computer Aided Design Drafting", "TPT - Computer Science", "Tutor Module 5:
     # Information Technology", endowed chairs, "Open Rank ... Bioinformatics") and captioners
     r"(?:clinical )?instructor (?:in|of)", r"^(?:clinical )?instructor\s*[,:\-–]", r"clinical instructor",
-    r"tpt", r"tutors?", r"learning specialist", r"endowed (?:chair|professorship)", r"open rank",
+    r"tpt", r"tutors?", r"(?<!machine )(?<!deep )(?<!reinforcement )learning specialist", r"endowed (?:chair|professorship)", r"open rank",
     r"computer[- ]aided transcriber", r"cart (?:captioner|transcriber|provider)")
 
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",

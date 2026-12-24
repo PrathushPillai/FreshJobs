@@ -305,6 +305,7 @@ def test_care_and_trade_techs_billers_and_welding_inspectors_are_not_it():
     for title in ("Senior Tech Lead", "AWS Cloud Engineer", "HTML/CSS Developer", "Data Center Technician",
                   "Senior IT Tech", "Lab Data Scientist"):
         assert classify(title) == "tech", title
+    assert classify("Software Development Director") != "other"
 
 
 def test_feed_read_of_2026_12_19_non_it_titles():
@@ -499,5 +500,7 @@ def test_university_teaching_and_office_titles_of_cornerstone_and_pageup_sites_a
         if "Instructor" in title or "Tutor" in title or "TPT" in title or "Endowed" in title:  # never rescued
             assert classify_job(title, "Python, SQL, AWS, machine learning, CI/CD pipelines.") == "other", title
     for title in ("Senior Embedded Software Engineer", "AWS Technical Instructor", "IT Instructor",
-                  "Programmer Analyst I (FT)", "Instructional Technology Specialist", "Software Engineer - Embedded"):
+                  "Programmer Analyst I (FT)", "Instructional Technology Specialist", "Software Engineer - Embedded",
+                  "Machine Learning Specialist"):
         assert classify(title) == "tech", title
+    assert classify("Software Development Director") != "other"
