@@ -97,11 +97,6 @@ def _lane_busy(lane: str) -> bool:
 WARM_AFTER_START_SECONDS = 20  # the server answers by then; the index warm-up runs alongside
 
 
-def _warm_first_pages_soon() -> None:
-    time.sleep(WARM_AFTER_START_SECONDS)
-    log.info("first pages warmed after startup: %s", warm_pages.warm())
-
-
 def _after_poll(lane: str, summary: dict) -> None:
     """The API process's share of a finished poll (the worker does scoring and alerts)."""
     _last_poll[lane] = summary
@@ -111,7 +106,8 @@ def _after_poll(lane: str, summary: dict) -> None:
         _jobs_cache.clear()
         _refresh_place_counts_if_old()  # location picker counts catch up with new jobs, at most every 20 minutes
         threading.Thread(target=_warm_suggestions, daemon=True).start()
-        threading.Thread(target=warm_pages.warm, daemon=True).start()  # people's first pages read ahead
+        if settings.scheduler_enabled:
+            warm_pages.warm_in_background()  # people's first pages read ahead, in their own process
 
 
 # Counting stops here ("2,000+"): counting further meant reading up to 10,000 matching jobs (42 s cold).
@@ -240,7 +236,7 @@ async def lifespan(app: FastAPI):
             include, exclude = list(p.include_keywords), list(p.exclude_keywords)
         threading.Thread(target=refresh_role_match, args=(include, exclude), daemon=True).start()  # rules may have changed
         threading.Thread(target=_warm_suggestions, daemon=True).start()  # the "Your roles" bar's counts
-        threading.Thread(target=_warm_first_pages_soon, daemon=True).start()  # each person's first page
+        warm_pages.warm_in_background(delay=WARM_AFTER_START_SECONDS)  # each person's first page
         scoring.refresh_in_background()  # jobs found while the backend was off
         _open_counts_lock.acquire()
         threading.Thread(target=_recount_open_jobs, daemon=True).start()  # the Sources page's counts

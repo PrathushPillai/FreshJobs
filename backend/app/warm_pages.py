@@ -15,6 +15,8 @@ import json
 import logging
 import os
 import secrets
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -106,6 +108,27 @@ def remember(cookie: str, query: str) -> None:
         _save(state)
 
 
+_proc: subprocess.Popen | None = None
+_proc_lock = threading.Lock()
+
+
+def warm_in_background(delay: float = 0) -> None:
+    """Run warm() in its own low-priority process. The replays only warm the disk cache, which every process shares,
+    and run inside the API they took Python's GIL from the event loop: the stall watch logged the whole site frozen
+    4-10 s five times on 2026-12-24, each time while a replay (and the role counts) ran after a fast poll."""
+    global _proc
+    with _proc_lock:
+        if _proc is not None and _proc.poll() is None:
+            return  # the last one is still warming
+        cmd = [sys.executable, "-m", "app.warm_pages"] + (["--delay", str(delay)] if delay else [])
+        extra = {"preexec_fn": lambda: os.nice(10)} if os.name != "nt" else {}
+        try:
+            _proc = subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), stdin=subprocess.DEVNULL,
+                                     **extra)
+        except OSError:
+            log.warning("Could not start the first-page warm-up", exc_info=True)
+
+
 def warm(app=None) -> dict:
     """Replay every recently active person's remembered first pages. One run at a time; never raises."""
     if not _warming.acquire(blocking=False):
@@ -159,3 +182,16 @@ def _warm(app) -> dict:
                     s.commit()
             _replaying.discard(hashed)
     return {"pages": done, "seconds": round(took, 1)}
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Replay recently active people's first pages (warms the disk cache).")
+    parser.add_argument("--delay", type=float, default=0, help="seconds to wait first")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "httpx2"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    time.sleep(args.delay)
+    log.info("first pages warmed: %s", warm())

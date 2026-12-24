@@ -52,3 +52,25 @@ def test_a_warm_replay_is_not_logged_as_a_slow_request(client, monkeypatch, capl
     assert not seen and "slow request" not in caplog.text
     client.get("/api/jobs?limit=40")  # another query: the same one would be served from the page cache
     assert seen
+
+
+def test_the_warm_up_runs_in_its_own_process_one_at_a_time(monkeypatch):
+    """Replays inside the API took the event loop's turns (whole-site freezes of 4-10 s, 2026-12-24)."""
+    started = []
+
+    class FakeProc:
+        def __init__(self, cmd, **kw):
+            started.append(cmd)
+            self.running = True
+
+        def poll(self):
+            return None if self.running else 0
+
+    monkeypatch.setattr(warm_pages.subprocess, "Popen", FakeProc)
+    monkeypatch.setattr(warm_pages, "_proc", None)
+    warm_pages.warm_in_background(delay=20)
+    warm_pages.warm_in_background()  # the first is still warming: no second process
+    assert len(started) == 1 and started[0][1:] == ["-m", "app.warm_pages", "--delay", "20"]
+    warm_pages._proc.running = False
+    warm_pages.warm_in_background()
+    assert len(started) == 2
