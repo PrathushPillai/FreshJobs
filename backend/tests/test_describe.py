@@ -116,3 +116,17 @@ async def test_jazzhr_page_without_json_ld_gives_its_description_and_place():
     async with httpx.AsyncClient() as client:
         text = await fetch_description(client, url)
     assert text and "pre-connectorized fiber" in text
+
+
+def test_jazzhr_old_resumator_layout_gives_its_description_and_place():
+    """9 in 10 open IT JazzHR jobs left without a description (2026-12-23) used the older "resumator" page layout."""
+    from app.sources import NormalizedJob
+    from app.sources.jazzhr import page_details
+
+    body = "We test web and mobile apps with Selenium and Python, write test plans and track defects in Jira. " * 3
+    page = ('<h2 id="resumator-job-location" class="resumator-jobs-text">\n\t<strong>Location:</strong> Austin, TX\t</h2>'
+            f'<div id="resumator-job-description" class="resumator-jobs-text clrfix"><p>{body}</p></div>'
+            '<div id="resumator-job-button-email">Email</div><div id="resumator-content-right-wrapper">Apply form</div>')
+    job = page_details(NormalizedJob(external_id="1", title="QA Tester", url="u", locations=[], description=""), page)
+    assert job.locations == ["Austin, TX"]
+    assert job.description.startswith("We test web") and "Apply form" not in job.description and "Email" not in job.description

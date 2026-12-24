@@ -47,15 +47,21 @@ _DESCRIPTION_BLOCK = re.compile(r'id="job-description"[^>]*>(.*?)(?=<[^>]+id="(?
                                 r'job-application-form-container)"|$)', re.S)
 _LOCATION_ATTR = re.compile(r'<div title="Location">\s*(?:<i[^>]*></i>)?\s*([^<]+?)\s*</div>')
 _SHARE_APPLY_TAIL = re.compile(r"(?:\s*(?:Share|Apply))+\s*$")
+# The older "resumator" layout (2026-12-23: 9 in 10 of the open IT JazzHR jobs left without a description used it):
+# the text sits in id="resumator-job-description" up to the email/social/back buttons or the right-hand column, the
+# place in <h2 id="resumator-job-location"><strong>Location:</strong> Austin, TX</h2>.
+_OLD_DESCRIPTION_BLOCK = re.compile(r'id="resumator-job-description"[^>]*>(.*?)(?=<[^>]+id="(?:resumator-job-button-[\w-]+|'
+                                    r'resumator-social-links|resumator-content-right-wrapper)"|$)', re.S)
+_OLD_LOCATION = re.compile(r'id="resumator-job-location"[^>]*>\s*<strong>\s*Location:\s*</strong>\s*([^<]+?)\s*</h2>')
 
 
 def page_details(job: NormalizedJob, page: str) -> NormalizedJob:
     """The description block and the header's place, for a page without a JobPosting."""
-    if m := _DESCRIPTION_BLOCK.search(page):
+    if m := (_DESCRIPTION_BLOCK.search(page) or _OLD_DESCRIPTION_BLOCK.search(page)):
         text = _SHARE_APPLY_TAIL.sub("", html_to_text(m.group(1))).strip()
         if len(text) >= 100:
             job.description = text
-    if m := _LOCATION_ATTR.search(page):
+    if m := (_LOCATION_ATTR.search(page) or _OLD_LOCATION.search(page)):
         place = " ".join(m.group(1).split())
         job.locations = [place]
         job.remote = "remote" in place.lower()
