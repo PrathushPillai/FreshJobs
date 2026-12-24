@@ -59,6 +59,10 @@ SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", 
              # 2026-12-20: one JSON list per ApplicantPro site (plus its /jobs/ page once for the domain id)
              "applicantpro",
              "ukg", "brassring",
+             # 2026-12-24: one session page plus a 100-job list request
+             "paycom",
+             # 2026-12-24: one RSS feed per Taleo Business Edition site
+             "taleobe",
              "peopleadmin", "cornerstone", "pageup",
              # 2026-12-12: Comeet answers every position in one list request (details only for unknown ids)
              "comeet")
@@ -258,7 +262,7 @@ def is_test_board(ats: str, slug: str, name: str = "") -> bool:
     ADP boards are GUIDs by design, and so are UKG's (`{host}/{tenant}/{board guid}`)."""
     if _TEST_BOARD.search(slug.replace("_", "-")) or _TEST_BOARD.search(name or ""):
         return True
-    return ats not in ("paylocity", "adp", "ukg") and bool(_GUID.search(slug))
+    return ats not in ("paylocity", "adp", "ukg", "paycom") and bool(_GUID.search(slug))
 
 
 async def from_board_lists(client: httpx.AsyncClient, only: list[str] | None = None, dry_run: bool = False,

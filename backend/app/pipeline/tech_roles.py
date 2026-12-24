@@ -125,6 +125,8 @@ _NOT_TECH = _words(
     r"(?:support|family integration) specialist \(?(?:css\)?\s*)?[-–]?\s*behavioral", r"family integration specialist",
     r"(?:computer science|cs|stem|coding) teacher",
     r"api (?:manufacturing|production|plant|synthesis|process chemist\w*)(?! (?:systems?|software|it|data|automation))", r"(?:line|prep|sous|head|lead|short order|pastry|breakfast) cooks?",
+    # 2026-12-24, PageUp university feeds: a campus named "Ozarks Tech Campus" is no tech job; nor is an art model
+    r"tech campus", r"life drawing", r"(?:art|figure) models?",
     r"\bnc programm\w*", r"cam nc",
     r"(?<!it )(?<!it / )low voltage tech\w*", r"warranty", r"\(hunter\s*\+\s*closer\)",
     # 2026-12-20 checkup: apparel and plumbing designers, food safety, fire-alarm and fuel systems trades, a

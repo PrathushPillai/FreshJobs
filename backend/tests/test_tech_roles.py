@@ -526,3 +526,10 @@ def test_isolved_site_titles_of_2026_12_24_that_are_not_it():
     for t in ("PHP Developer", "Cypress Automation Engineer", "Behavioral Health Data Analyst", "CAM Software Engineer",
               "Senior Software Engineer, Day Trading Platform", "Content Programming Engineer", "IT / Low Voltage Technician / Supervisor", "IT Low Voltage Technician", "API Developer", "Machine Learning Engineer, Instructor Models", "Senior API Manufacturing Systems Engineer", "Cook County IT Analyst"):
         assert classify(t) != "other", t
+
+
+def test_a_tech_campus_and_life_drawing_models_are_not_it():
+    from app.pipeline.tech_roles import classify
+    assert classify("Part-Time Little Caesars Team Member (Flexible Schedule | Ozarks Tech Campus)") == "other"
+    assert classify("Life Drawing Models") == "other"
+    assert classify("Machine Learning Engineer, Foundation Models") != "other"

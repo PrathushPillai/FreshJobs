@@ -566,6 +566,9 @@
 - name: Jobicy
   ats: jobicy
   slug: geo=usa
+- name: NEOGOV (public employers)
+  ats: neogov
+  slug: www.governmentjobs.com
 - name: NY State Jobs
   ats: nystatejobs
   slug: statejobs.ny.gov
