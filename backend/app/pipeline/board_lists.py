@@ -59,7 +59,7 @@ SUPPORTED = ("greenhouse", "lever", "ashby", "bamboohr", "breezy", "recruitee", 
              # 2026-12-20: one JSON list per ApplicantPro site (plus its /jobs/ page once for the domain id)
              "applicantpro",
              "ukg", "brassring",
-             "peopleadmin",
+             "peopleadmin", "cornerstone", "pageup",
              # 2026-12-12: Comeet answers every position in one list request (details only for unknown ids)
              "comeet")
 # 8, not 20 (2026-11-30): the check shares the server's address with the polls, and Greenhouse and Workable both
@@ -205,7 +205,7 @@ async def vet(client: httpx.AsyncClient, ats: str, slug: str) -> tuple[int, int,
             places = [(" | ".join(j.locations), j.remote, j.title) for j in jobs]
     except Exception:  # noqa: BLE001 - any failure means "not a board we can use"
         return None
-    if ats == "peopleadmin":
+    if ats in ("peopleadmin", "cornerstone"):
         # US colleges' sites, whose feeds often place a job only on "Campus" (2026-12-21): a job counts as US
         # unless its place is a real place abroad.
         us = [title for text, remote, title in places

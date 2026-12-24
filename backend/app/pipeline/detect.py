@@ -25,7 +25,7 @@ _NOT_A_BOARD = {"www", "app", "api", "help", "support", "status", "blog", "marke
 # module name. Imported lazily (adapters may import this module).
 PLUGIN_SOURCES = ("phenom", "jibe", "radancy", "avature", "taleo", "ukg", "brassring", "paycom", "dayforce", "adp", "paylocity",
                   "jobdiva", "jobvite", "zoho", "manatal", "bullhorn", "comeet", "jobscore", "teamtailor",
-                  "applicantpro", "peopleadmin")
+                  "applicantpro", "peopleadmin", "cornerstone", "pageup")
 _plugin_modules: list | None = None
 
 
