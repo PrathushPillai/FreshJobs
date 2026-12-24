@@ -494,13 +494,16 @@ def test_university_teaching_and_office_titles_of_cornerstone_and_pageup_sites_a
                   "The Wesley and Joy Daniels Endowed Chair in Software Engineering",
                   "Open Rank UNMCCC Cancer Computational Biology & Bioinformatics",
                   "Computer-Aided Transcriber (Continuous)", "Executive Assistant-Analytics, Strategy, and Research",
-                  "Development Director for Talbot Embedded", "Coordinator, Programming and Marketing (FT)",
+                  "Development Director for Talbot Embedded", "Open Rank Tenure Line Position in Computer Science",
+                  "School of Medicine-Open Rank-Digital Pathology/Informatics", "Coordinator, Programming and Marketing (FT)",
                   "Math and Computer Science Learning Specialist (Part-time)"):
         assert classify(title) == "other", title
         if "Instructor" in title or "Tutor" in title or "TPT" in title or "Endowed" in title:  # never rescued
             assert classify_job(title, "Python, SQL, AWS, machine learning, CI/CD pipelines.") == "other", title
     for title in ("Senior Embedded Software Engineer", "AWS Technical Instructor", "IT Instructor",
                   "Programmer Analyst I (FT)", "Instructional Technology Specialist", "Software Engineer - Embedded",
-                  "Machine Learning Specialist"):
+                  "Machine Learning Specialist", "Principal AI Engineer - AI Tutor",
+                  "BI Developer – Open Rank (Senior / Principal)", "Development Director - IT Project Manager",
+                  "Regional Director of Technical Support"):
         assert classify(title) == "tech", title
     assert classify("Software Development Director") != "other"
