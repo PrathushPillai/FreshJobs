@@ -485,3 +485,19 @@ def test_lawyers_are_not_it_whatever_field_they_cover():
         assert classify(t) == "other", t
     assert classify("Legal Engineer") != "other"
     assert classify("Counseling Software Engineer") != "other"
+
+
+def test_university_teaching_and_office_titles_of_cornerstone_and_pageup_sites_are_not_it():
+    for title in ("Instructor in Information Technology", "Clinical Instructor, Computer Aided Design Drafting",
+                  "TPT - Computer Science (FA26-SU27)", "Tutor Module 5: Information Technology (Metro)",
+                  "The Wesley and Joy Daniels Endowed Chair in Software Engineering",
+                  "Open Rank UNMCCC Cancer Computational Biology & Bioinformatics",
+                  "Computer-Aided Transcriber (Continuous)", "Executive Assistant-Analytics, Strategy, and Research",
+                  "Development Director for Talbot Embedded", "Coordinator, Programming and Marketing (FT)",
+                  "Math and Computer Science Learning Specialist (Part-time)"):
+        assert classify(title) == "other", title
+        if "Instructor" in title or "Tutor" in title or "TPT" in title or "Endowed" in title:  # never rescued
+            assert classify_job(title, "Python, SQL, AWS, machine learning, CI/CD pipelines.") == "other", title
+    for title in ("Senior Embedded Software Engineer", "AWS Technical Instructor", "IT Instructor",
+                  "Programmer Analyst I (FT)", "Instructional Technology Specialist", "Software Engineer - Embedded"):
+        assert classify(title) == "tech", title

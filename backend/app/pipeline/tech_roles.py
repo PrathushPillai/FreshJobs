@@ -45,6 +45,11 @@ _NOT_TECH_FIRST = _words(
     # 2026-12-23 feed audit: lawyers whatever field they cover ("Senior Cybersecurity Counsel", "AI Counsel")
     r"(?:general |deputy general |associate general |senior |sr\.? |product |privacy |commercial |corporate )?counsel",
     r"attorneys?", r"lawyers?", r"paralegals?",
+    # 2026-12-23, university sites: office and fundraising titles naming an IT-looking program ("Executive
+    # Assistant-Analytics, Strategy, and Research", "Development Director for Talbot Embedded" (a seminary's
+    # embedded program), "Coordinator, Programming and Marketing")
+    r"executive assistants?", r"development director", r"regional director", r"programming and marketing",
+    r"administrative coordinator",
     r"^(?:(?:sr\.?|senior|principal|lead|staff)\s+)?(?:finance|financial|procurement|energy procurement|sourcing|tax|"
     r"accounting|treasury|payroll|legal|recruiting|marketing|brand|events?|real estate) "
     r"(?:manager|director|analyst|lead|partner|specialist|associate)(?=\s*(?:[,:\-–|(]|$))")
@@ -59,7 +64,13 @@ _NEVER_RESCUED = _words(
     # on-campus jobs for the university's own students; "Student Researcher" or "Student ... Engineer" roles
     # open to any student stay (the dry run of 2026-12-21 would have hidden them)
     r"student (?:assistant|worker|employee|tech|technician|help|desktop|classroom|lab|staff)s?",
-    r"federal work[- ]study", r"(?:undergraduate|graduate) student (?:staff|assistant|worker|employee)s?")
+    r"federal work[- ]study", r"(?:undergraduate|graduate) student (?:staff|assistant|worker|employee)s?",
+    # 2026-12-23, Cornerstone and PageUp university sites: more teaching posts ("Instructor in Information
+    # Technology", "Clinical Instructor, Computer Aided Design Drafting", "TPT - Computer Science", "Tutor Module 5:
+    # Information Technology", endowed chairs, "Open Rank ... Bioinformatics") and captioners
+    r"(?:clinical )?instructor (?:in|of)", r"^(?:clinical )?instructor\s*[,:\-–]", r"clinical instructor",
+    r"tpt", r"tutors?", r"learning specialist", r"endowed (?:chair|professorship)", r"open rank",
+    r"computer[- ]aided transcriber", r"cart (?:captioner|transcriber|provider)")
 
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      # 2026-12-20 checkup: IT titles the rules hid.
