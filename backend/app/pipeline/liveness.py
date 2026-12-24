@@ -85,6 +85,8 @@ async def check(client: httpx.AsyncClient, url: str) -> tuple[bool | None, str]:
     if "error=true" in str(r.url):
         return False, "apply page redirects to an error"
     html = r.text[:600_000]
+    if account_gone(html):
+        return False, "taken down (the employer's job board account is no longer active)"
     if _posting_data(html):
         # The page still carries the posting as data (JSON-LD JobPosting, Phenom's jobDetail): open. Phrases are
         # only a fallback: matched in descriptions, "job you are looking for" and "until the position is filled"
@@ -95,6 +97,15 @@ async def check(client: httpx.AsyncClient, url: str) -> tuple[bool | None, str]:
         if not _OPEN_CONTEXT.search(text_[max(0, m.start() - 12):m.start()]):
             return False, f'apply page says "{m.group(0)}"'
     return True, "open"
+
+
+# JazzHR answers 200 with this page for every job of an account that left it (2026-12-24: most open IT JazzHR jobs
+# whose page gave no description), so it counts as gone, like a 404, for the sweep too.
+_ACCOUNT_GONE = re.compile(r"<title>\s*JazzHR - Inactive Career Page\s*</title>", re.I)
+
+
+def account_gone(html: str) -> bool:
+    return bool(_ACCOUNT_GONE.search(html[:5000]))
 
 
 def _posting_data(html: str) -> bool:

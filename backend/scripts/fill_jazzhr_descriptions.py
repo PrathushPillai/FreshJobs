@@ -23,7 +23,7 @@ from app.db import SessionLocal
 from app.models import Company, Job, JobLocation
 from app.pipeline.locations import parse_locations
 from app.pipeline.poller import USER_AGENT, apply_flags
-from app.pipeline.liveness import close
+from app.pipeline.liveness import account_gone, close
 from app.prefs import get_prefs
 from app.sources.base import NormalizedJob
 from app.sources.jazzhr import _with_details
@@ -55,7 +55,7 @@ def save(results: list[tuple[int, NormalizedJob]], gone: list[tuple[int, int]]) 
                 for jid, status in gone:
                     job = s.get(Job, jid)
                     if job is not None and job.closed_at is None:
-                        close(s, job, f"apply page is gone (HTTP {status})", now)
+                        close(s, job, status if isinstance(status, str) else f"apply page is gone (HTTP {status})", now)
                 for jid, page in results:
                     job = s.get(Job, jid)
                     if job is None or job.closed_at is not None or len((page.description or "").strip()) < 100:
@@ -112,6 +112,10 @@ async def main(dry_run: bool, limit: int | None) -> None:
                 raise RuntimeError("HTTP 429 four times in a row: stopping")
             if r.status_code != 200:
                 counts["error"] += 1
+                return jid, None
+            if account_gone(r.text):
+                counts["gone"] += 1
+                gone.append((jid, "taken down (the employer's job board account is no longer active)"))
                 return jid, None
             page = _with_details(NormalizedJob(external_id="", title="", url=urls[jid]), r.text)
             if len((page.description or "").strip()) < 100:

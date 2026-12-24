@@ -163,6 +163,21 @@ def test_the_same_role_removed_twice_offers_to_leave_it_out_of_for_you(client, s
     assert client.post("/api/feed-rules", json={"kind": "title", "value": own}).status_code == 400
 
 
+def test_differently_worded_titles_sharing_a_role_offer_that_role(client, session, now):  # noqa: F811
+    """"Senior Sales Engineer - Cloud Platform" and "Solutions Sales Engineer" both name "sales engineer"."""
+    from app.hidden_api import _phrases
+
+    assert _phrases("solutions sales engineer") == ["solutions sales", "sales engineer"]
+    assert _phrases("head of data platform") == ["head of data", "data platform"]
+    _more(session, now, [nj("s1", "Senior Sales Engineer - Cloud Platform", "Miami, FL"),
+                         nj("s2", "Solutions Sales Engineer", "Miami, FL")])
+    ids = _ids(client)
+    first = client.post(f"/api/jobs/{ids['Senior Sales Engineer - Cloud Platform']}/hide", json={"reason": "not_a_fit"})
+    assert first.json()["suggest"] is None
+    got = client.post(f"/api/jobs/{ids['Solutions Sales Engineer']}/hide", json={"reason": "not_interested"}).json()
+    assert got["suggest"]["value"] == "sales engineer" and got["suggest"]["count"] == 2
+
+
 def test_already_applied_elsewhere_goes_in_the_tracker(client, session, now):  # noqa: F811
     jid = _id(client, "data analyst")
     got = client.post(f"/api/jobs/{jid}/hide", json={"reason": "applied"}).json()

@@ -107,11 +107,42 @@ def suggest(session: Session, user: User, job: Job, reason: str) -> dict | None:
             titles = session.scalars(select(Job.title).where(Job.id.in_(
                 select(HiddenJob.job_id).where(HiddenJob.user_id == user.id, HiddenJob.created_at >= since,
                                                HiddenJob.reason.in_(("not_a_fit", "not_interested"))))))
-            n = sum(1 for t in titles if role_of(t) == role)
+            roles = [role_of(t) for t in titles]
+            n = sum(1 for r in roles if r == role)
             if n >= LEARN_AFTER:
                 return {"kind": "title", "value": role, "label": f"Leave “{role}” out of For you", "count": n,
                         "text": f"You've removed {n} “{role}” jobs."}
+            # Titles worded differently that share a role: "Senior Sales Engineer, Cloud" and "Solutions Sales
+            # Engineer" both name "sales engineer". The longest phrase of 2-3 words of this role found whole in
+            # LEARN_AFTER removed roles, never one too broad for this user or already left out.
+            left_out = {k.lower() for k in prefs.exclude_keywords or []}
+            for phrase in _phrases(role):
+                if phrase in left_out or too_broad(phrase, list(mine)):
+                    continue
+                pat = re.compile(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])")
+                n = sum(1 for r in roles if pat.search(r))
+                if n >= LEARN_AFTER:
+                    return {"kind": "title", "value": phrase, "label": f"Leave “{phrase}” out of For you",
+                            "count": n, "text": f"You've removed {n} “{phrase}” jobs."}
     return None
+
+
+_FILLER = {"and", "or", "of", "the", "for", "in", "at", "to", "with", "a", "an", "on", "by", "&", "/", "-"}
+
+
+def _phrases(role: str) -> list[str]:
+    """Runs of 2-3 words of a role, longest first, that neither start nor end with a filler word."""
+    words = role.split()
+    out = []
+    for size in (3, 2):
+        for i in range(len(words) - size + 1):
+            run = words[i:i + size]
+            if run[0] in _FILLER or run[-1] in _FILLER or any(len(w) < 2 for w in run):
+                continue
+            phrase = " ".join(run)
+            if phrase != role and phrase not in out:
+                out.append(phrase)
+    return out
 
 
 APPLIED_NOTE = "Applied elsewhere (from Remove from my feed)"

@@ -90,6 +90,13 @@ class Adapter(ABC):
         last fetch that hit a cap: iCIMS portals past MAX_PAGES)."""
         return self.capped_ages_out
 
+    def id_scope(self, slug: str) -> str | None:
+        """When job ids are shared by several of this platform's boards (a PageUp instance: every California State
+        University campus is a code on instance 873, and a posting for several campuses is listed on each with one
+        job id), the slug prefix those boards share, ending in "/". A new job whose id is open on a sibling board
+        is marked a duplicate of it. None: ids belong to one board."""
+        return None
+
     def is_configured(self) -> bool:
         """False if the adapter needs API keys that aren't set; it's then skipped."""
         return True

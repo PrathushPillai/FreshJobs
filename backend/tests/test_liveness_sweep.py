@@ -109,3 +109,18 @@ async def test_the_sweep_closes_only_pages_that_are_gone(session, now):
     async with httpx.AsyncClient() as client:
         counts = await sweep_source(session, client, "jazzhr", now, limit=10)
     assert counts["closed"] == 1 and jobs[0].closed_at is None and jobs[1].closed_at is not None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_sweep_closes_jobs_of_a_jazzhr_account_that_is_no_longer_active(session, now):
+    """JazzHR answers 200 with an "Inactive Career Page" for every job of an account that left it (2026-12-24)."""
+    _, _, jobs = _jazz(session, now)
+    respx.get(jobs[0].url).mock(return_value=httpx.Response(200, text=(
+        "<html><head><title>JazzHR - Inactive Career Page</title></head>"
+        "<body>This account is no longer active. Learn more about JazzHR.</body></html>")))
+    for job in jobs[1:]:
+        respx.get(job.url).mock(return_value=httpx.Response(200, text="Apply"))
+    async with httpx.AsyncClient() as client:
+        counts = await sweep_source(session, client, "jazzhr", now, limit=10)
+    assert counts["closed"] == 1 and jobs[0].closed_at is not None and jobs[1].closed_at is None

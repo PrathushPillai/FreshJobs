@@ -557,6 +557,23 @@ def misses_to_close(company: Company) -> int:
 COMMIT_SECONDS = 2.0
 
 
+def _id_siblings(session: Session, company: Company):
+    """A function giving the ids of the other enabled boards whose job ids this board shares (Adapter.id_scope),
+    read on first use; an empty list for most platforms."""
+    adapter = ADAPTERS.get(company.ats)
+    scope = adapter.id_scope(company.slug or "") if adapter else None
+    cache: list[list[int]] = []
+
+    def ids() -> list[int]:
+        if scope is None:
+            return []
+        if not cache:
+            cache.append([i for i, slug in session.execute(select(Company.id, Company.slug).where(
+                Company.ats == company.ats, Company.id != company.id, Company.slug.startswith(scope)))])
+        return cache[0]
+    return ids
+
+
 def process_company(
     session: Session, company: Company, fetched: list[NormalizedJob], prefs: UserPrefs, now: datetime,
     *, complete: bool = True, commit_every: int | None = None,
@@ -592,6 +609,7 @@ def process_company(
     deadlines: dict[datetime, list[int]] = {}  # apply-by date -> known jobs to give it (written with other changes)
     vouches = board_vouches(company.ats)
     lists_gone = bool(getattr(ADAPTERS.get(company.ats), "lists_gone_jobs", False))
+    siblings = _id_siblings(session, company)  # boards sharing this one's job ids (Adapter.id_scope)
 
     last_commit = time.monotonic()
     for nj in fetched:
@@ -679,6 +697,10 @@ def process_company(
                 settings.repost_window_days, same_poll_ids, company.id, titles,
                 url=nj.url, aggregator=aggregator,
             )
+            if original is None and siblings():
+                original = session.scalars(select(Job).where(
+                    Job.company_id.in_(siblings()), Job.external_id == nj.external_id,
+                    Job.closed_at.is_(None)).limit(1)).first()
         drop_description_if_not_it(job)  # after the repost check, which compares descriptions
         kind, detail = "seen", ""
         if (original is not None and original.closed_at is None and original.company_id != company.id

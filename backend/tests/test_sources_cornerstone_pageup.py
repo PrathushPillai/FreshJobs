@@ -88,3 +88,36 @@ def test_pageup_reads_the_rss_feed_and_places_region_only_jobs_at_the_home_place
     assert consultant.locations == ["Hayward, CA"]
     assert consultant.description == "Supports Azure and Linux." and consultant.posted_at.day == 18
     assert analyst.locations == ["Concord, CA"]
+
+
+def test_one_posting_for_several_campuses_of_a_pageup_instance_is_shown_once(session):
+    """CSU campuses share PageUp instance 873: a San Francisco Bay Region job is listed on the East Bay, SF State and
+    Sonoma feeds with one job id (2026-12-24). The second and third copies are duplicates of the first."""
+    from datetime import datetime, timezone
+
+    from app.models import Company
+    from app.pipeline.poller import process_company
+    from app.prefs import get_prefs
+    from app.sources import NormalizedJob
+
+    now = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
+    prefs = get_prefs(session)
+    boards = [Company(name=n, ats="pageup", slug=s, poll_count=1) for n, s in
+              (("California State University, East Bay", "873/eb|Hayward, CA"),
+               ("San Francisco State University", "873/sf|San Francisco, CA"),
+               ("Kenyon College", "695/cw|Gambier, OH"))]
+    session.add_all(boards)
+    session.flush()
+
+    def job(slug):
+        return NormalizedJob(external_id="564426", title="Network Engineer, San Francisco Bay Region Network",
+                             url=f"https://careers.pageuppeople.com/{slug}/en-us/job/564426/x",
+                             locations=["San Francisco, CA"], description="Run the regional network. " * 10)
+
+    first = process_company(session, boards[0], [job("873/eb")], prefs, now)[0]
+    session.flush()
+    second = process_company(session, boards[1], [job("873/sf")], prefs, now)[0]
+    other = process_company(session, boards[2], [job("695/cw")], prefs, now)[0]
+    assert not first.is_repost
+    assert second.is_repost and second.repost_of_id == first.id
+    assert not other.is_repost  # another instance: ids are its own

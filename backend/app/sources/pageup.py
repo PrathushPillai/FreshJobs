@@ -83,6 +83,10 @@ class PageUpAdapter(Adapter):
     max_concurrency = 3
     min_interval_minutes = 30
 
+    def id_scope(self, slug: str) -> str | None:
+        instance = slug.partition("/")[0]
+        return f"{instance}/" if instance.isdigit() else None
+
     async def fetch(self, client: httpx.AsyncClient, slug: str, *, known_ids: Set[str] = frozenset(),
                     first_scan: bool = False, **_) -> list[NormalizedJob]:
         site, _, home = slug.partition("|")
