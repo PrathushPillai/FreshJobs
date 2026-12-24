@@ -72,8 +72,8 @@ _NEVER_RESCUED = _words(
     r"^tpt", r"(?<!ai )tutors?", r"(?<!machine )(?<!deep )(?<!reinforcement )learning specialist", r"endowed (?:chair|professorship)", r"^open rank", r"(?<=-)\s*open rank(?=\s*-)", r"tenure[- ](?:line|track)",
     r"computer[- ]aided transcriber", r"cart (?:captioner|transcriber|provider)",
     # Cal State campus sites (PageUp): student teaching and grading jobs, deans
-    r"teaching associates?", r"graduate (?:teaching )?assistants?", r"graders?", r"rsca", r"instructional student assistants?",
-    r"^dean\b", r"dean (?:of|for)")
+    r"teaching associates?", r"graduate (?:teaching )?assistants?", r"(?<!motor )graders?", r"rsca", r"instructional student assistants?",
+    r"^dean\s*[,\-–]", r"dean (?:of|for)")
 
 _TECH_FIRST = _words(r"e-?discovery", r"litigation support",
                      # 2026-12-20 checkup: IT titles the rules hid.

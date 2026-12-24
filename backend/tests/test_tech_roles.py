@@ -506,6 +506,6 @@ def test_university_teaching_and_office_titles_of_cornerstone_and_pageup_sites_a
                   "Programmer Analyst I (FT)", "Instructional Technology Specialist", "Software Engineer - Embedded",
                   "Machine Learning Specialist", "Principal AI Engineer - AI Tutor",
                   "BI Developer – Open Rank (Senior / Principal)", "Development Director - IT Project Manager",
-                  "Regional Director of Technical Support"):
+                  "Regional Director of Technical Support", "DEAN | FLUOR System Administrator Officer"):
         assert classify(title) == "tech", title
     assert classify("Software Development Director") != "other"
