@@ -8,7 +8,9 @@ only on some sites, and a cut-short description). robots.txt disallows only /adm
 and the internal job lists. The terms reserve ApplicantPro's right to block job aggregators (the user chose to
 read it anyway, 2026-12-20); we read public career pages only, at a gentle pace, with FreshJobsBot's User-Agent.
 
-slug: the subdomain, lowercase, e.g. "systemssolutions".
+slug: the subdomain, lowercase, e.g. "systemssolutions" ({sub}.applicantpro.com), or the full host of a site on
+isolved's own domain, e.g. "learnbaker.isolvedhire.com" (2026-12-24: the same platform, same /jobs/ page and JSON
+requests; its subdomains don't answer under applicantpro.com, and feeds.isolvedhire.com lists ~7,600 sites).
 """
 from __future__ import annotations
 
@@ -29,8 +31,8 @@ REQUEST_SPACING = 0.5    # one shared host behind every subdomain
 GET_PARAMS = {"isInternal": 0, "showLocation": 1, "showEmploymentType": 1, "showDate": 1, "showWorkplaceType": 1}
 
 _NOT_BOARDS = {"www", "feeds", "static", "api", "admin", "app", "help", "support", "blog", "mail", "cdn"}
-_DETECT = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9][A-Za-z0-9-]{0,62})\.applicantpro\.com", re.I)
-PAGE_MARKER = re.compile(r"(?<![a-z0-9-])[a-z0-9][a-z0-9-]{0,62}\.applicantpro\.com", re.I)
+_DETECT = re.compile(r"(?<![A-Za-z0-9-])([A-Za-z0-9][A-Za-z0-9-]{0,62})\.(applicantpro|isolvedhire)\.com", re.I)
+PAGE_MARKER = re.compile(r"(?<![a-z0-9-])[a-z0-9][a-z0-9-]{0,62}\.(?:applicantpro|isolvedhire)\.com", re.I)
 _DOMAIN_ID = re.compile(r"domainId\s*:\s*(\d+)")
 _SITE_NAME = re.compile(r'"career_site_name"\s*:\s*"([^"]*)"')
 
@@ -42,8 +44,14 @@ def detect(url: str) -> str | None:
     for m in _DETECT.finditer(url or ""):
         sub = m.group(1).lower()
         if sub not in _NOT_BOARDS:
-            return sub
+            return sub if m.group(2).lower() == "applicantpro" else f"{sub}.isolvedhire.com"
     return None
+
+
+def host(slug: str) -> str:
+    """The site's host: a plain subdomain is on applicantpro.com, a full host (isolved's domain) is itself."""
+    slug = slug.lower()
+    return slug if "." in slug else f"{slug}.applicantpro.com"
 
 
 def slug_from_page(url: str, html: str) -> str | None:
@@ -103,7 +111,7 @@ def from_list(slug: str, j: dict) -> NormalizedJob | None:
     job = NormalizedJob(
         external_id=str(j["id"]),
         title=j["title"].strip(),
-        url=j.get("jobUrl") or f"https://{slug}.applicantpro.com/jobs/{j['id']}",
+        url=j.get("jobUrl") or f"https://{host(slug)}/jobs/{j['id']}",
         locations=[place] if place else [],
         remote="remote" in workplace and "hybrid" not in workplace,
         department=(j.get("orgTitle") or "").strip(),
@@ -138,7 +146,7 @@ class ApplicantProAdapter(Adapter):
     async def _domain_id(self, client: httpx.AsyncClient, slug: str) -> str:
         if slug in _domain_ids:
             return _domain_ids[slug]
-        resp = await self._get(client, f"https://{slug}.applicantpro.com/jobs/")
+        resp = await self._get(client, f"https://{host(slug)}/jobs/")
         if resp.status_code == 404:
             raise ValueError(f"no ApplicantPro site {slug!r}")
         resp.raise_for_status()
@@ -152,7 +160,7 @@ class ApplicantProAdapter(Adapter):
                     first_scan: bool = False, **_) -> list[NormalizedJob]:
         slug = slug.lower()
         domain = await self._domain_id(client, slug)
-        resp = await self._get(client, f"https://{slug}.applicantpro.com/core/jobs/{domain}",
+        resp = await self._get(client, f"https://{host(slug)}/core/jobs/{domain}",
                                params={"getParams": json.dumps(GET_PARAMS)})
         resp.raise_for_status()
         try:
@@ -170,7 +178,7 @@ class ApplicantProAdapter(Adapter):
             budget -= 1
             try:
                 resp = await self._get(
-                    client, f"https://{slug}.applicantpro.com/core/jobs/{domain}/{job.external_id}/job-details")
+                    client, f"https://{host(slug)}/core/jobs/{domain}/{job.external_id}/job-details")
             except httpx.HTTPError:
                 continue
             if resp.status_code == 429:

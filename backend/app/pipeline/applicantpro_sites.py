@@ -9,6 +9,11 @@ US clearly-IT job is added under its own career-site name, unless that name read
 firm (staffing, consulting, recruiting). What the first scan then shows is judged by the hourly new-board review
 (`board_review`), and staffing firms by the nightly AI review.
 
+isolved's own domain (2026-12-24): `feeds.isolvedhire.com/site_map_index.xml` lists every isolvedhire.com site
+(~7,600, all stamped with today's date, so it is a directory, not a change list). Its sites (slug = the full host,
+"learnbaker.isolvedhire.com") are read in turn: never-checked first, then the oldest verdict, each again after
+`RECHECK_HOURS` (a week), `MAX_CHECKS` a run (~1,900 a day, so the whole list about every 4 days at most).
+
     python -m app.pipeline.applicantpro_sites [--dry-run]
 """
 from __future__ import annotations
@@ -25,45 +30,56 @@ from app.models import Company, ProbeCache
 
 log = logging.getLogger(__name__)
 
-INDEX = "https://feeds.applicantpro.com/site_map_index.xml"
-MAX_CHECKS = 60   # sites read a run (the index lists about a dozen)
+INDEXES = ("https://feeds.applicantpro.com/site_map_index.xml", "https://feeds.isolvedhire.com/site_map_index.xml")
+MAX_CHECKS = 80   # sites read a run
 MAX_ADD = 20
-RECHECK_HOURS = 24
-_SITE = re.compile(r"<loc>\s*https?://([A-Za-z0-9][A-Za-z0-9-]{0,62})\.applicantpro\.com/job_site_map\.xml", re.I)
+RECHECK_HOURS = 24 * 7
+_SITE = re.compile(r"<loc>\s*https?://([A-Za-z0-9][A-Za-z0-9-]{0,62})\.(applicantpro|isolvedhire)\.com/job_site_map\.xml",
+                   re.I)
 
 
 def sites_in(xml: str) -> list[str]:
-    """The subdomains the sitemap index lists, lowercase, in order, once each."""
+    """The sites the sitemap index lists, as slugs (a subdomain on applicantpro.com, else the full isolvedhire.com
+    host), in order, once each."""
     from app.sources.applicantpro import _NOT_BOARDS
 
     seen: list[str] = []
-    for sub in (m.group(1).lower() for m in _SITE.finditer(xml or "")):
-        if sub not in _NOT_BOARDS and sub not in seen:
-            seen.append(sub)
+    for m in _SITE.finditer(xml or ""):
+        sub = m.group(1).lower()
+        slug = sub if m.group(2).lower() == "applicantpro" else f"{sub}.isolvedhire.com"
+        if sub not in _NOT_BOARDS and slug not in seen:
+            seen.append(slug)
     return seen
 
 
 def _due(session, subs: list[str], now: datetime) -> list[str]:
-    tracked = set(session.scalars(select(Company.slug).where(Company.ats == "applicantpro")))
-    due = []
+    """Untracked sites never checked first, then the oldest verdicts past `RECHECK_HOURS`."""
+    tracked = {s.lower() for s in session.scalars(select(Company.slug).where(Company.ats == "applicantpro"))}
+    keys = [f"bl:applicantpro:{sub}" for sub in subs]
+    checked: dict[str, datetime] = {}
+    for i in range(0, len(keys), 500):
+        for row in session.scalars(select(ProbeCache).where(ProbeCache.company_key.in_(keys[i:i + 500]))):
+            when = row.probed_at
+            if when and when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            checked[row.company_key.removeprefix("bl:applicantpro:")] = when
+    fresh, stale = [], []
     for sub in subs:
         if sub in tracked:
             continue
-        cached = session.get(ProbeCache, f"bl:applicantpro:{sub}")
-        when = cached.probed_at if cached else None
-        if when and when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        if when and now - when < timedelta(hours=RECHECK_HOURS):
-            continue
-        due.append(sub)
-    return due[:MAX_CHECKS]
+        when = checked.get(sub)
+        if when is None:
+            fresh.append(sub)
+        elif now - when >= timedelta(hours=RECHECK_HOURS):
+            stale.append((when, sub))
+    return (fresh + [sub for _, sub in sorted(stale)])[:MAX_CHECKS]
 
 
 async def _check(subs: list[str]) -> list[tuple[str, tuple | None, str]]:
     """(sub, vet result, the site's own name) for each site."""
     from app.pipeline import board_lists
     from app.sources import http_util
-    from app.sources.applicantpro import site_name
+    from app.sources.applicantpro import host, site_name
 
     out = []
     async with http_util.client(timeout=30, follow_redirects=True,
@@ -73,7 +89,7 @@ async def _check(subs: list[str]) -> list[tuple[str, tuple | None, str]]:
             name = ""
             if result and len(result) > 2 and result[2]:
                 try:
-                    page = await http_util.get(client, f"https://{sub}.applicantpro.com/jobs/")
+                    page = await http_util.get(client, f"https://{host(sub)}/jobs/")
                     name = site_name(page.text) if page.status_code == 200 else ""
                 except Exception:  # noqa: BLE001 - a name is a nicety; the slug name stands in
                     name = ""
@@ -86,9 +102,12 @@ async def _index_text() -> str:
 
     async with http_util.client(timeout=30, follow_redirects=True,
                                 headers={"User-Agent": http_util.bot_user_agent()}) as client:
-        resp = await http_util.get(client, INDEX)
-        resp.raise_for_status()
-        return resp.text
+        texts = []
+        for index in INDEXES:
+            resp = await http_util.get(client, index)
+            resp.raise_for_status()
+            texts.append(resp.text)
+        return "\n".join(texts)
 
 
 def step(session, now: datetime | None = None, dry_run: bool = False,
@@ -113,7 +132,7 @@ def step(session, now: datetime | None = None, dry_run: bool = False,
         it = result[2] if result and len(result) > 2 else 0
         if not it:
             continue
-        name = (name or "").strip() or name_from_slug(sub)
+        name = (name or "").strip() or name_from_slug(sub.split(".")[0])
         if board_lists.is_test_board("applicantpro", sub, name) or SERVICES_NAME.search(name):
             skipped.append(name)
             continue

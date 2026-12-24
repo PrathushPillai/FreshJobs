@@ -75,5 +75,9 @@ def test_applicantpro_sites_are_detected():
     assert detect("https://SystemsSolutions.applicantpro.com/jobs/1912931") == "systemssolutions"
     assert detect_board("https://corus.applicantpro.com/jobs/") == ("applicantpro", "corus")
     assert detect("https://www.applicantpro.com/pricing") is None
+    assert detect("https://LearnBaker.isolvedhire.com/jobs/123") == "learnbaker.isolvedhire.com"
+    assert detect_board("https://learnbaker.isolvedhire.com/jobs/") == ("applicantpro", "learnbaker.isolvedhire.com")
+    from app.sources.applicantpro import host
+    assert host("corus") == "corus.applicantpro.com" and host("learnbaker.isolvedhire.com") == "learnbaker.isolvedhire.com"
     assert detect("https://example.com/careers") is None
     assert site_name(PAGE) == "Systems & Solutions"

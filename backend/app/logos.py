@@ -23,7 +23,7 @@ _BOARD_HOSTS = {
     "ukg.com", "adp.com", "dayforcehcm.com", "ycombinator.com", "workatastartup.com", "linkedin.com", "indeed.com",
     "glassdoor.com", "adzuna.com", "simplify.jobs", "github.com", "google.com", "jobs.net", "careerbuilder.com",
     "monster.com", "dice.com", "builtin.com", "wellfound.com", "angel.co", "teamtailor.com", "personio.de",
-    "personio.com", "comeet.com", "comeet.co", "hirebridge.com", "applicantpro.com", "paycomonline.net",
+    "personio.com", "comeet.com", "comeet.co", "hirebridge.com", "applicantpro.com", "isolvedhire.com", "paycomonline.net",
     "paycor.com", "hrmdirect.com", "hire.trakstar.com", "trakstar.com", "freshteam.com", "zohorecruit.com",
     "dover.com", "jobs.lever.co", "brassring.com", "avature.net", "phenompeople.com", "clearcompany.com",
 }

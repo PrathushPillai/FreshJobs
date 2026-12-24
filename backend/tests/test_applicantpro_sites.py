@@ -26,7 +26,7 @@ def test_the_index_gives_each_site_once_in_lowercase():
 def test_new_sites_with_us_it_jobs_are_added_under_their_own_name(session):
     session.add(Company(name="Tracked Co", ats="applicantpro", slug="tracked", enabled=True))
     session.add(ProbeCache(company_key="bl:applicantpro:seen", probed_at=NOW - timedelta(hours=3), found="no"))
-    session.add(ProbeCache(company_key="bl:applicantpro:diner", probed_at=NOW - timedelta(days=2), found="no"))
+    session.add(ProbeCache(company_key="bl:applicantpro:diner", probed_at=NOW - timedelta(days=8), found="no"))
     session.commit()
     asked = []
 
@@ -36,17 +36,24 @@ def test_new_sites_with_us_it_jobs_are_added_under_their_own_name(session):
                 ("acmestaffing", (20, 20, 5), "Acme Staffing Solutions")]
 
     out = step(session, now=NOW, index_text=INDEX, checked=checked(applicantpro_sites._due(session, sites_in(INDEX), NOW)))
-    assert asked == ["newtech", "diner", "acmestaffing"]  # tracked and recently checked sites are not read
+    assert asked == ["newtech", "acmestaffing", "diner"]  # never-checked first; tracked and recently checked not read
     assert out["added"] == 1 and out["names"] == ["New Tech Systems"] and out["skipped"] == ["Acme Staffing Solutions"]
     added = session.scalars(select(Company).where(Company.ats == "applicantpro", Company.slug == "newtech")).one()
     assert added.name == "New Tech Systems" and added.enabled
     assert session.get(ProbeCache, "bl:applicantpro:diner").found == "us:8 it:0"
     assert session.get(ProbeCache, "bl:applicantpro:newtech").found == "us:10 it:3"
-    # The next hour nothing is due: every listed site is tracked or was just checked; a day later the ones
-    # without IT jobs are looked at again if the index still lists them (it lists a site when it changes).
+    # The next hour nothing is due: every listed site is tracked or was just checked; a week later the ones
+    # without IT jobs are looked at again, the oldest verdict first.
     assert step(session, now=NOW + timedelta(hours=1), index_text=INDEX, checked=[]) == {
         "listed": 5, "checked": 0, "added": 0}
-    assert applicantpro_sites._due(session, sites_in(INDEX), NOW + timedelta(hours=25)) == ["diner", "acmestaffing", "seen"]
+    assert applicantpro_sites._due(session, sites_in(INDEX), NOW + timedelta(days=8)) == ["seen", "acmestaffing", "diner"]
+
+
+def test_the_isolved_directory_gives_full_hosts():
+    xml = INDEX + """<sitemapindex><sitemap><loc>https://LearnBaker.isolvedhire.com/job_site_map.xml</loc></sitemap>
+<sitemap><loc>https://newtech.applicantpro.com/job_site_map.xml</loc></sitemap></sitemapindex>"""
+    assert sites_in(xml)[-1] == "learnbaker.isolvedhire.com"
+    assert sites_in(xml).count("newtech") == 1
 
 
 def test_a_dry_run_saves_nothing(session):

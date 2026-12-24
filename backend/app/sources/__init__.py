@@ -108,7 +108,7 @@ ADAPTERS: dict[str, Adapter] = {
         NYStateJobsAdapter(),  # statejobs.ny.gov: every NY State agency's vacancies in one table (2026-12-22)
         GustoAdapter(),  # jobs.gusto.com: small US employers hiring through Gusto (2026-12-19)
         TeamtailorAdapter(),  # {company}.teamtailor.com career sites, one RSS feed each (2026-12-20)
-        ApplicantProAdapter(),  # {sub}.applicantpro.com (isolved Talent Acquisition) sites, one JSON list each (2026-12-20)
+        ApplicantProAdapter(),  # {sub}.applicantpro.com and {sub}.isolvedhire.com (isolved Talent Acquisition) sites, one JSON list each (2026-12-20)
         HiringThingAdapter(),  # HiringThing and its white-label brands: ~2,700 small US employers (2026-12-20)
         # Staffing and IT-consulting ATSs (much of LinkedIn's IT volume): the employer shown is the firm.
         JobDivaAdapter(),
