@@ -35,6 +35,9 @@ SEARCHES = (
     "category%5B0%5D=IT%20and%20Computers",
     # Keywords match descriptions too: "data" (1,485 jobs) and "GIS" (2,612) were mostly other work (3 of 10 IT).
     "keyword=software", "keyword=developer", "keyword=cyber", "keyword=network", "keyword=programmer",
+    # 2026-12-25: 6 to 9 of the first 10 titles IT ("engineer", 1,270, was 5 of 10, mostly civil and traffic)
+    "keyword=analyst", "keyword=systems", "keyword=technology", "keyword=information", "keyword=application",
+    "keyword=database",
 )
 PAGE_SIZE = 10
 PARTIAL_PAGES = 5
