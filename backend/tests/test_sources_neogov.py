@@ -111,3 +111,20 @@ def test_a_job_without_a_department_saves(session):
     from app.prefs import get_prefs
     process_company(session, company, [job], get_prefs(session), datetime.now(timezone.utc))
     assert session.query(Job).one().department == ""
+
+
+def test_a_listed_place_without_a_state_takes_the_pages_address():
+    jobs, _ = list_jobs(HOST, _results([_item("7-0", "Network Engineer", place="Farmington Hills")], 1))
+    page = _page("Network Engineer").replace('"addressLocality": "Anchorage, AK"',
+                                             '"addressLocality": "Farmington Hills", "addressRegion": "MI"')
+    add_page(jobs[0], page)
+    assert "MI" in jobs[0].locations[0]
+
+
+def test_public_programming_jobs_are_not_it_but_programmers_are():
+    from app.pipeline.tech_roles import classify
+    for title in ("Facility Programmer (Ice Arena)", "Director of Public Affairs Programming",
+                  "Manager, Programming and Monitoring", "SEASONAL Recreation Instructor - Adult Programming"):
+        assert classify(title) == "other", title
+    for title in ("Apps Programmer Analyst", "Programmer", "Director of Software Programming", "Mainframe Programmer III"):
+        assert classify(title) == "tech", title

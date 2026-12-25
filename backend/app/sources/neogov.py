@@ -103,7 +103,8 @@ def add_page(job: NormalizedJob, page: str) -> None:
     job.posted_at = parse_iso(posting.get("datePosted")) or job.posted_at
     job.valid_through = parse_deadline(posting.get("validThrough")) or job.valid_through
     places = http_util.ld_locations(posting)
-    if places and not job.locations:
+    # The list's place often lacks the state ("Farmington Hills", "Grambling"); the page's address has it.
+    if places and (not job.locations or not any("," in p for p in job.locations)):
         job.locations = places
     if job.pay_min is None:
         http_util.set_ld_pay(job, posting)

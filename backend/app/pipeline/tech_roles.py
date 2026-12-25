@@ -148,7 +148,13 @@ _NOT_TECH = _words(
     r"(?:it|technical|tech) recruiters?", r"recruiters?\s*[-–,:].{0,40}\bit\b",
     r"campus recruiting", r"investment banking", r"equity research", r"event planner", r"outside sales",
     r"mechatronics(?: (?:&|and) robotics)? technicians?", r"commercial finance", r"earned value",
-    r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?", r"(?:youth|recreation|after ?school|community|public|events?|arts?|library|museum|student) programming (?:coordinator|manager|director|specialist|assistant|associate|producer|lead)", r"educational programming", r"recreation programmers?", r"fleet techs?",
+    r"digital sales (?:coordinator|representative|rep|associate|specialist|executive)", r"data entry jobs?", r"(?:youth|recreation|after ?school|community|public|events?|arts?|library|museum|student) programming (?:coordinator|manager|director|specialist|assistant|associate|producer|lead)", r"educational programming", r"recreation programmers?",
+    # 2026-12-24, NEOGOV: public employers' "programming" is events and activities ("Facility Programmer (Ice Arena)",
+    # "Director of Public Affairs Programming", "Manager, Programming and Monitoring") unless the title names code work
+    r"^(?!.*\b(?:software|computer|applications?|apps?|web|systems?|it|data|plc|cnc|network|analyst|developer|java|python"
+    r"|sql|mainframe|cobol|database|robot\w*|controls?|games?|gis|scada)\b)(?=.*\b(?:instructor|activity|activities"
+    r"|librarian|recreation|facility|educational|arts?|public affairs|project|youth|adult|teen|library|events?"
+    r"|community|monitoring|seasonal|performing|parks?)\b).*?\bprogramm(?:ing|ers?)", r"fleet techs?",
     # 2026-12-20 feed read: workforce "job developers", insurance underwriters and cyber claims, a plant's maintenance &
     # engineering manager, training designers, a title that says "(Non IT)", CDL drivers (Breezy titles carry "UX:").
     r"job developers?", r"(?<!ai )underwriters?", r"cyber claims", r"claims (?:adjuster|examiner|specialist|manager|director)",
