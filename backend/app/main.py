@@ -36,7 +36,7 @@ from app.pipeline.detect import detect_from_page
 from app.pipeline import liveness
 from app.pipeline import employer_sponsorship
 from app import matching
-from app import warm_pages
+from app import place_counts, warm_pages
 from app import api_timings
 from app.pipeline import scoring
 from app.pipeline.alerts import EASTERN, deliver_alerts
@@ -229,7 +229,10 @@ async def lifespan(app: FastAPI):
 
         stall_watch.start()  # logs every thread's stack if the API ever freezes (2026-12-23: 8-9 s freezes)
         threading.Thread(target=employer_signals.keep_cap_exempt_keys_fresh, daemon=True).start()  # cap-exempt filter never waits
-        threading.Thread(target=_place_counts, daemon=True).start()  # location picker counts, off the startup path
+        # Location picker counts, off the startup path: the last saved file at once, a fresh count in its own process
+        # (in a thread where there is no database file)
+        _load_place_file()
+        _recount_places()
         threading.Thread(target=matching.model, daemon=True).start()  # the embedding model (1.7 s): late scores never wait for it
         with SessionLocal() as s:
             p = get_prefs(s)
@@ -1654,7 +1657,30 @@ def _refresh_place_counts_if_old() -> None:
     picker shows rounded to the job."""
     at = _facets["at"]
     if at is None or datetime.now(timezone.utc) - at >= PLACE_COUNTS_EVERY:
+        _recount_places()
+
+
+def _recount_places() -> None:
+    """Recount in its own process on the server (see app.place_counts: counting here froze the site 4-6 s), in a
+    thread where there is no database file (tests)."""
+    if not place_counts.refresh_in_background():
         threading.Thread(target=_place_counts, kwargs={"force": True}, daemon=True).start()
+
+
+def _load_place_file() -> None:
+    """Take the counts the background process saved, when they are newer than the snapshot."""
+    where = place_counts.path()
+    if where is None:
+        return
+    try:
+        mtime = where.stat().st_mtime
+    except OSError:
+        return
+    if _facets.get("file_mtime") == mtime:
+        return
+    got = place_counts.load(where)
+    if got is not None:
+        _facets.update(rows=got[1], at=datetime.fromtimestamp(got[0], timezone.utc), file_mtime=got[0])
 
 
 def _place_counts(force: bool = False) -> list[tuple]:
@@ -1665,23 +1691,19 @@ def _place_counts(force: bool = False) -> list[tuple]:
     background, after fast polls at most every PLACE_COUNTS_EVERY; a request finding it stale starts a background
     refresh and gets the previous snapshot at once. Only the very first request waits.
     """
+    if not force:
+        _load_place_file()
     at = _facets["at"]
     if at and not force:
         if datetime.now(timezone.utc) - at >= FACETS_MAX_AGE and not _facets_lock.locked():
-            threading.Thread(target=_place_counts, kwargs={"force": True}, daemon=True).start()
+            _recount_places()
         return _facets["rows"]
     if not _facets_lock.acquire(blocking=at is None):  # only wait when there's nothing to serve yet
         return _facets["rows"]
     try:
         if _facets["at"] is at:  # nobody refreshed it while we waited for the lock
             with SessionLocal() as session:
-                _facets["rows"] = session.execute(
-                    select(JobLocation.country, JobLocation.state, JobLocation.city, func.count())
-                    .join(Job, Job.id == JobLocation.job_id)
-                    # IT only, as the feed shows (2026-12-11): non-IT jobs made the counts look bigger
-                    .where(Job.closed_at.is_(None), Job.is_repost.is_(False), Job.it_role.is_distinct_from("other"))
-                    .group_by(JobLocation.country, JobLocation.state, JobLocation.city)
-                ).all()
+                _facets["rows"] = place_counts.compute(session)
             _facets["at"] = datetime.now(timezone.utc)
     finally:
         _facets_lock.release()

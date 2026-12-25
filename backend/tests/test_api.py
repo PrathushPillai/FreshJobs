@@ -1050,3 +1050,34 @@ def test_recent_first_skips_a_window_without_enough_matches(session, now, monkey
         event.remove(db.engine, "before_cursor_execute", listener)
     assert got == list(session.scalars(stmt.limit(2)))
     assert not any("jobs.id > ?" in st for st in seen)
+
+
+def test_location_counts_are_read_from_the_file_the_background_count_saves(tmp_path, monkeypatch):
+    """On the server the place count runs in its own process (counting in the API froze the site 4-6 s,
+    2026-12-25) and the API only reads the file it saves, when that file is newer than its snapshot."""
+    from app import main, place_counts
+
+    where = tmp_path / "place_counts.json"
+    monkeypatch.setattr(place_counts, "path", lambda: where)
+    started = []
+    monkeypatch.setattr(place_counts, "refresh_in_background", lambda: started.append(1) or True)
+    main._facets.clear()
+    main._facets.update(at=None, rows=[])
+    place_counts.save([("United States", "TX", "Austin", 7), ("Canada", "ON", "Toronto", 2)], where)
+    rows = main._place_counts()
+    assert ("United States", "TX", "Austin", 7) in rows
+    out = main.location_facets(country="United States")
+    assert out["states"] == [{"name": "TX", "count": 7}]
+    # a newer file replaces the snapshot; no count runs in the API process
+    import os
+    import time
+    place_counts.save([("United States", "TX", "Austin", 9)], where)
+    os.utime(where, (time.time() + 5, time.time() + 5))
+    assert main._place_counts() == [("United States", "TX", "Austin", 9)]
+    main._refresh_place_counts_if_old()
+    assert started == []  # the snapshot is fresh: nothing to recount yet
+    main._facets["at"] = main._facets["at"] - main.PLACE_COUNTS_EVERY - main.timedelta(minutes=1)
+    main._refresh_place_counts_if_old()
+    assert started == [1]
+    main._facets.clear()
+    main._facets.update(at=None, rows=[])
