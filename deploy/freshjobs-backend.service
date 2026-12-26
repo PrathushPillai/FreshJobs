@@ -16,6 +16,10 @@ Environment=PYTHONUNBUFFERED=1
 Environment=MALLOC_ARENA_MAX=2
 # The lanes keep hundreds of connections open at once (25 per ATS for Greenhouse, Lever and Ashby).
 LimitNOFILE=65536
+# Never swap the backend: even at vm.swappiness=10 the kernel moved 1.7 GB of it to the swap file (with 11 GB
+# available) while the database's file pages churned, and touching it again froze the site 3-9 s (2026-12-26).
+# The page cache is reclaimed instead; its memory use (~5 GB of 16) leaves plenty of room.
+MemorySwapMax=0
 ExecStart=/home/ubuntu/freshjobs/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1
 Restart=always
 RestartSec=5
