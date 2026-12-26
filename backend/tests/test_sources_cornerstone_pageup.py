@@ -121,3 +121,17 @@ def test_one_posting_for_several_campuses_of_a_pageup_instance_is_shown_once(ses
     assert not first.is_repost
     assert second.is_repost and second.repost_of_id == first.id
     assert not other.is_repost  # another instance: ids are its own
+
+
+def test_cornerstone_places_abroad_spell_out_the_country():
+    """A bare country code read as a US state: "Dortmund, DE" was Delaware, "MA" Massachusetts (2026-12-26)."""
+    from app.pipeline.filters import is_us_location
+    from app.sources.cornerstone import _place
+
+    assert _place({"city": "Dortmund", "country": "DE"}) == "Dortmund, Germany"
+    assert _place({"country": "MA"}) == "Morocco"
+    assert _place({"city": "Bremen", "state": "Bremen", "country": "DE"}) == "Bremen, Germany"
+    assert _place({"city": "Chicago", "state": "IL", "country": "US"}) == "Chicago, IL, US"
+    for loc in ({"city": "Dortmund", "country": "DE"}, {"country": "MA"}, {"city": "Calgary", "state": "AB", "country": "CA"}):
+        assert not is_us_location(_place(loc), False)
+    assert is_us_location(_place({"city": "Chicago", "state": "IL", "country": "US"}), False)

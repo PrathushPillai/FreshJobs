@@ -533,3 +533,13 @@ def test_a_tech_campus_and_life_drawing_models_are_not_it():
     assert classify("Part-Time Little Caesars Team Member (Flexible Schedule | Ozarks Tech Campus)") == "other"
     assert classify("Life Drawing Models") == "other"
     assert classify("Machine Learning Engineer, Foundation Models") != "other"
+
+
+def test_crawl_batch_of_2026_12_26_billing_coders_building_controls_store_names_and_lab_aides():
+    for t in ("Dental Coder (Onsite)", "HIM Coder II", "Claims Compliance Specialty Coder",
+              "Building Automation System (BAS) Application Engineer II", "Bakery Clerk - 082 Cypress (ages 16-17)",
+              "Checker - 082 Cypress (ages 16-17)", "Computer Lab Assistant - NVC - req14480 - T"):
+        assert classify(t) == "other", t
+    for t in ("Coder II", "Cypress Automation Engineer", "QA Engineer - Cypress",
+              "Senior Software Engineer (Cypress, Playwright)", "Building Automation Software Engineer"):
+        assert classify(t) != "other", t

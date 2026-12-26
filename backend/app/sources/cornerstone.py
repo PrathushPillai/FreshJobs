@@ -66,8 +66,19 @@ def _date(value: str | None) -> datetime | None:
 
 
 def _place(loc: dict) -> str:
-    parts = [str(loc.get(k) or "").strip() for k in ("city", "state", "country")]
-    return ", ".join(p for p in parts if p)
+    """"City, ST, US" for a US place; elsewhere "City, Country" with the country spelled out, since a bare code reads
+    as a US state ("Dortmund, DE" was Delaware, "MA" Massachusetts for a Moroccan bank; 2026-12-26)."""
+    city, state, code = (str(loc.get(k) or "").strip() for k in ("city", "state", "country"))
+    code = code.upper()
+    if code in ("", "US", "USA"):
+        return ", ".join(p for p in (city, state, code) if p)
+    from app.pipeline.filters import US_STATES
+    from app.pipeline.locations import COUNTRY_CODES
+    from app.sources.comeet import MORE_COUNTRIES
+
+    country = "GE" if code == "GE" else (COUNTRY_CODES.get(code) or MORE_COUNTRIES.get(code)
+                                         or ("" if code in US_STATES else code))
+    return ", ".join(p for p in (city, country) if p)
 
 
 def to_job(corp: str, site: str, req: dict) -> NormalizedJob | None:

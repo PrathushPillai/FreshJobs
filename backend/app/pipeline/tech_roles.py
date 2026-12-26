@@ -57,6 +57,10 @@ _NOT_TECH_FIRST = _words(
 # Never rescued by a description either: medical coders, teaching posts and student jobs name the tools they use.
 _NEVER_RESCUED = _words(
     r"(?:mra|risk adjustment|medical|hcc|inpatient|outpatient|profee) coders?",
+    # 2026-12-26 crawl batch: a clinic's "HIM Coder II", "Dental Coder", "Claims Compliance Specialty Coder", and
+    # a college's student "Computer Lab Assistant"
+    r"(?:him|dental|specialty|claims|compliance|surgical|anesthesia|denials?|pro[- ]?fee) coders?",
+    r"computer lab (?:assistant|aide|monitor|attendant)s?",
     # 2026-12-21, university job sites (PeopleAdmin): teaching posts and student work-study jobs are not IT jobs
     # for a job seeker, whatever subject they name ("Adjunct Faculty, Cybersecurity", "NFWS - OIT Service Desk").
     r"(?:assistant |associate |visiting |clinical |research )?professors?(?: of practice)?", r"adjunct",
@@ -121,7 +125,7 @@ _NOT_TECH = _words(
     # teachers, low-voltage trades, warranty desks, sales "hunters".
     r"(?:plasma table|press brake|cam|alphacam|cabinet vision|bas|fire alarm(?: systems?)?|cad/) ?programm(?:er|ing)",
     r"(?:day|meal|content distribution|broadcast)\b[^,]{0,20}programming", r"php (?:counselor|therapist|clinician)",
-    r"partial hospitalization", r"oasis coder", r"behavioral health (?:tech\w*|specialist|counselor|worker|aide)",
+    r"building automation", r"partial hospitalization", r"oasis coder", r"behavioral health (?:tech\w*|specialist|counselor|worker|aide)",
     r"(?:support|family integration) specialist \(?(?:css\)?\s*)?[-–]?\s*behavioral", r"family integration specialist",
     r"(?:computer science|cs|stem|coding) teacher",
     r"api (?:manufacturing|production|plant|synthesis|process chemist\w*)(?! (?:systems?|software|it|data|automation))", r"(?:line|prep|sous|head|lead|short order|pastry|breakfast) cooks?",
@@ -361,7 +365,7 @@ _STORE_TAIL = re.compile(r"\s*[-,]?\s*Store\s*#.*$", re.I)
 # Cloud Hospital" read as IT (2026-12-20).
 _CLOUD_CITY = re.compile(r"\b(?:St\.?|Saint)\s+Cloud\b", re.I)
 # Cypress the place (Cypress, TX; Cypress Creek), not the testing tool (2026-12-20: a nurse practitioner job was IT).
-_CYPRESS_PLACE = re.compile(r"\b(?:Baker\s+|Barker\s+)?Cypress(?=$|,\s*[A-Z]{2}\b|\s+(?:Creek|Gardens|Point|Woods|Lake|Station|Bay|Hills|Ridge|Springs|Pkwy|Parkway|Rd|Road|Blvd)\b)")
+_CYPRESS_PLACE = re.compile(r"(?<=\d )Cypress\b|\b(?:Baker\s+|Barker\s+)?Cypress(?=$|\s*\(ages|,\s*[A-Z]{2}\b|\s+(?:Creek|Gardens|Point|Woods|Lake|Station|Bay|Hills|Ridge|Springs|Pkwy|Parkway|Rd|Road|Blvd)\b)")
 
 # "IT" only in capitals: a lowercase "it" is the pronoun ("Make it happen").
 _IT = re.compile(r"(?<![A-Za-z0-9])IT(?![A-Za-z0-9])")
