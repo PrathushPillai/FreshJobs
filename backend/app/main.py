@@ -37,6 +37,7 @@ from app.pipeline import liveness
 from app.pipeline import employer_sponsorship
 from app import matching
 from app import place_counts, warm_pages
+from app import role_suggestions as role_suggestions_file
 from app import api_timings
 from app.pipeline import scoring
 from app.pipeline.alerts import EASTERN, deliver_alerts
@@ -2003,9 +2004,11 @@ def role_suggestions(roles: list[str] = Query([]), session: Session = Depends(ge
     """
     picked = {r.strip().lower() for r in roles if r.strip()}
     key = tuple(sorted(picked))
+    _load_suggestion_file()
     hit = _suggestion_cache.get(key)
     if hit:
-        if datetime.now(timezone.utc) - hit[0] >= timedelta(minutes=10) and key not in _suggestions_refreshing:
+        if (datetime.now(timezone.utc) - hit[0] >= timedelta(minutes=10) and key not in _suggestions_refreshing
+                and not role_suggestions_file.refresh_in_background()):
             # Stale: answer now with the old counts and recount in the background (a recount takes ~20 s).
             _suggestions_refreshing.add(key)
             threading.Thread(target=_refresh_suggestions, args=(list(picked),), daemon=True).start()
@@ -2014,6 +2017,28 @@ def role_suggestions(roles: list[str] = Query([]), session: Session = Depends(ge
 
 
 _suggestions_refreshing: set[tuple] = set()
+_suggestion_file_time = 0.0
+
+
+def _load_suggestion_file() -> None:
+    """Take the counts the background process saved (app.role_suggestions) when the file is newer than ours."""
+    global _suggestion_file_time
+    where = role_suggestions_file.path()
+    if where is None:
+        return
+    try:
+        mtime = where.stat().st_mtime
+    except OSError:
+        return
+    if mtime <= _suggestion_file_time:
+        return
+    got = role_suggestions_file.load(where)
+    if got is None:
+        return
+    _suggestion_file_time = got[0]
+    at = datetime.fromtimestamp(got[0], timezone.utc)
+    for k, rows in got[1].items():
+        _suggestion_cache[tuple(sorted(k.split("|")))] = (at, rows)
 
 
 def _refresh_suggestions(roles: list[str]) -> None:
@@ -2030,7 +2055,10 @@ def _refresh_suggestions(roles: list[str]) -> None:
 def _warm_suggestions() -> None:
     """Count the suggestions ahead of time (startup, after each fast poll) for every user's own role list: the
     Roles bar asks with the person's own roles, so warming only everyone's roles combined left each person's
-    first load after a restart counting from scratch (10-11 s, 2026-12-15)."""
+    first load after a restart counting from scratch (10-11 s, 2026-12-15). On the server the counting runs in its
+    own process (app.role_suggestions: in an API thread it shared the GIL with every request)."""
+    if role_suggestions_file.refresh_in_background():
+        return
     from app.models import UserPrefs
 
     with SessionLocal() as s:

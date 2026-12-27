@@ -661,6 +661,23 @@ async def test_icims_pages_and_reads_json_ld():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_icims_reads_at_most_a_budget_of_new_job_pages_a_fetch(monkeypatch):
+    """A portal back after an outage with many new postings reads DETAILS_PER_FETCH job pages a fetch; the rest
+    stay new for the next checks (not saved without their page)."""
+    from app.sources import icims
+
+    monkeypatch.setattr(icims, "DETAILS_PER_FETCH", 1)
+    respx.get("https://careers-peraton.icims.com/jobs/search").mock(return_value=httpx.Response(
+        200, text=ICIMS_LIST.replace("Page 1 of 2", "Page 1 of 1")))
+    detail = respx.get(url__regex=r"https://careers-peraton.icims.com/jobs/\d+/job").mock(
+        return_value=httpx.Response(200, text=ICIMS_DETAIL))
+    async with httpx.AsyncClient() as client:
+        jobs = await ADAPTERS["icims"].fetch(client, "peraton", known_ids=set())
+    assert detail.call_count == 1 and len(jobs) == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_icims_portal_redirecting_away_reads_its_sitemap():
     """Atlassian's portal: the search page is only a JS redirect to atlassian.com, the sitemap lists the jobs,
     and a remote job's JSON-LD address says UNAVAILABLE everywhere (the <title> names the place)."""

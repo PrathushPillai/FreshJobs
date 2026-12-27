@@ -1081,3 +1081,34 @@ def test_location_counts_are_read_from_the_file_the_background_count_saves(tmp_p
     assert started == [1]
     main._facets.clear()
     main._facets.update(at=None, rows=[])
+
+
+def test_role_suggestions_are_read_from_the_file_the_background_count_saves(tmp_path, monkeypatch):
+    """On the server the "Your roles" counts run in their own process (app.role_suggestions, like the location
+    counts) and the API reads the file it saves; a stale answer starts that process, not an API thread."""
+    import json
+    import os
+    import time
+
+    from app import main
+    from app import role_suggestions as rs
+
+    where = tmp_path / "role_suggestions.json"
+    monkeypatch.setattr(rs, "path", lambda: where)
+    started = []
+    monkeypatch.setattr(rs, "refresh_in_background", lambda: started.append(1) or True)
+    monkeypatch.setattr(main, "_suggestion_file_time", 0.0)
+    main._suggestion_cache.clear()
+    where.write_text(json.dumps({"data analyst|data engineer": [{"role": "analytics engineer", "open_jobs": 42}]}))
+    out = main.role_suggestions(roles=["Data Engineer", "data analyst"], session=None)
+    assert out == [{"role": "analytics engineer", "open_jobs": 42}]
+    assert started == []
+    # old counts: answered at once, recounted by the background process
+    os.utime(where, (time.time() - 3600, time.time() - 3600))
+    monkeypatch.setattr(main, "_suggestion_file_time", 0.0)
+    main._suggestion_cache.clear()
+    assert main.role_suggestions(roles=["data engineer", "data analyst"], session=None)[0]["open_jobs"] == 42
+    assert started == [1]
+    main._warm_suggestions()
+    assert started == [1, 1]
+    main._suggestion_cache.clear()

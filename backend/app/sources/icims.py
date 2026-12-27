@@ -49,6 +49,10 @@ _LOCATION = re.compile(r'field-label">\s*(?:Job\s+)?Locations?\s*</span>\s*<span
 _REDIRECT = re.compile(r"window\.top\.location\.href\s*=\s*'https?:", re.I)
 _SITEMAP_JOB = re.compile(r"<loc>\s*https?://[^<\s]*?/jobs/(\d+)/([^<\s/]*)/job\s*</loc>", re.I)
 _TITLE_PLACE = re.compile(r"<title>[^<]*\|\s*Careers at\s+([^<]+?)\s*</title>", re.I)
+# New job pages read a fetch from the search pages: uncapped, a portal back after iCIMS's 7-day outage
+# (2026-12-17) with hundreds of new postings would read them all in one fetch and could miss the slow lane's
+# 45-minute deadline every pass; the rest stay new and are read by the next checks (newest listed first).
+DETAILS_PER_FETCH = 150
 SITEMAP_DETAILS_PER_FETCH = 100  # new job pages read a fetch from a sitemap (Hackensack Meridian lists 1,430)
 _CARD_SPLIT = re.compile(r'(?=<(?:li|div|tr)\b[^>]*class="[^"]*(?:iCIMS_JobCardItem|iCIMS_JobListingRow)[^"]*")', re.I)
 
@@ -106,7 +110,7 @@ class ICIMSAdapter(Adapter):
         listed: dict[str, dict] = {}
         pages = 1
         page = 0
-        details_left: int | None = None
+        details_left = DETAILS_PER_FETCH
         while page < min(pages, MAX_PAGES):
             resp = await http_util.get(client, f"{base}/jobs/search", params={"pr": page, "in_iframe": 1, "ss": 1})
             jobs, pages = parse_listing(resp.text)
@@ -138,10 +142,9 @@ class ICIMSAdapter(Adapter):
             if j["id"] in known_ids:
                 return job
             nonlocal details_left
-            if details_left is not None:
-                if details_left <= 0:
-                    return None  # still new next poll
-                details_left -= 1
+            if details_left <= 0:
+                return None  # still new next poll
+            details_left -= 1
             async with sem:
                 try:
                     resp = await http_util.get(client, f"{base}/jobs/{j['id']}/job", params={"in_iframe": 1})

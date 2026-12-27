@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 def run() -> dict:
-    from app.pipeline import ai_titles, applicantpro_sites, feed_audit, blasting, board_lists, board_review, copy_boards, coverage, employer_sponsorship, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
+    from app.pipeline import ai_titles, copies, applicantpro_sites, feed_audit, blasting, board_lists, board_review, copy_boards, coverage, employer_sponsorship, staffing_review, store_boards, icims_jibe, liveness, phenom_rollout, prune, source_names, unseen, unseen_close, visa_reader
     from app.pipeline.poller import close_past_deadline, close_stale_of_disabled
     from app import warn
 
@@ -67,6 +67,8 @@ def run() -> dict:
                     ("staffing_review", lambda s: staffing_review.step(s)),
                     # once a night: jobs no source listed for 45 days closed (Workday refuses us; pipeline/unseen_close)
                     ("closed_long_unseen", lambda s: unseen_close.step(s)),
+                    # every hour: a hidden copy comes back once the job it copies has closed (pipeline/copies)
+                    ("copies_of_closed", lambda s: copies.step(s)),
                     # once a night, last: non-IT jobs closed 60+ days ago are deleted (pipeline/prune)
                     ("warn_notices", lambda s: warn.step(s)),
                     ("prune_closed_non_it", lambda s: prune.step(s))):
