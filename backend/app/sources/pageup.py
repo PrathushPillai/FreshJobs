@@ -53,6 +53,27 @@ def _date(value: str):
         return None
 
 
+_STATES = {"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
+           "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH",
+           "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "PR"}
+
+
+def us_places(raw: str) -> list[str]:
+    """The "City, ST" places in a PageUp location, which often mixes labels and values: "Campus Site, Fairfax, VA,
+    Workplace Type, Hybrid Eligible" or "Mississippi - Main Campus, Main Campus - Starkville, MS" (2026-12-27: the
+    labels had become cities called "Campus Site", "Workplace Type" and "Main Campus")."""
+    parts = [p.strip() for p in raw.split(",")]
+    out = []
+    for i in range(1, len(parts)):
+        code = re.match(r"([A-Z]{2})(?:\s+\d{5})?$", parts[i])
+        if code and code.group(1) in _STATES and parts[i - 1]:
+            city = parts[i - 1].rsplit(" - ", 1)[-1].strip()
+            place = f"{city}, {code.group(1)}"
+            if city and place not in out:
+                out.append(place)
+    return out
+
+
 def items(xml: str, home: str = "") -> list[NormalizedJob]:
     jobs = []
     for it in _ITEM.findall(xml or ""):
@@ -61,10 +82,9 @@ def items(xml: str, home: str = "") -> list[NormalizedJob]:
         if not m or not title:
             continue
         place = re.sub(r"\s*\|\s*", ", ", _tag(it, "job:location"))
-        if "," not in place or not re.search(r",\s*[A-Z]{2}\b|United States|USA", place):
+        places = us_places(place)
+        if not places:
             places = [home] if home else ([place] if place else [])
-        else:
-            places = [place]
         text = _tag(it, "job:description") or _tag(it, "description")
         jobs.append(NormalizedJob(
             external_id=m.group(1), title=title, url=link, locations=places,

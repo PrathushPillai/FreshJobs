@@ -135,3 +135,13 @@ def test_cornerstone_places_abroad_spell_out_the_country():
     for loc in ({"city": "Dortmund", "country": "DE"}, {"country": "MA"}, {"city": "Calgary", "state": "AB", "country": "CA"}):
         assert not is_us_location(_place(loc), False)
     assert is_us_location(_place({"city": "Chicago", "state": "IL", "country": "US"}), False)
+
+
+def test_pageup_places_skip_the_labels_written_beside_them():
+    from app.sources.pageup import us_places
+
+    assert us_places("Campus Site, Fairfax, VA,Workplace Type, Hybrid Eligible") == ["Fairfax, VA"]
+    assert us_places("Mississippi - Main Campus, Main Campus - Starkville, MS") == ["Starkville, MS"]
+    assert us_places("Herndon, VA 20171") == ["Herndon, VA"]
+    assert us_places("Northern California, East Bay") == []
+    assert us_places("Main Campus Gainesville") == []
