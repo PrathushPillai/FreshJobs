@@ -138,7 +138,9 @@ _FOREIGN_STATES = re.compile(
     r"lower saxony|niedersachsen|rhineland[- ]palatinate|rheinland[- ]pfalz|saxony[- ]anhalt|sachsen[- ]anhalt|"
     r"schleswig[- ]holstein|thuringia|th[uü]ringen|mecklenburg[- ]vorpommern|saarland|sachsen|saxony|"
     r"maharashtra|karnataka|telangana|tamil nadu|haryana|uttar pradesh|andhra pradesh|kerala|west bengal|gujarat|"
-    r"rajasthan|guangdong|jiangsu|zhejiang|catalonia|catalu[nñ]a|lombardy|lombardia|[iî]le[- ]de[- ]france)\b", re.I)
+    r"rajasthan|guangdong|jiangsu|zhejiang|catalonia|catalu[nñ]a|lombardy|lombardia|[iî]le[- ]de[- ]france|"
+    # Indonesian provinces: "Cileungsi, Jawa Barat West Java, ID" was Idaho (2026-12-28 feed audit)
+    r"jawa (?:barat|tengah|timur)|(?:west|central|east) java|dki jakarta)\b", re.I)
 # A part that starts with a country code: "IN-HR-Gurgaon-...", "DE-Munich-MSO".
 _CODE_FIRST = re.compile(r"^\s*(?!USA?-)[A-Z]{2,3}-[A-Za-z]")
 _STATE_CODE = re.compile(r",\s*(" + "|".join(US_STATES) + r")\b")

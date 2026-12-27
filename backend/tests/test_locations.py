@@ -334,3 +334,10 @@ def test_us_territories_and_worldwide_remote_stay_in_the_us_feed():
         assert is_us_location(loc, True), loc
     for loc in ["Remote, Global (excluding US)", "Remote - Europe", "Munich | Remote"]:
         assert not is_us_location(loc, True), loc
+
+
+def test_indonesian_provinces_are_abroad_even_with_a_state_like_code():
+    from app.pipeline.filters import is_us_location
+
+    assert not is_us_location("Cileungsi, Jawa Barat West Java, ID", False)
+    assert is_us_location("Boise, ID", False) and is_us_location("Java, NY", False)

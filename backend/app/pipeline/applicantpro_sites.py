@@ -119,7 +119,13 @@ def step(session, now: datetime | None = None, dry_run: bool = False,
     from app.pipeline.harvest import name_from_slug
 
     now = now or datetime.now(timezone.utc)
-    subs = sites_in(index_text if index_text is not None else asyncio.run(_index_text()))
+    if index_text is None:
+        try:
+            index_text = asyncio.run(_index_text())
+        except Exception as e:  # ApplicantPro down (all of it answered 503 on 2026-12-27): no traceback every hour
+            log.warning("ApplicantPro site index unreadable: %s", str(e)[:120])
+            return {"error": "index unreadable"}
+    subs = sites_in(index_text)
     due = _due(session, subs, now)
     if not due:
         return {"listed": len(subs), "checked": 0, "added": 0}
