@@ -131,6 +131,12 @@ _NOT_TECH = _words(
     r"api (?:manufacturing|production|plant|synthesis|process chemist\w*)(?! (?:systems?|software|it|data|automation))", r"(?:line|prep|sous|head|lead|short order|pastry|breakfast) cooks?",
     # 2026-12-24, PageUp university feeds: a campus named "Ozarks Tech Campus" is no tech job; nor is an art model
     r"tech campus", r"life drawing", r"(?:art|figure) models?",
+    # 2026-12-27, Paycom portals from Common Crawl: data-center cleaning crews, industrial radiographers and API
+    # (petroleum) inspectors, casino slot techs, school teachers, activity programming, community-support and
+    # residential staff, a cardiac billing coder.
+    r"data cent(?:er|re) cleaning", r"radiographers?", r"api (?:inspector|510|570|653)\w*", r"slot tech\w*",
+    r"teachers?", r"(?:enrichment|adaptive) programming", r"community support specialist", r"residential technician",
+    r"cardiac coder", r"profee",
     r"\bnc programm\w*", r"cam nc",
     r"(?<!it )(?<!it / )low voltage tech\w*", r"warranty", r"\(hunter\s*\+\s*closer\)",
     # 2026-12-20 checkup: apparel and plumbing designers, food safety, fire-alarm and fuel systems trades, a

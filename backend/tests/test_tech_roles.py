@@ -543,3 +543,14 @@ def test_crawl_batch_of_2026_12_26_billing_coders_building_controls_store_names_
     for t in ("Coder II", "Cypress Automation Engineer", "QA Engineer - Cypress",
               "Senior Software Engineer (Cypress, Playwright)", "Building Automation Software Engineer"):
         assert classify(t) != "other", t
+
+
+def test_paycom_crawl_titles_of_2026_12_27_that_are_not_it():
+    for t in ["Data Center Cleaning Technician I", "Level II Digital Radiographer", "Enrichment Programming Teacher P/T",
+              "Adaptive Programming Coordinator", "Residential Technician (Full Time)- CSS", "Community Support Specialist (CSS)",
+              "ProFee / Outpatient Cardiac Coder (PRN)", "API Inspector", "SLOT TECH II - FULL TIME",
+              "Business, Computer, & Engineering Teacher 2027-2028"]:
+        assert classify(t) == "other", t
+    for t in ["Data Center Technician I", "API Developer", "Senior API Engineer", "Revenue Cycle Systems Analyst",
+              "Computer Science Instructor", "Teaching Assistant, Data Science"]:
+        assert classify(t) != "other", t
