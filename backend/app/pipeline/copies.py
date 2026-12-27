@@ -9,7 +9,8 @@ still open: ~81,000 such copies were due at the end of December 2026.
 Hourly (and right after the nightly long-unseen close): open duplicates whose original is closed. Per original, one
 copy is kept visible (an employer's own board before an aggregator, a described one first, then the newest); it loses
 its repeat flag and its repeat events. Other copies of the same original are pointed at the kept one and stay hidden.
-Reposts and resurfaced jobs are left alone: their original being closed is what makes them reposts.
+A copy its own source hasn't listed for SEEN_DAYS stays hidden (the original closed and the copy is as stale: Workday
+copies of The Muse's jobs). Reposts and resurfaced jobs are left alone: their original being closed is what makes them reposts.
 CLI: python -m app.pipeline.copies [--dry-run]
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -26,6 +28,7 @@ from app.db import is_sqlite
 log = logging.getLogger(__name__)
 
 CHUNK = 900
+SEEN_DAYS = 14
 WRITE_BATCH = 200
 
 
@@ -45,12 +48,14 @@ def find(session: Session) -> tuple[list[int], list[tuple[int, int]]]:
     ids = [r[0] for r in session.execute(text(
         f"SELECT DISTINCT job_id FROM job_events {hint}WHERE kind = 'duplicate'"))]
     agg = _aggregator_sources(session)
+    seen = (datetime.now(timezone.utc) - timedelta(days=SEEN_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     groups: dict[int, list[tuple]] = {}
     for i in range(0, len(ids), CHUNK):
         chunk = ",".join(map(str, ids[i:i + CHUNK]))
         for jid, orig, company, described in session.execute(text(
                 "SELECT j.id, j.repost_of_id, j.company_id, j.described FROM jobs j JOIN jobs o ON o.id = j.repost_of_id "
-                f"WHERE j.id IN ({chunk}) AND j.closed_at IS NULL AND j.is_repost = 1 AND o.closed_at IS NOT NULL")):
+                f"WHERE j.id IN ({chunk}) AND j.closed_at IS NULL AND j.is_repost = 1 AND o.closed_at IS NOT NULL "
+                "AND j.last_seen_at >= :seen"), {"seen": seen}):
             groups.setdefault(orig, []).append((company in agg, not described, -jid, jid))
     show, repoint = [], []
     for rows in groups.values():

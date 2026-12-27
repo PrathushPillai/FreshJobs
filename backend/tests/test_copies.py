@@ -1,4 +1,6 @@
 """A hidden copy comes back once the job it copies has closed (app/pipeline/copies.py)."""
+from datetime import timedelta
+
 from sqlalchemy import select
 
 from app.models import Company, Job, JobEvent, utcnow
@@ -29,6 +31,9 @@ def test_a_copy_comes_back_when_its_original_closes_and_only_one_copy_per_origin
     agg_copy = _job(session, simplify, "s1", of=closed_orig)
     open_orig = _job(session, wd, "2")
     still_copy = _job(session, phenom, "p2", of=open_orig)
+    closed_orig2 = _job(session, wd, "3", closed=True)
+    stale_copy = _job(session, phenom, "p3", of=closed_orig2)
+    stale_copy.last_seen_at = utcnow() - timedelta(days=copies.SEEN_DAYS + 1)
     session.commit()
 
     assert copies.step(session, dry_run=True)["shown"] == 1
@@ -41,4 +46,6 @@ def test_a_copy_comes_back_when_its_original_closes_and_only_one_copy_per_origin
     assert agg_copy.is_repost is True and agg_copy.repost_of_id == own_copy.id
     # a copy of a job still open elsewhere stays hidden
     assert still_copy.is_repost is True
+    # a copy its own source stopped listing stays hidden too
+    assert stale_copy.is_repost is True
     assert copies.step(session) == {"shown": 0, "repointed": 0}
