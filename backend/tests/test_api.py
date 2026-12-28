@@ -289,6 +289,23 @@ def test_verify_answers_even_when_the_database_is_locked(client, monkeypatch):
     assert resp.status_code == 200 and resp.json()["open"] is False and resp.json()["saved"] is False
 
 
+def test_verify_gives_up_on_a_slow_apply_page_after_its_deadline(client, monkeypatch):
+    import asyncio
+
+    import app.main as main
+    from app.pipeline import liveness
+
+    async def slow(client_, url):
+        await asyncio.sleep(5)
+        return False, "gone"
+
+    monkeypatch.setattr(main, "VERIFY_DEADLINE", 0.2)
+    monkeypatch.setattr(liveness, "check", slow)
+    job = client.get("/api/jobs", params={"q": "mainframe"}).json()["items"][0]
+    resp = client.post(f"/api/jobs/{job['id']}/verify").json()
+    assert resp["open"] is None and not resp.get("closed_at")
+
+
 def test_job_list_reports_when_its_count_is_capped(client, monkeypatch):
     import app.main as main
 

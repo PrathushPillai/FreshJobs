@@ -1518,6 +1518,9 @@ def _record_check(job_id: int, is_open: bool | None, why: str) -> dict:
 # The job panel shows the apply-page check as it comes; a site slower than this answers "couldn't check" (12 s seen
 # live, 2026-12-23) and the background liveness check tries again later.
 VERIFY_TIMEOUT = 8
+# httpx's timeout is per step (connect, each read) and per redirect hop, so a slow site answering in pieces held a
+# Paycor apply-page check for 27.9 s (2026-12-27); the whole check now ends after this, "couldn't check" meanwhile.
+VERIFY_DEADLINE = 10
 
 @app.post("/api/jobs/{job_id}/verify")
 async def verify_job(job_id: int):
@@ -1528,7 +1531,10 @@ async def verify_job(job_id: int):
     """
     url = await asyncio.to_thread(_job_url, job_id)
     async with public_client(timeout=VERIFY_TIMEOUT, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-        is_open, why = await liveness.check(client, url)
+        try:
+            is_open, why = await asyncio.wait_for(liveness.check(client, url), VERIFY_DEADLINE)
+        except asyncio.TimeoutError:
+            is_open, why = None, "the apply page took too long to answer"
     return await asyncio.to_thread(_record_check, job_id, is_open, why)
 
 
