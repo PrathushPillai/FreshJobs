@@ -232,3 +232,16 @@ def test_a_small_board_under_another_name_listing_the_same_global_ids_is_a_copy(
     session.commit()
     assert not [p for p in copy_boards.find_pairs(session) if {p["copy"], p["keep"]} == {a.id, b.id}]
     assert result
+
+
+def test_a_board_named_after_its_host_is_the_copy_of_an_identical_section(session):
+    ids = [f"B{i}" for i in range(30)]
+    keep = _board(session, "eofe.fa.us2.oraclecloud.com|CX_1001", "BNY", ats="oracle_hcm")
+    copy = _board(session, "eofe.fa.us2.oraclecloud.com|CX_3001", "Eofe.Fa.Us2.Oraclecloud", ats="oracle_hcm")
+    _jobs(session, keep, ids)
+    _jobs(session, copy, ids)
+    session.commit()
+    assert copy_boards.host_named("Eofe.Fa.Us2.Oraclecloud", "eofe.fa.us2.oraclecloud.com")
+    assert not copy_boards.host_named("BNY", "eofe.fa.us2.oraclecloud.com")  # too short to tell
+    out = copy_boards.step(session, now=NIGHT)
+    assert out["switched_off"] == [(copy.id, keep.id, 30)]

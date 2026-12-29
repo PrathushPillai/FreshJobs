@@ -25,6 +25,7 @@ other hosts: an old name that redirects; 38 such hosts were found by hand on 202
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -85,7 +86,7 @@ def find_pairs(session: Session) -> list[dict]:
             groups[(c.ats, "*" if whole else host_of(c.ats, c.slug))].append(c.id)
             boards[c.id] = c
     pairs: list[dict] = []
-    for (ats, _host), ids in groups.items():
+    for (ats, host), ids in groups.items():
         if len(ids) < 2:
             continue
         keys: dict[int, set[str]] = {}
@@ -117,7 +118,8 @@ def find_pairs(session: Session) -> list[dict]:
             keep = b if copy == a else a
             pairs.append({"copy": copy, "keep": keep, "shared": shared, "share": round(shared / min(na, nb), 3),
                           "ats": ats, "copy_name": boards[copy].name, "keep_name": boards[keep].name,
-                          "keep_failing": bool(boards[keep].fail_streak), "identical": identical})
+                          "keep_failing": bool(boards[keep].fail_streak), "identical": identical,
+                          "host_named": host != "*" and host_named(boards[copy].name, host)})
     pairs.sort(key=lambda p: (-p["share"], -p["shared"]))
     return pairs
 
@@ -238,6 +240,13 @@ def portal_code(name: str) -> bool:
     return any(w in _PORTAL_WORDS or "careers" in w or w.endswith("hub") for w in _words(name))
 
 
+def host_named(name: str, host: str) -> bool:
+    """A board named after its host, not an employer ("Eofe.Fa.Us2.Oraclecloud" on eofe.fa.us2.oraclecloud.com, a
+    second section of BNY's Oracle tenant): on one host it is the copy whatever the other board is called."""
+    letters = "".join(_words(name))
+    return len(letters) >= 6 and letters in re.sub(r"[^a-z0-9]", "", host.lower())
+
+
 def names_agree(a: str, b: str) -> bool:
     """Two boards' names name one employer: a word of 3+ letters of one (not a portal word) inside the other
     written without spaces ("Ruralking Indeedeasyapply" / "Rural King", "Hub Hochunk" / "Ho Chunk"). Hubs
@@ -320,7 +329,7 @@ def step(session: Session, now: datetime | None = None, dry_run: bool = False, f
         if p["copy"] in gone or p["keep"] in gone:
             continue
         if (p["share"] >= AUTO_SHARE and not p["keep_failing"] and len(off) < MAX_PER_NIGHT
-                and (names_agree(p["copy_name"], p["keep_name"]) or p.get("identical"))):
+                and (names_agree(p["copy_name"], p["keep_name"]) or p.get("identical") or p.get("host_named"))):
             gone.add(p["copy"])
             off.append(p)
             if not dry_run:
