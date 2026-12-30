@@ -66,7 +66,7 @@ def find(session: Session) -> tuple[list[int], list[tuple[int, int]]]:
     return show, repoint
 
 
-def _write(session: Session, sql: str, params: dict | None = None) -> None:
+def _write(session: Session, sql: str, params: dict | list[dict] | None = None) -> None:
     for attempt in range(6):
         try:
             session.execute(text(sql), params or {})
@@ -90,8 +90,10 @@ def step(session: Session, dry_run: bool = False) -> dict:
         _write(session, f"UPDATE jobs SET is_repost = 0, repost_of_id = NULL WHERE id IN ({chunk})")
         _write(session, f"DELETE FROM job_events WHERE job_id IN ({chunk}) "
                         "AND kind IN ('duplicate', 'repost', 'resurfaced')")
-    for copy_id, keep in repoint:
-        _write(session, "UPDATE jobs SET repost_of_id = :k WHERE id = :c", {"k": keep, "c": copy_id})
+    # 200 to a commit: the 45-day close of Workday's jobs (2026-12-31 on) brings back tens of thousands at once
+    for i in range(0, len(repoint), WRITE_BATCH):
+        _write(session, "UPDATE jobs SET repost_of_id = :k WHERE id = :c",
+               [{"k": keep, "c": copy_id} for copy_id, keep in repoint[i:i + WRITE_BATCH]])
     if show:
         log.info("Brought back %d copies whose original closed (%d others repointed)", len(show), len(repoint))
     return out
