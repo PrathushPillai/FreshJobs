@@ -59,6 +59,14 @@ def _description(d: dict) -> str:
         text = html_to_text(d.get(key) or "")
         if text:
             parts.append(f"{heading}\n{text}" if heading else text)
+    if len("\n\n".join(parts)) < 100:
+        # Some postings leave the job text blank and describe the team and company instead (Goldman Sachs'
+        # 2028 summer analyst batch, 2027-01-01: ExternalDescriptionStr "<p>" beside 1-2k characters of these).
+        for heading, key in (("About the team", "OrganizationDescriptionStr"),
+                             ("About the company", "CorporateDescriptionStr")):
+            text = html_to_text(d.get(key) or "")
+            if text:
+                parts.append(f"{heading}\n{text}")
     return "\n\n".join(parts)
 
 

@@ -543,6 +543,17 @@ async def test_oracle_hcm_lists_and_fetches_new_details():
     assert other.posted_at == datetime(2026, 11, 3, tzinfo=timezone.utc) and other.description == ""
 
 
+def test_oracle_blank_job_text_falls_back_to_the_team_and_company_text():
+    from app.sources.oracle_hcm import _description
+    d = {"ExternalDescriptionStr": "<p></p>", "OrganizationDescriptionStr": "<p>Our Investment Banking team advises clients on deals.</p>" * 3,
+         "CorporateDescriptionStr": "<p>At Goldman Sachs, we commit our people to help our clients grow.</p>"}
+    text = _description(d)
+    assert text.startswith("About the team\nOur Investment Banking") and "About the company\nAt Goldman Sachs" in text
+    full = {"ExternalDescriptionStr": "<p>" + "Build data pipelines in Python and SQL. " * 5 + "</p>",
+            "CorporateDescriptionStr": "<p>We are the oldest financial firm.</p>"}
+    assert "oldest financial" not in _description(full)  # a real job text keeps the company blurb out
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_oracle_hcm_partial_reads_first_page_and_skips_withdrawn_jobs():
