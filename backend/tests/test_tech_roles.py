@@ -566,3 +566,4 @@ def test_data_center_construction_titles_of_2027_01_02_are_not_it():
     for t in ("Data Center Technician", "Data Center Operations Manager", "Data Center Network Engineer",
               "IT Project Executive"):
         assert classify(t) == "tech", t
+    assert classify("Technical Project Executive (RAN & RF)") != "other"  # telecom networks

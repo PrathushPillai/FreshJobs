@@ -187,7 +187,7 @@ _NOT_TECH = _words(
     r"scheduler|civil|structural|mep|mechanical)(?:\s+[\w/&()-]+){0,6}?[\s,–-]+data cent(?:er|re)s?",
     # 2027-01-02, Turner Construction: virtual design & construction (VDC), project executives and electrical
     # project engineers on data center builds.
-    r"vdc", r"virtual design (?:&|and) construction", r"(?<!it )(?<!technology )(?<!software )project executive",
+    r"vdc", r"virtual design (?:&|and) construction", r"(?<!it )(?<!technology )(?<!technical )(?<!software )project executive",
     r"electrical project engineer(?:\s+[\w/&()-]+){0,6}?[\s,–-]+data cent(?:er|re)s?",
     r"data entry", r"data collect(?:or|ion) (?:driver|specialist|associate|technician)", r"data collector",
     r"mapping data collection", r"field data collection", r"retail data", r"security (?:officer|guard|patrol|supervisor|"
