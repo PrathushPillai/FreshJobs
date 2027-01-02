@@ -287,6 +287,11 @@ def test_package_audit_warns_on_known_vulnerabilities_and_on_a_stale_report(tmp_
         {"name": "jinja2", "version": "3.0", "vulns": [{"id": "GHSA-x", "fix_versions": ["3.1.5"]}]}]}))
     c = health.check_packages(tmp_path, now)
     assert c.level == "warn" and "jinja2 3.0: GHSA-x (fixed in 3.1.5)" in c.detail
+    # no fixed release yet: noted, not a warning (nothing to upgrade to)
+    report.write_text(_json.dumps({"dependencies": [
+        {"name": "pillow", "version": "13.0.0", "vulns": [{"id": "CVE-2026-137940", "fix_versions": []}]}]}))
+    c = health.check_packages(tmp_path, now)
+    assert c.level == "ok" and "pillow 13.0.0: CVE-2026-137940" in c.detail
     report.write_text(_json.dumps({"dependencies": []}))
     old = now.timestamp() - 12 * 86400
     os.utime(report, (old, old))

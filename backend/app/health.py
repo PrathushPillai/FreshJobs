@@ -356,6 +356,14 @@ def check_packages(data, now: datetime) -> Check:
     except (OSError, ValueError):
         return Check("package audit", "warn", "the last report didn't read")
     bad = [d for d in deps if d.get("vulns")]
+    # A flaw with no fixed release yet can't be acted on, so it is noted without a warning (and without an email
+    # every 12 hours: pillow's CVE-2026-137940, 2026-12-28 to 2027-01); it warns once a fix is published.
+    fixable = [d for d in bad if any(v.get("fix_versions") for v in d["vulns"])]
+    if bad and not fixable and age_d <= AUDIT_MAX_DAYS:
+        names = "; ".join(f"{d['name']} {d.get('version', '')}: " + ", ".join(v.get("id", "?") for v in d["vulns"])
+                          for d in bad[:8])
+        return Check("package audit", "ok", f"{len(deps)} packages; known flaws with no fix released yet: {names}",
+                     {"vulnerable": 0, "unfixed": len(bad)})
     if bad:
         names = "; ".join(
             f"{d['name']} {d.get('version', '')}: " + ", ".join(
