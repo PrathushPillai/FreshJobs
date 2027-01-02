@@ -377,6 +377,27 @@ class HiddenEmployer(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class Watch(Base):
+    """Something a user follows for alerts (pipeline/watches.py, 2027-01-02): an employer (every new IT job it posts,
+    any title; kind "employer", company_key) or a saved Feed search (kind "search", `query` = the Feed's own
+    /api/jobs query string). New jobs found after `watermark` go out by email and/or to the user's phones."""
+
+    __tablename__ = "watches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))  # employer | search
+    company_key: Mapped[str | None] = mapped_column(String(200))
+    query: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(String(300), default="")
+    email: Mapped[bool] = mapped_column(Boolean, default=True)
+    push: Mapped[bool] = mapped_column(Boolean, default=True)
+    watermark: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
 class ApplyPick(Base):
     """One job in a user's "Apply today" queue (app/apply_queue.py): picked by rules from their best fresh matches
     (or added by hand), prepared (tailored resume, cover letter, the form's questions answered), then applied to

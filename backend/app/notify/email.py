@@ -330,6 +330,51 @@ def send_job_alert(user, jobs: list[Job], matches: dict[int, dict]) -> bool:
     return sent
 
 
+def build_watch_alert(user, found: list, now: datetime) -> tuple[str, str, str]:
+    """(subject, text, html) for the new jobs of what a user follows: [(watch, jobs)], one section per watch."""
+    from urllib.parse import quote
+
+    total = sum(len(js) for _, js in found)
+    lead_w, lead_jobs = found[0]
+    if len(found) == 1:
+        subject = (f"New at {lead_jobs[0].company_name}: {lead_jobs[0].title}" if lead_w.kind == "employer"
+                   else f"{lead_w.name}: {lead_jobs[0].title} at {lead_jobs[0].company_name or ''}").strip()
+        if len(lead_jobs) > 1:
+            subject += f" and {len(lead_jobs) - 1} more"
+    else:
+        subject = f"{total} new jobs from what you follow"
+    sections, texts = [], []
+    for w, jobs in found:
+        heading = f"New at {w.name}" if w.kind == "employer" else f"Saved search: {w.name}"
+        groups = group_jobs(jobs)
+        cards, lines = zip(*(_job_card(g, None, now) for g in groups[:10]))
+        more = (f"<p style='margin:4px 0 0;color:{MUTED};font-size:13px;'>…and {len(groups) - 10} more.</p>"
+                if len(groups) > 10 else "")
+        sections.append(f"<h2 style='margin:18px 0 10px;font-size:17px;color:{INK};'>{escape(heading)}</h2>"
+                        + "".join(cards) + more)
+        texts.append(heading + "\n\n" + "\n\n".join(lines))
+    stop = _url(f"/api/alerts/unsubscribe?token={quote(user.unsubscribe_token or '', safe='')}&what=watches")
+    body = (f"<p style='margin:0 0 4px;color:{MUTED};'>New jobs from the employers and searches you follow, minutes "
+            "after they appeared.</p>" + "".join(sections)
+            + f"<p style='margin:18px 0 0;text-align:center;'>{_button(_url('/?tab=profile'), 'Manage what I follow')}</p>")
+    footer = (f"You get these because you follow employers or saved searches on FreshJobs as {escape(user.email)}. "
+              f"<a href='{escape(_url('/?tab=profile'))}' style='color:{BRAND};'>Manage</a> · "
+              f"<a href='{escape(stop)}' style='color:{BRAND};'>Stop these emails</a>")
+    title = f"{total} new job{'s' if total != 1 else ''} from what you follow"
+    return subject[:200], "\n\n".join(texts) + f"\n\nManage: {_url('/?tab=profile')}\nStop these emails: {stop}", \
+        _layout(subject, title, body, footer)
+
+
+def send_watch_alert(user, found: list) -> bool:
+    from urllib.parse import quote
+
+    subject, text, html = build_watch_alert(user, found, datetime.now(timezone.utc))
+    link = _url(f"/api/alerts/unsubscribe?token={quote(user.unsubscribe_token or '', safe='')}&what=watches")
+    headers = {"List-Unsubscribe": f"<{link}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    sent, _ = send_email(user.email, subject, text, html, headers, user_id=user.id)
+    return sent
+
+
 # ------------------------------------------------------------------------------------------------ tracker reminders
 
 def build_follow_up_reminder(user, apps, total: int, today) -> tuple[str, str, str]:

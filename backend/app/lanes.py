@@ -147,6 +147,9 @@ def poll_lane(lane: str) -> dict:
         from app.pipeline.push import deliver_push
 
         deliver_push()  # phone notifications: new jobs within minutes (pipeline/push.py)
+        from app.pipeline.watches import deliver_watches
+
+        deliver_watches()  # followed employers and saved searches (pipeline/watches.py)
     return summary
 
 

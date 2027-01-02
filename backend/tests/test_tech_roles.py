@@ -554,3 +554,15 @@ def test_paycom_crawl_titles_of_2026_12_27_that_are_not_it():
     for t in ["Data Center Technician I", "API Developer", "Senior API Engineer", "Revenue Cycle Systems Analyst",
               "Computer Science Instructor", "Teaching Assistant, Data Science"]:
         assert classify(t) != "other", t
+
+
+def test_data_center_construction_titles_of_2027_01_02_are_not_it():
+    # Turner Construction's data center builds: virtual design & construction, project executives, electrical
+    # project engineers; data center technicians, operations and network engineers stay IT.
+    for t in ("Traveling VDC Manager -MSG- Data Center", "Traveling Electrical Project Engineer - MSG -Data Center",
+              "Data Center Project Executive - Augusta", "Vice President of Data Centers - Construction",
+              "Virtual Design and Construction Coordinator"):
+        assert classify(t) == "other", t
+    for t in ("Data Center Technician", "Data Center Operations Manager", "Data Center Network Engineer",
+              "IT Project Executive"):
+        assert classify(t) == "tech", t

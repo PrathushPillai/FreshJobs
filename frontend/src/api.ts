@@ -724,6 +724,18 @@ export type CompanyReport = {
   questions: string[]
 }
 
+export type Watch = {
+  id: number; kind: 'employer' | 'search'; name: string; query: string; email: boolean; push: boolean
+  created_at: string; last_sent_at: string | null; sent_count: number
+}
+
+/** The Feed's query as a query string, for a saved search (paging left out). */
+export function queryString(query: object): string {
+  const params = toParams(query)
+  for (const k of ['limit', 'offset', 'fresh_counts']) params.delete(k)
+  return params.toString()
+}
+
 export const api = {
   /** Scores for jobs a list showed without one (scored on the server now). */
   matches: (ids: number[]) => request<Record<string, MatchBrief>>(`/api/matches?${toParams({ ids })}`),
@@ -836,6 +848,14 @@ export const api = {
       body: JSON.stringify({ reason, employer }),
     }),
   unhideJob: (id: number) => request<{ restored: boolean }>(`/api/jobs/${id}/hide`, { method: 'DELETE' }),
+  /** Following employers and saved searches: their new jobs by email and phone (pipeline/watches.py). */
+  watches: () => request<Watch[]>('/api/watches'),
+  followEmployer: (jobId: number) => request<Watch>('/api/watches', { method: 'POST', body: JSON.stringify({ kind: 'employer', job_id: jobId }) }),
+  saveSearch: (query: string, name: string) => request<Watch>('/api/watches', { method: 'POST', body: JSON.stringify({ kind: 'search', query, name }) }),
+  editWatch: (id: number, body: { email?: boolean; push?: boolean; name?: string }) =>
+    request<Watch>(`/api/watches/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteWatch: (id: number) => request<{ ok: boolean }>(`/api/watches/${id}`, { method: 'DELETE' }),
+  jobFollow: (id: number) => request<{ watch_id: number | null; name: string }>(`/api/jobs/${id}/follow`),
   applyEvent: (id: number, event: 'clicked' | 'applied' | 'not_yet' | 'not_fit' | 'dismissed') =>
     request<{ recorded: string }>(`/api/jobs/${id}/apply-event`, { method: 'POST', body: JSON.stringify({ event }) }),
   hidden: () => request<HiddenList>('/api/hidden'),

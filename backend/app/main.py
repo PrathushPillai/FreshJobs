@@ -55,6 +55,7 @@ from app.push_api import router as push_router
 from app.outreach_api import router as outreach_router
 from app.apply_api import router as apply_router
 from app.hidden_api import router as hidden_router
+from app.watch_api import router as watch_router
 from app.oflc_api import router as oflc_router
 from app.company_report import router as company_report_router
 from app.auth import COOKIE, admin_user, current_user, require_login, router as auth_router
@@ -156,6 +157,9 @@ def run_poll(lane: str) -> dict:
             from app.pipeline.push import deliver_push
 
             deliver_push()  # phone notifications: new jobs within minutes
+            from app.pipeline.watches import deliver_watches
+
+            deliver_watches()  # followed employers and saved searches
         return summary
     except Exception:
         log.exception("Poll of %s lane failed", lane)
@@ -290,6 +294,7 @@ app.include_router(push_router)
 app.include_router(outreach_router)
 app.include_router(apply_router)
 app.include_router(hidden_router)
+app.include_router(watch_router)
 app.include_router(oflc_router)
 app.include_router(company_report_router)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])

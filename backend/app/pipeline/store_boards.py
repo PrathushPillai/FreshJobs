@@ -7,7 +7,7 @@ the "edge" titles the IT rule keeps on purpose because they *could* be IT: a hot
 chain's "Project Manager" (construction), a store's "Technician". Switching such a board off would also drop its
 real IT jobs (FedEx's 19, 7-Eleven's 34), which the IT-only rule never does. So instead:
 
-once a night `step` finds boards with at least `MIN_OPEN` open jobs of which under `MAX_IT_SHARE` are clearly IT (the stored it_role, read index-only), records them (probe_cache
+once a night `step` finds boards with at least `MIN_OPEN` open jobs of which under `MAX_IT_SHARE` are clearly IT (or `MIN_OPEN_SMALL` with at most `MAX_IT_SHARE_SMALL`) (the stored it_role, read index-only), records them (probe_cache
 `store:<company id>`), and relabels their open "edge" jobs "other". "tech" and "kept" jobs are never touched, and a
 title the nightly AI review called IT (`ai_titles.rescued`) keeps "edge". New jobs on such a board get the same
 treatment as they're saved (`poller.apply_flags` -> `is_store_board`). A board that stops being one (more IT jobs)
@@ -31,6 +31,11 @@ log = logging.getLogger(__name__)
 RUN_HOURS_UTC = range(5, 11)
 MIN_OPEN = 200
 MAX_IT_SHARE = 0.01
+# Smaller employers too (2027-01-02: Turner Construction's 84 jobs were 78 "Project Engineer"-type titles and one IT
+# job). A stricter share keeps small hardware and corporate IT units out (Doosan Digital Innovation 5 of 189, UT
+# Austin 3 of 144); a read of the boards it catches found architecture, engineering, construction, clinics, schools.
+MIN_OPEN_SMALL = 50
+MAX_IT_SHARE_SMALL = 0.02
 KEY = "store:"
 
 _stores: set[int] | None = None
@@ -73,7 +78,13 @@ def find(session: Session) -> dict[int, tuple[int, int]]:
             total[cid] += 1
             if rid in it_ids:
                 tech[cid] += 1
-    return {cid: (n, tech[cid]) for cid, n in total.items() if n >= MIN_OPEN and tech[cid] < MAX_IT_SHARE * n}
+    return {cid: (n, tech[cid]) for cid, n in total.items() if qualifies(n, tech[cid])}
+
+
+def qualifies(open_jobs: int, it_jobs: int) -> bool:
+    if open_jobs >= MIN_OPEN:
+        return it_jobs < MAX_IT_SHARE * open_jobs
+    return open_jobs >= MIN_OPEN_SMALL and it_jobs <= MAX_IT_SHARE_SMALL * open_jobs
 
 
 def _relabel(session: Session, company_id: int, hide: bool) -> int:

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QrCode } from './QrCode'
 import { type ReactNode, useEffect, useState } from 'react'
-import { type AlertFrequency, type AlertSettings, api, type PushStatus, showLoginScreen, type User } from '../api'
+import { type AlertFrequency, type AlertSettings, api, type PushStatus, showLoginScreen, type User, type Watch } from '../api'
 import { Toggle } from './ui'
 
 const FREQUENCIES: { value: AlertFrequency; label: string; hint: string }[] = [
@@ -548,6 +548,61 @@ const REASON_LABELS: Record<string, string> = {
 }
 
 /** Jobs and employers the user removed from their feed, with Restore. */
+/** Employers and saved searches the user follows (Follow in a job panel, "Alert me" on the Feed). */
+export function FollowingCard() {
+  const queryClient = useQueryClient()
+  const { data } = useQuery({ queryKey: ['watches'], queryFn: api.watches })
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['watches'] })
+    queryClient.invalidateQueries({ queryKey: ['follow'] })
+  }
+  const edit = useMutation({
+    mutationFn: ({ id, body }: { id: number; body: { email?: boolean; push?: boolean } }) => api.editWatch(id, body),
+    onSuccess: refresh,
+  })
+  const drop = useMutation({ mutationFn: (id: number) => api.deleteWatch(id), onSuccess: refresh })
+  const rows = data ?? []
+  const employers = rows.filter((w) => w.kind === 'employer')
+  const searches = rows.filter((w) => w.kind === 'search')
+  const row = (w: Watch) => (
+    <li key={w.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 py-2 last:border-0">
+      <span className="min-w-0 flex-1 truncate font-semibold text-slate-800" title={w.name}>{w.name}</span>
+      <Toggle label="Email" checked={w.email} onChange={(v) => edit.mutate({ id: w.id, body: { email: v } })} />
+      <Toggle label="Phone" checked={w.push} onChange={(v) => edit.mutate({ id: w.id, body: { push: v } })} />
+      <button type="button" onClick={() => drop.mutate(w.id)} className="text-xs font-semibold text-rose-600 hover:underline">
+        Remove
+      </button>
+    </li>
+  )
+  return (
+    <Card icon="★" title="Following & saved searches"
+      hint="New jobs from employers you follow (any IT title) and from your saved searches, by email and phone, at most every 30 minutes.">
+      {rows.length === 0 ? (
+        <p className="text-sm text-slate-500">
+          Nothing yet. Open a job and press <b>☆ Follow</b> to hear about every new IT job at that employer, or search
+          the Feed and press <b>🔔 Alert me</b> to save the search and its filters.
+        </p>
+      ) : (
+        <div className="space-y-4 text-sm">
+          {employers.length > 0 && (
+            <div>
+              <p className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-400">Employers</p>
+              <ul>{employers.map(row)}</ul>
+            </div>
+          )}
+          {searches.length > 0 && (
+            <div>
+              <p className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-400">Saved searches</p>
+              <ul>{searches.map(row)}</ul>
+            </div>
+          )}
+          <p className="text-xs text-slate-500">Email needs a confirmed address; phone needs notifications on for a phone (above).</p>
+        </div>
+      )}
+    </Card>
+  )
+}
+
 export function RemovedJobsCard() {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)

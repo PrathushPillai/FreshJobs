@@ -70,6 +70,24 @@ def test_store_boards_hide_vague_titles_but_keep_it_jobs(session, monkeypatch):
     assert health.check_nightly_ai_boards(session, NIGHT).level == "ok"
 
 
+def test_store_rule_covers_smaller_employers_with_almost_no_it_jobs(session):
+    # 2027-01-02: Turner Construction, 84 jobs, 78 "Project Engineer"-type titles and one IT job.
+    assert store_boards.qualifies(84, 1) and store_boards.qualifies(50, 1)
+    assert not store_boards.qualifies(49, 0)  # too small to judge
+    assert not store_boards.qualifies(189, 5)  # Doosan Digital Innovation: 2.6% IT stays
+    assert not store_boards.qualifies(144, 3)  # UT Austin: 2.1%
+    assert store_boards.qualifies(300, 2) and not store_boards.qualifies(300, 3)  # big boards: under 1%
+    firm = _board(session, "Builders Inc")
+    for i in range(60):
+        _job(session, firm, f"Project Engineer {i}", "edge")
+    real = _job(session, firm, "IS Technology Support Engineer", "tech")
+    session.commit()
+    out = store_boards.step(session, now=NIGHT)
+    assert out["boards"] == 1 and out["hidden"] == 60
+    session.expire_all()
+    assert session.get(Job, real.id).it_role == "tech"
+
+
 class FakeGroq:
     def __init__(self, answers):
         self.answers = list(answers)

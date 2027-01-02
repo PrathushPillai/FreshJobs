@@ -761,7 +761,8 @@ class DeleteAccountIn(BaseModel):
 def delete_account_data(db: Session, user_id: int) -> None:
     """Remove an account and everything that's theirs: sessions, links, settings, resume, tracker, scores."""
     for table in ("auth_sessions", "auth_tokens", "user_prefs", "user_profile", "applications", "user_job_matches", "resume_tailorings", "outreach_drafts",
-                  "push_subscriptions", "push_notes", "apply_picks", "apply_answers", "extension_tokens", "hidden_jobs", "hidden_employers"):
+                  "push_subscriptions", "push_notes", "apply_picks", "apply_answers", "extension_tokens", "hidden_jobs", "hidden_employers",
+                  "watches"):
         db.execute(text(f"DELETE FROM {table} WHERE user_id = :u"), {"u": user_id})
     db.execute(delete(User).where(User.id == user_id))
     db.commit()
@@ -801,13 +802,19 @@ def unsubscribe_page(token: str = "", what: str = "alerts", db: Session = Depend
     from urllib.parse import quote
 
     reminders = what == "reminders"
-    action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1" + ("&what=reminders" if reminders else ""))
+    watches = what == "watches"
+    action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1"
+                    + ("&what=reminders" if reminders else "&what=watches" if watches else ""))
     button = (f"<form method='post' action='{action}' style='margin:20px 0 0'><button type='submit' "
               "style='background:#6d28d9;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-size:15px;"
               "font-weight:700;cursor:pointer'>Unsubscribe</button></form>")
     if reminders:
         return _page("Stop follow-up reminders?", "You'll get no more emails about applications due a follow-up. "
                      "You can switch them back on in the Tracker.", extra_html=button.replace(">Unsubscribe<", ">Stop reminders<"))
+    if watches:
+        return _page("Stop emails about what you follow?", "You'll get no more emails about the employers and saved "
+                     "searches you follow. Phone notifications and the list itself stay; change them in My profile.",
+                     extra_html=button.replace(">Unsubscribe<", ">Stop these emails<"))
     return _page("Stop FreshJobs alerts?", "You'll get no more job alert emails. You can switch them back on in My profile.",
                  extra_html=button)
 
@@ -827,6 +834,16 @@ def unsubscribe(token: str = "", confirm: bool = False, what: str = "alerts", db
             return {"ok": True}
         return _page("Reminders are off.", f"{user.email} won't get follow-up reminders any more. "
                      "You can switch them back on in the Tracker.")
+    if what == "watches":
+        from app.models import Watch
+
+        db.execute(update(Watch).where(Watch.user_id == user.id).values(email=False))
+        db.commit()
+        record("watch_emails_off", user.id, "confirm button" if confirm else "one-click (mail app)")
+        if not confirm:
+            return {"ok": True}
+        return _page("Those emails are off.", f"{user.email} won't get emails about what it follows any more. "
+                     "You can switch them back on in My profile.")
     db.execute(update(UserPrefs).where(UserPrefs.user_id == user.id).values(email_alerts=False))
     db.commit()
     record("unsubscribed", user.id, "confirm button" if confirm else "one-click (mail app)")

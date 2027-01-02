@@ -1,11 +1,12 @@
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { api, type ExpLevel, type Job, type JobQuery, type MatchBrief, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
+import { api, queryString, type ExpLevel, type Job, type JobQuery, type MatchBrief, type Status, postedText, REPEAT_KINDS, REPEAT_LABELS, SOURCE_LABELS, statedPay, timeAgo, WINDOW_HINT } from '../api'
 import { LAST_QUERY_KEY } from './Elsewhere'
 import { noteApplyClick } from '../applyWatch'
 import JobDetail, { JobDetailContent } from './JobDetail'
 import { FacetList } from './LocationFilter'
 import RolesBar from './RolesBar'
+import { toast } from '../toast'
 import { ApplyByBadge, Badge, CapExemptBadge, Choice, CompanyAvatar, EXP_LABELS, EmployerKindBadge, EmployerNoSponsorBadge, ExperienceBadge, FilterPill, ListingFlagBadge, MatchLine, MatchRing, MomentumBadge, RemoveJobButton, RepeatBadge, SponsorBadge, SponsorLikelyBadge, OpenLongBadge, StaleBadge, UnseenBadge, Toggle, TrackControl, VisaSignalBadges, WageLevelBadge, PayLevelBadge } from './ui'
 
 const PAGE = 50
@@ -437,6 +438,56 @@ function TopMatches({ base, onOpen }: { base: JobQuery; onOpen: (id: number) => 
 
 // Once a resume is uploaded, "Best match" becomes the sort, once (the user can change it back).
 const MATCH_SORT_MIGRATION = 'freshjobs.migrated.matchSort'
+
+/** A short name for a saved search: the search (or "For you"), then its place and main filters. */
+function searchName(fl: Filters, q: string): string {
+  const parts = [q ? `“${q}”` : fl.for_you ? 'For you' : 'All jobs']
+  const place = fl.cities.length ? fl.cities.slice(0, 2).join(', ') : fl.states.length ? fl.states.slice(0, 3).join(', ') : ''
+  if (place) parts.push(`in ${place}`)
+  if (fl.remote_only) parts.push('remote')
+  if (fl.sponsor_likely !== 'any') parts.push('likely sponsors')
+  if (fl.sponsors_only) parts.push('H-1B sponsors')
+  if (fl.exp_levels.length) parts.push(fl.exp_levels.join('/'))
+  if (fl.min_pay) parts.push(`$${Math.round(fl.min_pay / 1000)}K+`)
+  return parts.join(' · ').slice(0, 120)
+}
+
+/** "Alert me": save the Feed's current search and filters; its new jobs come by email and phone. */
+function AlertMeButton({ query, name }: { query: JobQuery; name: string }) {
+  const queryClient = useQueryClient()
+  // Paging, the sort and a "posted within" window don't belong in a saved search (new jobs are new by definition).
+  const { posted_within_hours: _window, sort: _sort, ...rest } = query
+  void _window
+  void _sort
+  const qs = queryString(rest)
+  const watches = useQuery({ queryKey: ['watches'], queryFn: api.watches, staleTime: 60_000 })
+  const saved = watches.data?.find((w) => w.kind === 'search' && w.query === qs)
+  const save = useMutation({
+    mutationFn: () => api.saveSearch(qs, name),
+    onSuccess: (w) => {
+      queryClient.invalidateQueries({ queryKey: ['watches'] })
+      toast(`Saved ${w.name}: its new jobs will come by email and phone. Manage it in My profile.`)
+    },
+  })
+  const drop = useMutation({
+    mutationFn: () => api.deleteWatch(saved!.id),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['watches'] }); toast('Alerts for this search are off.') },
+  })
+  if (watches.isLoading) return null
+  return saved ? (
+    <button type="button" disabled={drop.isPending} onClick={() => drop.mutate()}
+      title="You get this search's new jobs by email and phone. Click to stop."
+      className="rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 hover:bg-amber-100">
+      🔔 Alerts on for this search
+    </button>
+  ) : (
+    <button type="button" disabled={save.isPending} onClick={() => save.mutate()}
+      title="Save this search and filters, and get its new jobs by email and phone"
+      className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-brand-700 ring-1 ring-inset ring-brand-200 hover:bg-brand-50">
+      🔔 Alert me about new jobs like these
+    </button>
+  )
+}
 
 export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenProfile: () => void }) {
   const profile = useQuery({ queryKey: ['profile'], queryFn: api.profile, staleTime: 60_000 })
@@ -1053,6 +1104,7 @@ export default function Feed({ stats, onOpenProfile }: { stats?: Status; onOpenP
             </span>
           )}
         </span>
+        <AlertMeButton query={queryFor(filters, 0)} name={searchName(filters, q)} />
       </div>
       {q && !exact && related.length > 0 && (
         <div className="-mt-1 flex flex-wrap items-center gap-1.5 px-1">

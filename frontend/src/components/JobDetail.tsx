@@ -6,6 +6,7 @@ import { CompanyReport } from './CompanyReport'
 import { noteApplyClick } from '../applyWatch'
 import { OutreachPanel } from './Outreach'
 import { TailorPanel } from './ResumeAts'
+import { toast } from '../toast'
 
 /** Apply a Hunter.io pattern like "{first}.{last}" to a name. */
 function guessEmail(pattern: string, domain: string, name: string): string | null {
@@ -289,6 +290,7 @@ export function JobDetailContent({ id, inDrawer = false }: { id: number; inDrawe
             Apply on company site ↗
           </a>
           <TrackControl job={j} />
+          <FollowButton jobId={j.id} company={j.company} />
           <RemoveJobButton job={j} />
         </div>
         {j.removed && <RemovedNote job={j} />}
@@ -865,6 +867,40 @@ function WhyMatch({ match }: { match: MatchDetail }) {
         </ul>
       )}
     </section>
+  )
+}
+
+/** Follow this job's employer: its new IT jobs, any title, by email and phone (My profile lists what you follow). */
+function FollowButton({ jobId, company }: { jobId: number; company: string }) {
+  const queryClient = useQueryClient()
+  const state = useQuery({ queryKey: ['follow', jobId], queryFn: () => api.jobFollow(jobId), staleTime: 60_000 })
+  const following = state.data?.watch_id ?? null
+  const done = () => {
+    queryClient.invalidateQueries({ queryKey: ['follow'] })
+    queryClient.invalidateQueries({ queryKey: ['watches'] })
+  }
+  const follow = useMutation({
+    mutationFn: () => api.followEmployer(jobId),
+    onSuccess: () => { done(); toast(`Following ${company}: you'll hear about its new IT jobs by email and phone.`) },
+  })
+  const unfollow = useMutation({
+    mutationFn: () => api.deleteWatch(following as number),
+    onSuccess: () => { done(); toast(`Stopped following ${company}.`) },
+  })
+  if (state.isLoading || state.isError) return null
+  const busy = follow.isPending || unfollow.isPending
+  return following ? (
+    <button type="button" disabled={busy} onClick={() => unfollow.mutate()}
+      title="You get its new IT jobs by email and phone. Click to stop."
+      className="rounded-full bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 transition hover:bg-amber-100 disabled:opacity-60">
+      ★ Following
+    </button>
+  ) : (
+    <button type="button" disabled={busy} onClick={() => follow.mutate()}
+      title={`Get ${company}'s new IT jobs, any title, by email and phone`}
+      className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-200 transition hover:bg-slate-50 disabled:opacity-60">
+      ☆ Follow {company.length > 24 ? 'employer' : company}
+    </button>
   )
 }
 

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, BackendDown, claimBrowserFor, showLoginScreen, timeAgo, type User } from './api'
-import { AccountCard, AlertsCard, PhoneNotificationsCard, RemovedJobsCard, VerifyEmailBanner } from './components/AccountSettings'
+import { AccountCard, AlertsCard, FollowingCard, PhoneNotificationsCard, RemovedJobsCard, VerifyEmailBanner } from './components/AccountSettings'
 import { Toaster } from './components/ui'
 import { ApplyPrompt } from './components/ApplyPrompt'
 import AuthScreen from './components/AuthScreen'
@@ -330,6 +330,7 @@ export default function App() {
               <Profile onSeeMatches={() => goTo('Feed')} />
               <WageCalculator />
               <AlertsCard />
+              <FollowingCard />
               <RemovedJobsCard />
               <AccountCard user={user} />
             </div>

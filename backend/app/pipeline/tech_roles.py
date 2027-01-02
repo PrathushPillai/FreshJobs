@@ -181,10 +181,14 @@ _NOT_TECH = _words(
     # Data center trades: building, cooling, power and moving gear for one, not running its computers (2026-12-17:
     # "Project Manager - Data Center Construction", "Data Center HVAC Technician", "Data Center Logistics Associate").
     # Data center technicians, operations and network engineers stay IT.
-    r"data cent(?:er|re)s? (?:construction|facilit\w*|hvac|logistics|critical facilities|safety|mechanical|civil|"
+    r"data cent(?:er|re)s?[\s,–-]+(?:construction|facilit\w*|hvac|logistics|critical facilities|safety|mechanical|civil|"
     r"structural|cost|scheduler|superintendent|chiller|energy)",
     r"(?:hvac|chiller|construction|logistics|facilit\w*|safety|cost manager|quantity surveyor|superintendent|"
     r"scheduler|civil|structural|mep|mechanical)(?:\s+[\w/&()-]+){0,6}?[\s,–-]+data cent(?:er|re)s?",
+    # 2027-01-02, Turner Construction: virtual design & construction (VDC), project executives and electrical
+    # project engineers on data center builds.
+    r"vdc", r"virtual design (?:&|and) construction", r"(?<!it )(?<!technology )(?<!software )project executive",
+    r"electrical project engineer(?:\s+[\w/&()-]+){0,6}?[\s,–-]+data cent(?:er|re)s?",
     r"data entry", r"data collect(?:or|ion) (?:driver|specialist|associate|technician)", r"data collector",
     r"mapping data collection", r"field data collection", r"retail data", r"security (?:officer|guard|patrol|supervisor|"
     r"agent|screener|professional|shift|manager|associate|specialist)", r"armed|unarmed", r"network marketing",
