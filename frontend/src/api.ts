@@ -96,6 +96,8 @@ export interface PayLevel {
   place: string
   pay_low: number
   pay_high: number | null
+  /** 'employer': a remote job, judged at the employer's own H-1B worksite for the role */
+  place_by?: 'posting' | 'employer'
 }
 
 export interface PlaceLevel {
@@ -329,6 +331,7 @@ export interface AlertSettings {
   hide_no_sponsor: boolean
   exclude_senior: boolean
   tracker_reminders: boolean
+  weekly_digest: boolean
   roles: string[]
   last_alert_at: string | null
   confirmation_sent?: boolean
@@ -829,7 +832,7 @@ export const api = {
   adminSupportStatus: (id: number, status: 'open' | 'done') =>
     request<{ ok: boolean }>(`/api/admin/support/${id}`, { method: 'POST', body: JSON.stringify({ status }) }),
   alertSettings: () => request<AlertSettings>('/api/alerts/settings'),
-  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_min_pay' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior' | 'tracker_reminders'>>) =>
+  saveAlertSettings: (patch: Partial<Pick<AlertSettings, 'email_alerts' | 'alert_frequency' | 'alert_min_score' | 'alert_min_pay' | 'alert_daily_cap' | 'hide_no_sponsor' | 'exclude_senior' | 'tracker_reminders' | 'weekly_digest'>>) =>
     request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   ask: (text: string) => request<AskResult>('/api/ask', { method: 'POST', body: JSON.stringify({ text }) }),
   testEmail: () => request<{ sent: boolean; detail: string; mode: string }>('/api/alerts/test', { method: 'POST' }),
@@ -855,7 +858,8 @@ export const api = {
   editWatch: (id: number, body: { email?: boolean; push?: boolean; name?: string }) =>
     request<Watch>(`/api/watches/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteWatch: (id: number) => request<{ ok: boolean }>(`/api/watches/${id}`, { method: 'DELETE' }),
-  jobFollow: (id: number) => request<{ watch_id: number | null; name: string }>(`/api/jobs/${id}/follow`),
+  jobFollow: (id: number) => request<{ watch_id: number | null; name: string; applied_here?: number }>(`/api/jobs/${id}/follow`),
+  followSuggestions: () => request<{ company_key: string; name: string; applied: number; job_id: number }[]>('/api/watches/suggestions'),
   applyEvent: (id: number, event: 'clicked' | 'applied' | 'not_yet' | 'not_fit' | 'dismissed') =>
     request<{ recorded: string }>(`/api/jobs/${id}/apply-event`, { method: 'POST', body: JSON.stringify({ event }) }),
   hidden: () => request<HiddenList>('/api/hidden'),

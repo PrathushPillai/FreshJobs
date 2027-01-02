@@ -424,3 +424,65 @@ def send_follow_up_reminder(user, apps, total: int, today) -> bool:
                          {"List-Unsubscribe": f"<{stop}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"},
                          user_id=user.id)
     return sent
+
+
+# ------------------------------------------------------------------------------------------------ weekly digest
+
+def build_weekly_digest(user, c: dict, now: datetime) -> tuple[str, str, str]:
+    """(subject, text, html) of the Sunday digest (pipeline/digest.py contents: jobs, watches, tracker)."""
+    from urllib.parse import quote
+
+    stop = _url(f"/api/alerts/unsubscribe?token={quote(user.unsubscribe_token or '', safe='')}&what=digest")
+    parts, texts = [], []
+    jobs = c["jobs"]
+    if jobs:
+        scored = any(m for _, m in jobs)
+        heading = "Your best new matches this week" if scored else "New jobs for your roles this week"
+        cards, lines = zip(*(_job_card([j], m, now) for j, m in jobs))
+        more = c["new_total"] - len(jobs)
+        parts.append(f"<h2 style='margin:4px 0 10px;font-size:17px;color:{INK};'>{escape(heading)}</h2>" + "".join(cards)
+                     + (f"<p style='margin:4px 0 0;color:{MUTED};font-size:13px;'>…and {more} more new this week in "
+                        f"<a href='{escape(_url('/'))}' style='color:{BRAND};'>your feed</a>.</p>" if more > 0 else ""))
+        texts.append(heading + "\n\n" + "\n\n".join(lines))
+    if c["watches"]:
+        rows = "".join(
+            f"<li style='margin:0 0 6px;'><b>{escape(name)}</b>: {n} new job{'s' if n != 1 else ''}"
+            f"{' (saved search)' if kind == 'search' else ''}</li>" for name, kind, n in c["watches"])
+        parts.append(f"<h2 style='margin:18px 0 8px;font-size:17px;color:{INK};'>What you follow</h2>"
+                     f"<ul style='margin:0;padding-left:20px;'>{rows}</ul>")
+        texts.append("What you follow\n" + "\n".join(f"- {name}: {n} new" for name, _, n in c["watches"]))
+    t = c["tracker"]
+    if t["active"]:
+        bits = [f"{t['active']} application{'s' if t['active'] != 1 else ''} in progress"]
+        if t["interviewing"]:
+            bits.append(f"{t['interviewing']} interviewing")
+        if t["applied_this_week"]:
+            bits.append(f"{t['applied_this_week']} sent this week")
+        due = (f" <b>{t['follow_ups_due']} due a follow-up.</b>" if t["follow_ups_due"] else "")
+        parts.append(f"<h2 style='margin:18px 0 8px;font-size:17px;color:{INK};'>Your applications</h2>"
+                     f"<p style='margin:0;'>{escape(', '.join(bits))}.{due}</p>"
+                     f"<p style='margin:10px 0 0;'>{_button(_url('/?tab=tracker'), 'Open my tracker')}</p>")
+        texts.append("Your applications: " + ", ".join(bits)
+                     + (f"; {t['follow_ups_due']} due a follow-up" if t["follow_ups_due"] else ""))
+    body = ("".join(parts)
+            + f"<p style='margin:22px 0 0;text-align:center;'>{_button(_url('/'), 'Open my feed')}</p>")
+    footer = (f"Your Sunday summary from FreshJobs, sent to {escape(user.email)}. "
+              f"<a href='{escape(_url('/?tab=profile'))}' style='color:{BRAND};'>Settings</a> · "
+              f"<a href='{escape(stop)}' style='color:{BRAND};'>Stop the weekly digest</a>")
+    n = c["new_total"]
+    subject = (f"Your week: {n} new job{'s' if n != 1 else ''} for you" + (f", top pick {jobs[0][0].title}" if jobs else "")
+               if n else "Your FreshJobs week")
+    lead = f"{jobs[0][0].title} at {jobs[0][0].company_name or ''} and more." if jobs else "Your week on FreshJobs."
+    text = "\n\n".join(texts) + f"\n\nOpen your feed: {_url('/')}\nStop the weekly digest: {stop}"
+    return subject[:200], text, _layout(lead, "Your week on FreshJobs", body, footer)
+
+
+def send_weekly_digest(user, c: dict) -> bool:
+    from urllib.parse import quote
+
+    subject, text, html = build_weekly_digest(user, c, datetime.now(timezone.utc))
+    link = _url(f"/api/alerts/unsubscribe?token={quote(user.unsubscribe_token or '', safe='')}&what=digest")
+    sent, _ = send_email(user.email, subject, text, html,
+                         {"List-Unsubscribe": f"<{link}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"},
+                         user_id=user.id)
+    return sent

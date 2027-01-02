@@ -209,7 +209,7 @@ export function WageLevelBadge({ level }: { level?: Job['wage_level'] }) {
 export function PayLevelBadge({ p }: { p?: Job['pay_level'] }) {
   if (!p) return null
   const how = p.soc_by === 'employer' ? "the occupation this employer files this kind of role under" : p.soc_by === 'filings' ? 'the occupation employers most often file this title under' : 'the usual occupation for this title'
-  const where = `in ${p.place} (${p.year} wage tables, ${how})`
+  const where = p.place_by === 'employer' ? `at ${p.place}, where this employer files its H-1Bs for the role (the job is remote; ${p.year} wage tables, ${how})` : `in ${p.place} (${p.year} wage tables, ${how})`
   if (p.level === 0) {
     return <Badge tone="amber" dot title={`The low end of the stated pay is below the Level I prevailing wage ${where}. An H-1B needs at least Level I, so ask whether the offer can go higher. An estimate: the employer chooses the occupation and worksite it files.`}>Pay below H-1B Level I</Badge>
   }

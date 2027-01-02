@@ -2,6 +2,58 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { APP_STATUSES, type Application, type AppStatus, STATUS_STYLES, api, formatDateTime } from '../api'
 import { PageHeader } from './ui'
+import { toast } from '../toast'
+
+const SKIPPED_KEY = 'freshjobs.followSkipped'
+
+/** "Follow this employer?" for employers the user applied to twice or more and doesn't follow yet. "Not now" is
+ * remembered in this browser. */
+function FollowSuggestions() {
+  const queryClient = useQueryClient()
+  const list = useQuery({ queryKey: ['watch-suggestions'], queryFn: api.followSuggestions, staleTime: 60_000 })
+  const [skipped, setSkipped] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(SKIPPED_KEY) || '[]') } catch { return [] }
+  })
+  const follow = useMutation({
+    mutationFn: (jobId: number) => api.followEmployer(jobId),
+    onSuccess: (w) => {
+      queryClient.invalidateQueries({ queryKey: ['watch-suggestions'] })
+      queryClient.invalidateQueries({ queryKey: ['watches'] })
+      queryClient.invalidateQueries({ queryKey: ['follow'] })
+      toast(`Following ${w.name}: you'll hear about its new IT jobs by email and phone.`)
+    },
+  })
+  const skip = (key: string) => {
+    const next = [...skipped, key].slice(-200)
+    setSkipped(next)
+    localStorage.setItem(SKIPPED_KEY, JSON.stringify(next))
+  }
+  const shown = (list.data ?? []).filter((e) => !skipped.includes(e.company_key)).slice(0, 3)
+  if (!shown.length) return null
+  return (
+    <section className="rounded-2xl bg-amber-50/70 p-4 ring-1 ring-amber-200">
+      <h3 className="font-display text-sm font-bold text-slate-900">Follow employers you keep applying to?</h3>
+      <p className="mt-0.5 text-xs text-slate-600">You'll hear about their next IT jobs, any title, the moment we find them.</p>
+      <ul className="mt-2 space-y-1.5">
+        {shown.map((e) => (
+          <li key={e.company_key} className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium text-slate-800">{e.name}</span>
+            <span className="text-xs text-slate-500">applied to {e.applied}</span>
+            <span className="ml-auto flex gap-2">
+              <button type="button" disabled={follow.isPending} onClick={() => follow.mutate(e.job_id)}
+                className="rounded-full bg-amber-500 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-600 disabled:opacity-60">
+                ☆ Follow
+              </button>
+              <button type="button" onClick={() => skip(e.company_key)} className="rounded-full px-2 py-1 text-xs text-slate-500 hover:text-slate-800">
+                Not now
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 function NotesCell({ app }: { app: Application }) {
   const queryClient = useQueryClient()
@@ -219,6 +271,7 @@ export default function Tracker() {
         A week after you apply, it reminds you to follow up.
       </PageHeader>
       <RemindersSwitch />
+      <FollowSuggestions />
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => setStatusFilter('all')}

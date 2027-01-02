@@ -135,3 +135,27 @@ def test_the_email_link_switches_watch_emails_off(session):
         assert c.post(f"/api/alerts/unsubscribe?token={user.unsubscribe_token}&what=watches").json() == {"ok": True}
     session.expire_all()
     assert session.query(Watch).one().email is False
+
+
+def test_employers_applied_to_twice_are_suggested_for_following(session):
+    prefs = get_prefs(session)
+    now = datetime.now(timezone.utc)
+    acme = _board(session, "Acme", "acme", prefs, now - timedelta(hours=3))
+    beta = _board(session, "Beta", "beta", prefs, now - timedelta(hours=3))
+    process_company(session, acme, [nj("1", "Data Engineer", "Austin, TX", "Python and SQL."),
+                                    nj("2", "Data Analyst", "Austin, TX", "SQL and Tableau."),
+                                    nj("3", "ML Engineer", "Austin, TX", "PyTorch.")], prefs, now - timedelta(hours=1))
+    process_company(session, beta, [nj("9", "Data Engineer", "Dallas, TX", "Python and SQL.")], prefs,
+                    now - timedelta(hours=1))
+    session.commit()
+    ids = {j.external_id: j.id for j in session.query(Job)}
+    with TestClient(app) as c:
+        sign_up(c)
+        assert c.get("/api/watches/suggestions").json() == []
+        for ext, status in (("1", "applied"), ("2", "interviewing"), ("3", "saved"), ("9", "applied")):
+            assert c.post("/api/applications", json={"job_id": ids[ext], "status": status}).status_code == 201
+        sug = c.get("/api/watches/suggestions").json()
+        assert [(s["name"], s["applied"]) for s in sug] == [("Acme", 2)]  # a saved job isn't an application
+        assert c.get(f"/api/jobs/{ids['3']}/follow").json()["applied_here"] == 2
+        c.post("/api/watches", json={"kind": "employer", "job_id": sug[0]["job_id"]})
+        assert c.get("/api/watches/suggestions").json() == []  # followed now

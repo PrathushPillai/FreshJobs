@@ -5,7 +5,8 @@ POST   /api/watches                  {kind: "employer", job_id} follows that job
                                      {kind: "search", query, name} saves a Feed search (its /api/jobs query string)
 PATCH  /api/watches/{id}             {email?, push?, name?}
 DELETE /api/watches/{id}
-GET    /api/jobs/{id}/follow         {watch_id, name} when the user follows this job's employer, for the button
+GET    /api/jobs/{id}/follow         {watch_id, name, applied_here} for the button (applications at this employer)
+GET    /api/watches/suggestions      employers the user applied to FOLLOW_AFTER+ times and doesn't follow yet
 """
 
 from __future__ import annotations
@@ -20,10 +21,28 @@ from sqlalchemy.orm import Session
 from app.activity import record
 from app.auth import current_user
 from app.db import INT64_MAX, get_session
-from app.models import Job, User, Watch
+from app.models import Application, HiddenEmployer, Job, User, Watch
 from app.pipeline.watches import MAX_WATCHES, search_args
 
 router = APIRouter()
+
+FOLLOW_AFTER = 2  # applications at one employer before "Follow this employer?" is offered
+
+
+def _applied_by_employer(session: Session, user_id: int) -> dict[str, dict]:
+    """{company_key: {"applied": n, "name", "job_id"}} over the user's tracker rows past "saved" with a job."""
+    rows = session.execute(
+        select(Job.company_key, Job.company_name, Job.id)
+        .join(Application, Application.job_id == Job.id)
+        .where(Application.user_id == user_id, Application.status != "saved", Job.company_key.is_not(None))
+        .order_by(Application.id.desc())).all()
+    out: dict[str, dict] = {}
+    for key, name, job_id in rows:
+        if not key:
+            continue
+        e = out.setdefault(key, {"applied": 0, "name": name or key, "job_id": job_id})
+        e["applied"] += 1
+    return out
 
 
 class WatchIn(BaseModel):
@@ -130,4 +149,19 @@ def job_follow(job_id: int, user: User = Depends(current_user), session: Session
         raise HTTPException(404, "Job not found")
     w = session.scalar(select(Watch).where(Watch.user_id == user.id, Watch.kind == "employer",
                                            Watch.company_key == job.company_key)) if job.company_key else None
-    return {"watch_id": w.id if w else None, "name": (w.name if w else job.company_name) or ""}
+    applied = _applied_by_employer(session, user.id).get(job.company_key or "", {}).get("applied", 0)
+    return {"watch_id": w.id if w else None, "name": (w.name if w else job.company_name) or "",
+            "applied_here": applied}
+
+
+@router.get("/api/watches/suggestions")
+def watch_suggestions(user: User = Depends(current_user), session: Session = Depends(get_session)):
+    """Employers the user applied to at least FOLLOW_AFTER times, not followed and not removed from the feed, most
+    applications first: following them brings their next jobs (any title) the moment they're found."""
+    followed = set(session.scalars(select(Watch.company_key).where(Watch.user_id == user.id,
+                                                                   Watch.kind == "employer")))
+    hidden = set(session.scalars(select(HiddenEmployer.company_key).where(HiddenEmployer.user_id == user.id)))
+    out = [{"company_key": k, **v} for k, v in _applied_by_employer(session, user.id).items()
+           if v["applied"] >= FOLLOW_AFTER and k not in followed and k not in hidden]
+    out.sort(key=lambda e: (-e["applied"], e["name"].lower()))
+    return out[:10]

@@ -204,3 +204,28 @@ def test_wage_years_are_read_from_the_small_county_table(session, tmp_path):
     finally:
         event.remove(db.engine, "before_cursor_execute", listener)
     assert seen and not any("oflc_wages" in s for s in seen)
+
+
+def test_a_remote_job_is_judged_at_the_employers_own_h1b_worksites(session, tmp_path):
+    from app import h1b
+    from app.models import H1BRole, H1BSponsor
+
+    _load(session, tmp_path)
+    session.add_all([
+        H1BSponsor(name="Acme Data Inc", name_key="acme data", filings=50),
+        H1BRole(name_key="acme data", soc_code="15-1252", soc_title="Software Developers", filings=50,
+                top_titles=["Software Engineer"], top_cities=["Austin, TX", "Nowhere, ZZ"]),
+    ])
+    session.commit()
+    h1b._index = None
+    args = {"company": "Acme Data", "title": "Software Engineer", "pay_min": 125_000, "pay_max": None,
+            "period": "year", "currency": "USD", "places": []}
+    assert oflc.job_levels(session, **args) is None  # no place and not remote: nothing
+    out = oflc.job_levels(session, **args, remote=True, detail=True)
+    assert (out["place"], out["place_by"], out["level"], out["soc_by"]) == ("Austin, TX", "employer", 2, "employer")
+    # a job that names its place is judged there, and says so
+    placed = oflc.job_levels(session, **(args | {"places": [("San Jose", "CA")]}), remote=True)
+    assert placed["place_by"] == "posting"
+    # an employer with no H-1B filings gives no estimate for a remote job
+    assert oflc.job_levels(session, **(args | {"company": "Nobody Inc"}), remote=True) is None
+    h1b._index = None

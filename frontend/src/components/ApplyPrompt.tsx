@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { due, markAsked, nextDueIn, noteAnswered, noteDismissed, type Opened } from '../applyWatch'
-import { toast } from '../toast'
+import { toast, type ToastAction } from '../toast'
 
 const NOT_FIT_REASONS: [string, string][] = [
   ['not_a_fit', 'Not a fit for me'],
@@ -77,14 +77,15 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
     setReasons(false)
     refresh()
   }
-  const act = async (event: 'applied' | 'not_yet' | 'not_fit' | 'dismissed', run: () => Promise<unknown>, done: string) => {
+  const act = async (event: 'applied' | 'not_yet' | 'not_fit' | 'dismissed', run: () => Promise<unknown>, done: string,
+    offer?: () => ToastAction | undefined) => {
     setBusy(true)
     try {
       await run()
       void api.applyEvent(job.id, event).catch(() => {})
       if (event === 'dismissed') noteDismissed()
       else noteAnswered()
-      if (done) toast(done)
+      if (done) toast(done, undefined, offer?.())
       finish()
     } catch (e) {
       toast(`Couldn't save that: ${(e as Error).message}`)
@@ -92,13 +93,25 @@ export function ApplyPrompt({ readOnly }: { readOnly: boolean }) {
       setBusy(false)
     }
   }
+  let followOffer: ToastAction | undefined
   const applied = () =>
     act('applied', async () => {
       for (const id of [job.id, ...also]) {
         await trackAs(id, 'applied')
         if (id !== job.id) void api.applyEvent(id, 'applied').catch(() => {})
       }
-    }, also.length ? `Added ${also.length + 1} jobs to your tracker as applied, with follow-up reminders.` : 'Added to your tracker as applied. We\u2019ll remind you to follow up in a week.')
+      // A second application at this employer: offer to follow it (its next IT jobs, any title).
+      const f = await api.jobFollow(job.id).catch(() => null)
+      if (f && !f.watch_id && (f.applied_here ?? 0) >= 2) {
+        followOffer = { label: `☆ Follow ${f.name.length > 20 ? 'employer' : f.name}`, run: () => {
+          void api.followEmployer(job.id).then((w) => {
+            void queryClient.invalidateQueries({ queryKey: ['watches'] })
+            void queryClient.invalidateQueries({ queryKey: ['follow'] })
+            toast(`Following ${w.name}: you'll hear about its new IT jobs by email and phone.`)
+          })
+        } }
+      }
+    }, also.length ? `Added ${also.length + 1} jobs to your tracker as applied, with follow-up reminders.` : 'Added to your tracker as applied. We\u2019ll remind you to follow up in a week.', () => followOffer)
   const btn = 'rounded-full px-3.5 py-1.5 text-xs font-bold transition disabled:opacity-50'
 
   return (

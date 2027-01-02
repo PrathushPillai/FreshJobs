@@ -264,6 +264,9 @@ class UserPrefs(Base):
     # A morning email when tracked applications are due a follow-up (pipeline/reminders.py); on unless switched off.
     tracker_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
     reminders_sent_on: Mapped[date | None] = mapped_column(Date)
+    # The Sunday digest email (pipeline/digest.py); on unless switched off. digest_sent_on: the last one's day.
+    weekly_digest: Mapped[bool] = mapped_column(Boolean, default=True)
+    digest_sent_on: Mapped[date | None] = mapped_column(Date)
     alerts_sent_today: Mapped[int] = mapped_column(Integer, default=0)
     # Phone notifications (pipeline/push.py): on once a phone subscribes; jobs found after push_watermark are new.
     push_alerts: Mapped[bool] = mapped_column(Boolean, default=False)

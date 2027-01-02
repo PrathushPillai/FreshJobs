@@ -803,14 +803,20 @@ def unsubscribe_page(token: str = "", what: str = "alerts", db: Session = Depend
 
     reminders = what == "reminders"
     watches = what == "watches"
+    digest = what == "digest"
     action = escape(f"/api/alerts/unsubscribe?token={quote(token, safe='')}&confirm=1"
-                    + ("&what=reminders" if reminders else "&what=watches" if watches else ""))
+                    + ("&what=reminders" if reminders else "&what=watches" if watches else "&what=digest" if digest
+                       else ""))
     button = (f"<form method='post' action='{action}' style='margin:20px 0 0'><button type='submit' "
               "style='background:#6d28d9;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-size:15px;"
               "font-weight:700;cursor:pointer'>Unsubscribe</button></form>")
     if reminders:
         return _page("Stop follow-up reminders?", "You'll get no more emails about applications due a follow-up. "
                      "You can switch them back on in the Tracker.", extra_html=button.replace(">Unsubscribe<", ">Stop reminders<"))
+    if digest:
+        return _page("Stop the weekly digest?", "You'll get no more Sunday summary emails. Your alerts and reminders "
+                     "don't change. You can switch it back on in My profile.",
+                     extra_html=button.replace(">Unsubscribe<", ">Stop the digest<"))
     if watches:
         return _page("Stop emails about what you follow?", "You'll get no more emails about the employers and saved "
                      "searches you follow. Phone notifications and the list itself stay; change them in My profile.",
@@ -834,6 +840,14 @@ def unsubscribe(token: str = "", confirm: bool = False, what: str = "alerts", db
             return {"ok": True}
         return _page("Reminders are off.", f"{user.email} won't get follow-up reminders any more. "
                      "You can switch them back on in the Tracker.")
+    if what == "digest":
+        db.execute(update(UserPrefs).where(UserPrefs.user_id == user.id).values(weekly_digest=False))
+        db.commit()
+        record("digest_off", user.id, "confirm button" if confirm else "one-click (mail app)")
+        if not confirm:
+            return {"ok": True}
+        return _page("The weekly digest is off.", f"{user.email} won't get the Sunday summary any more. "
+                     "You can switch it back on in My profile.")
     if what == "watches":
         from app.models import Watch
 

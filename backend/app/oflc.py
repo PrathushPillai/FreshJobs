@@ -402,12 +402,41 @@ def place_level(session: Session, year: str, state: str, city: str | None, soc: 
             "level": lo, "level_top": hi, "entries": lo or 0, "thresholds": [round(v, 0) for v in t], "next": nxt}
 
 
+WORKSITES = 3  # a remote job is judged at up to this many of the employer's own filed worksites
+
+
+def worksites(session: Session, company: str, title: str, soc: str) -> list[tuple[str | None, str]]:
+    """Where this employer files H-1Bs for the occupation (its DOL worksite cities, most filings first), else for
+    its biggest occupation: the places a remote job's registration would most likely name."""
+    from app.h1b import role_history
+
+    try:
+        hist = role_history(session, company, title, limit=50)
+    except Exception:
+        return []
+    if not hist:
+        return []
+    roles = hist.get("roles") or []
+    match = hist.get("match")
+    role = match if match and match.get("soc_code") == soc else next(
+        (r for r in roles if r.get("soc_code") == soc), roles[0] if roles else None)
+    out = []
+    for c in (role or {}).get("top_cities") or []:
+        city, _, state = str(c).rpartition(", ")
+        if len(state) == 2 and state.isalpha():
+            out.append((city or None, state.upper()))
+        if len(out) >= WORKSITES:
+            break
+    return out
+
+
 def job_levels(session: Session, *, company: str, title: str, pay_min: float | None, pay_max: float | None,
                period: str | None, currency: str | None, places: list[tuple[str | None, str]],
-               education: bool = False, detail: bool = False) -> dict | None:
+               education: bool = False, detail: bool = False, remote: bool = False) -> dict | None:
     """The estimate for a job that states pay, in its US places (up to 5): the level at the low end of the range (what
-    a registration would most likely carry), the top end's, last wage year's, per place in `detail`."""
-    if pay_min is None or (currency or "USD").upper() != "USD" or not places:
+    a registration would most likely carry), the top end's, last wage year's, per place in `detail`. A remote job with
+    no US state is judged at the employer's own filed worksites for the occupation (`place_by` "employer")."""
+    if pay_min is None or (currency or "USD").upper() != "USD" or not (places or remote):
         return None
     year = current_year(session)
     if year is None:
@@ -415,6 +444,12 @@ def job_levels(session: Session, *, company: str, title: str, pay_min: float | N
     soc = soc_for(session, company, title)
     if soc is None:
         return None
+    place_by = "posting"
+    if not places:
+        places = worksites(session, company, title, soc[0])
+        place_by = "employer"
+        if not places:
+            return None
     low, high = per_year(pay_min, period), per_year(pay_max, period)
     if low is None or low < 10_000:
         return None
@@ -428,7 +463,8 @@ def job_levels(session: Session, *, company: str, title: str, pay_min: float | N
         return None
     best = max(rows, key=lambda r: (r["level"], r["level_top"] or 0))
     out = {"year": year, "soc": soc[0], "soc_by": soc[1], "level": best["level"], "level_top": best["level_top"],
-           "entries": best["entries"], "place": best["place"], "pay_low": low, "pay_high": high}
+           "entries": best["entries"], "place": best["place"], "pay_low": low, "pay_high": high,
+           "place_by": place_by}
     if detail:
         out["soc_title"] = occupation_title(session, soc[0])
         out["places"] = rows

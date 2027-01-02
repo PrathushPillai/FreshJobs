@@ -50,7 +50,8 @@ def under_cap(prefs: UserPrefs, now: datetime) -> bool:
     return sent < max(1, prefs.alert_daily_cap or 10)
 
 
-def jobs_for(session, user: User, prefs: UserPrefs, now: datetime, since: datetime | None = None) -> list[Job]:
+def jobs_for(session, user: User, prefs: UserPrefs, now: datetime, since: datetime | None = None,
+             limit: int | None = None) -> list[Job]:
     """New jobs for a user's alert: found after `since` (default their email watermark; phone notifications pass
     their own)."""
     since = since or prefs.alert_watermark or now
@@ -88,7 +89,7 @@ def jobs_for(session, user: User, prefs: UserPrefs, now: datetime, since: dateti
         if prefs.alert_min_pay and j.pay_year is not None and j.pay_year < prefs.alert_min_pay:
             continue  # states pay, and it tops out below the user's floor (no stated pay: kept)
         out.append(j)
-        if len(out) >= MAX_JOBS:
+        if len(out) >= (limit or MAX_JOBS):
             break
     return out
 

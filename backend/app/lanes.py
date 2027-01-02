@@ -150,6 +150,12 @@ def poll_lane(lane: str) -> dict:
         from app.pipeline.watches import deliver_watches
 
         deliver_watches()  # followed employers and saved searches (pipeline/watches.py)
+        from app.pipeline.digest import deliver_digests
+
+        try:
+            deliver_digests()  # the Sunday digest email (pipeline/digest.py)
+        except Exception:
+            log.warning("Weekly digest failed", exc_info=True)
     return summary
 
 

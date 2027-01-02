@@ -91,6 +91,14 @@ export function AlertsCard() {
         </p>
       )}
 
+      <label className="mt-3 flex items-start gap-2 rounded-xl bg-white px-3.5 py-2.5 text-sm ring-1 ring-slate-200">
+        <input type="checkbox" checked={s.weekly_digest} disabled={save.isPending} onChange={(e) => set({ weekly_digest: e.target.checked })} className="mt-0.5 accent-brand-600" />
+        <span>
+          <span className="font-semibold text-slate-900">Weekly digest on Sundays</span>
+          <span className="block text-xs text-slate-500">One email with the week's best new matches for your roles, what the employers you follow posted, and where your applications stand. Separate from the alerts above.</span>
+        </span>
+      </label>
+
       <div className="mt-5 grid gap-5 sm:grid-cols-2">
         <div>
           <p className="mb-2 text-sm font-semibold text-slate-700">How often</p>

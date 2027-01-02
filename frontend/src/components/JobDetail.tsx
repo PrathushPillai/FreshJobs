@@ -635,6 +635,7 @@ function PayLevelInfo({ p }: { p: PayLevels }) {
   return (
     <section className="rounded-2xl bg-violet-50/60 p-4 ring-1 ring-violet-100">
       <h4 className="font-display text-sm font-bold text-slate-900">Your H-1B wage level at this pay</h4>
+      {p.place_by === 'employer' && <p className="mt-1 text-xs text-slate-500">This job is remote, so it's judged at {p.places.length > 1 ? 'the places' : 'the place'} where this employer files its H-1Bs for the role ({p.places.map(x => x.place).join('; ')}). The registration names the worksite you'd actually work from.</p>}
       <p className="mt-1 text-sm text-slate-700">
         {p.level === 0 ? (
           <>The low end of the stated pay ({money(p.pay_low)}) is <span className="font-semibold text-amber-800">below Level I</span> in {p.place}: an H-1B needs at least Level I.</>
@@ -875,6 +876,7 @@ function FollowButton({ jobId, company }: { jobId: number; company: string }) {
   const queryClient = useQueryClient()
   const state = useQuery({ queryKey: ['follow', jobId], queryFn: () => api.jobFollow(jobId), staleTime: 60_000 })
   const following = state.data?.watch_id ?? null
+  const applied = state.data?.applied_here ?? 0
   const done = () => {
     queryClient.invalidateQueries({ queryKey: ['follow'] })
     queryClient.invalidateQueries({ queryKey: ['watches'] })
@@ -897,9 +899,9 @@ function FollowButton({ jobId, company }: { jobId: number; company: string }) {
     </button>
   ) : (
     <button type="button" disabled={busy} onClick={() => follow.mutate()}
-      title={`Get ${company}'s new IT jobs, any title, by email and phone`}
-      className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-200 transition hover:bg-slate-50 disabled:opacity-60">
-      ☆ Follow {company.length > 24 ? 'employer' : company}
+      title={applied >= 2 ? `You've applied to ${applied} jobs at ${company}. Follow to get its next IT jobs, any title, by email and phone` : `Get ${company}'s new IT jobs, any title, by email and phone`}
+      className={`rounded-full px-4 py-2 text-sm font-semibold ring-1 ring-inset transition disabled:opacity-60 ${applied >= 2 ? 'bg-amber-50 text-amber-800 ring-amber-300 hover:bg-amber-100' : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'}`}>
+      ☆ Follow {company.length > 24 ? 'employer' : company}{applied >= 2 && <span className="ml-1 text-xs font-normal">· applied {applied}×</span>}
     </button>
   )
 }

@@ -160,6 +160,12 @@ def run_poll(lane: str) -> dict:
             from app.pipeline.watches import deliver_watches
 
             deliver_watches()  # followed employers and saved searches
+            from app.pipeline.digest import deliver_digests
+
+            try:
+                deliver_digests()  # the Sunday digest email (pipeline/digest.py)
+            except Exception:
+                log.warning("Weekly digest failed", exc_info=True)
         return summary
     except Exception:
         log.exception("Poll of %s lane failed", lane)
@@ -623,6 +629,7 @@ class AlertSettingsIn(BaseModel):
     hide_no_sponsor: bool | None = None
     exclude_senior: bool | None = None
     tracker_reminders: bool | None = None
+    weekly_digest: bool | None = None
 
 
 class ApplicationOut(BaseModel):
@@ -959,10 +966,13 @@ def _pay_level(session: Session, job: Job, education: bool = False, detail: bool
     if job.pay_min is None:
         return None
     places = tuple((p.city, p.state) for p in job.places if p.country == "United States" and p.state)[:5]
-    if not places:
+    # A remote job with no US state: judged at the employer's own H-1B worksites (oflc.worksites). A job placed only
+    # abroad is left out.
+    remote = not places and bool(job.remote) and all(p.country == "United States" for p in job.places)
+    if not places and not remote:
         return None
     key = (job.company_key, job.title, job.pay_min, job.pay_max, job.pay_period, job.pay_currency, places,
-           education, detail)
+           education, detail, remote)
     hit = _pay_level_cache.get(key)
     if hit and time.monotonic() - hit[0] < 3600:
         return hit[1]
@@ -970,7 +980,8 @@ def _pay_level(session: Session, job: Job, education: bool = False, detail: bool
 
     out = oflc.job_levels(session, company=job.company_name or job.company.name, title=job.title,
                           pay_min=job.pay_min, pay_max=job.pay_max, period=job.pay_period,
-                          currency=job.pay_currency, places=list(places), education=education, detail=detail)
+                          currency=job.pay_currency, places=list(places), education=education, detail=detail,
+                          remote=remote)
     if len(_pay_level_cache) > 50_000:
         _pay_level_cache.clear()
     _pay_level_cache[key] = (time.monotonic(), out)
@@ -2249,6 +2260,7 @@ def _alert_settings_out(user: User, prefs) -> dict:
         "alert_daily_cap": prefs.alert_daily_cap or 10,
         "hide_no_sponsor": prefs.hide_no_sponsor, "exclude_senior": prefs.exclude_senior,
         "tracker_reminders": prefs.tracker_reminders is not False,
+        "weekly_digest": prefs.weekly_digest is not False,
         "roles": prefs.include_keywords, "last_alert_at": prefs.last_alert_at,
     }
 
